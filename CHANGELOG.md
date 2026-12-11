@@ -3,6 +3,19 @@
 Notable changes, newest first. Versions follow `version` in `pyproject.toml`; releases are
 the `v*` tags.
 
+## 0.19.2 — `evidence_bundle` says it searches by meaning
+
+Only the plugin changed: reinstall it and reload the gateway. No code, index or ledger change.
+
+### Plugin
+
+- **The `evidence_bundle` description no longer promises exact-word matching.** Vault
+  retrieval is dense (cosine) by default, so a query mixing languages or naming a model can
+  miss a note that holds those words. The description now says hits are ranked by meaning
+  (also by words under hybrid retrieval), that a note missing from the hits is not proof it
+  is absent, and that an exact word, name or model number needs a case-insensitive word
+  search of the files or a look at the folder that would hold it.
+
 ## 0.19.1 — a second look at presort accepts
 
 Only the `memory-review` skill changed (3.8.0): reinstall the plugin. No code, index or ledger change.
