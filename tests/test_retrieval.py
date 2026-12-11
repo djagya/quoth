@@ -402,7 +402,7 @@ def test_evidence_description_matches_the_retrieval_mode(monkeypatch):
     from test_sidecar import REPO, _load_plugin
     plugin = _load_plugin(monkeypatch, REPO / "hermes_plugin" / "quoth")
     text = plugin.EVIDENCE_SCHEMA["description"].lower()
-    assert D.RETRIEVAL == "dense"
+    assert "also by words" in text  # true under dense and hybrid alike
     assert "exact words" not in text
     assert "by meaning" in text
     assert "not proof" in text
