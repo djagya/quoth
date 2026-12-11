@@ -396,6 +396,19 @@ def test_online_joins_explicit_results_to_the_last_prefetch(tmp_path):
 
 # ------------------------------------------------------------------ MCP and plugin schemas
 
+def test_evidence_description_matches_the_retrieval_mode(monkeypatch):
+    """Dense retrieval ranks by cosine only; the description must not promise exact-word
+    matching, and must say a miss is not proof of absence and point at a word search."""
+    from test_sidecar import REPO, _load_plugin
+    plugin = _load_plugin(monkeypatch, REPO / "hermes_plugin" / "quoth")
+    text = plugin.EVIDENCE_SCHEMA["description"].lower()
+    assert D.RETRIEVAL == "dense"
+    assert "exact words" not in text
+    assert "by meaning" in text
+    assert "not proof" in text
+    assert "search the files by words" in text
+
+
 def test_plugin_schema_exposes_filters(monkeypatch):
     from test_sidecar import REPO, _load_plugin
     plugin = _load_plugin(monkeypatch, REPO / "hermes_plugin" / "quoth")
