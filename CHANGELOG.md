@@ -5,7 +5,8 @@ the `v*` tags.
 
 ## 0.19.2 — `evidence_bundle` says it searches by meaning
 
-Only the plugin changed: reinstall it and reload the gateway. No code, index or ledger change.
+The plugin changed: reinstall it and reload the gateway. No code, index or ledger change.
+Locked `filelock` 4.5.1 and `opentelemetry-api` 1.46.1 (known vulnerabilities in 4.2.4 and 1.45.1).
 
 ### Plugin
 
