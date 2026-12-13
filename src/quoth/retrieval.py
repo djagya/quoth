@@ -14,10 +14,16 @@ relevance gate still judges cosine. Filters (`Filter`: a folder prefix, excluded
 tiers) apply before ranking, in the matrix and in the FTS query, never after the cut.
 Excerpts whose normalized text repeats an earlier hit are dropped, and at most `per_note`
 hits of one note come before any repeat (`ranking.diversify`).
+
+A query that names dates ("yesterday", "last week", "on December 11", `quoth.when`) puts
+the notes written in that range (validated note date, `quoth.dated`) first, in cosine
+order, in either mode; they count as named by the query, so the gate's cosine floor does
+not drop them. A query without a date phrase ranks exactly as before.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import PurePosixPath
 import re
 import unicodedata
@@ -28,6 +34,7 @@ from . import recall_defaults as D
 from .ranking import diversify
 from .search import RRF_K, lexical_lists
 from .serving_cache import top
+from .when import span
 
 _WORD = re.compile(r"\w+", re.UNICODE)
 
@@ -150,12 +157,13 @@ def excerpt_key(text: str) -> str:
 # ---------------------------------------------------------------- retrieve
 
 def retrieve(st, model: str, qvec: np.ndarray, query: str, k: int, *, mode: str = D.RETRIEVAL,
-             filt: Filter = Filter(), per_note: int | None = None) -> list[dict]:
+             filt: Filter = Filter(), per_note: int | None = None, now: datetime | None = None) -> list[dict]:
     """Up to `k` vault candidates, best first: ``{chunk_id, cosine, via, named}``.
 
     `st` is the snapshot's `serving_cache.ConnState`, `qvec` the query vector. `via` names
-    the lists that found the hit ("dense", "bm25", "trigram", "named", joined by "+");
-    `named` is True when the query names the hit's note.
+    the lists that found the hit ("dense", "bm25", "trigram", "named", "dated", joined by
+    "+"); `named` is True when the query names the hit's note or the date it was written.
+    `now` resolves relative dates (None: the server's local clock and timezone).
     """
     if mode not in D.RETRIEVAL_MODES:
         raise RetrievalInputError("invalid_retrieval")
@@ -168,6 +176,11 @@ def retrieve(st, model: str, qvec: np.ndarray, query: str, k: int, *, mode: str 
     depth = max(k, D.HYBRID_DEPTH) if mode == "hybrid" else max(k, 4 * k)
     dense = top(ids, sims, depth, mask) if ids.size else []
     named = named_paths(st.names(), query) if mode == "hybrid" else set()
+
+    def by_cosine(c: int):
+        cos = _cosine(ids, sims, c)
+        return (-(cos if cos is not None else -2.0), c)
+
     if mode == "dense":
         order = [cid for cid, _ in dense]
         lists = {cid: ["dense"] for cid in order}
@@ -175,11 +188,7 @@ def retrieve(st, model: str, qvec: np.ndarray, query: str, k: int, *, mode: str 
         ranked = {"dense": [cid for cid, _ in dense]}
         where, params = filt.sql()
         ranked.update(lexical_lists(st.conn, query, D.HYBRID_DEPTH, where=where, params=params))
-        named_ids = [cid for p in named for cid in catalog.by_path.get(p, ()) if filt.allows(p, catalog.where(cid)[1])]
-        def by_cosine(c: int):
-            cos = _cosine(ids, sims, c)
-            return (-(cos if cos is not None else -2.0), c)
-        ranked["named"] = sorted(named_ids, key=by_cosine)[:D.HYBRID_DEPTH]
+        ranked["named"] = sorted(_chunks(catalog, named, filt), key=by_cosine)[:D.HYBRID_DEPTH]
         score: dict[int, float] = {}
         lists: dict[int, list[str]] = {}
         for name, chunk_ids in ranked.items():
@@ -187,6 +196,15 @@ def retrieve(st, model: str, qvec: np.ndarray, query: str, k: int, *, mode: str 
                 score[cid] = score.get(cid, 0.0) + 1.0 / (RRF_K + rank)
                 lists.setdefault(cid, []).append(name)
         order = sorted(score, key=lambda c: (-score[c], c))
+    dates = span(query, now or datetime.now().astimezone())
+    dated = st.dates().paths_between(*(d.isoformat() for d in dates)) if dates else set()
+    if dated:
+        first = sorted(_chunks(catalog, dated, filt), key=by_cosine)
+        for cid in first:
+            lists.setdefault(cid, []).append("dated")
+        seen = set(first)
+        order = first + [cid for cid in order if cid not in seen]
+        named |= dated
     # Same excerpt at another path (a copy, a template): keep the first only.
     order = _distinct(st.conn, order)
     if per_note is not None:
@@ -198,6 +216,11 @@ def retrieve(st, model: str, qvec: np.ndarray, query: str, k: int, *, mode: str 
         out.append({"chunk_id": cid, "cosine": _cosine(ids, sims, cid), "via": "+".join(lists[cid]),
                     "named": path in named})
     return out
+
+
+def _chunks(catalog, paths, filt: Filter) -> list[int]:
+    """The chunk ids of `paths` that `filt` allows."""
+    return [cid for p in paths for cid in catalog.by_path.get(p, ()) if filt.allows(p, catalog.where(cid)[1])]
 
 
 def _cosine(ids: np.ndarray, sims: np.ndarray, chunk_id: int) -> float | None:
