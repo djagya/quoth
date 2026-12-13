@@ -520,6 +520,23 @@ def test_embedding_returns_between_batches_once_stopped(tmp_path, state_db, monk
     e.close()
 
 
+def test_quiet_wait_ends_when_stopped():
+    """A worker waiting for live traffic to pass returns as soon as the sidecar stops."""
+    import threading
+
+    stop, checks = threading.Event(), []
+
+    def busy():  # live traffic never goes quiet; the stop lands on the second look
+        checks.append(1)
+        if len(checks) == 2:
+            stop.set()
+        return True
+
+    assert ep._wait_quiet(busy, max_wait=3600, poll=0, stop=stop) is False
+    assert len(checks) == 2
+    assert ep._wait_quiet(lambda: False, stop=stop) is True  # quiet already: no wait at all
+
+
 def test_lane_workers_tick_one_at_a_time():
     import threading
     import time as _time

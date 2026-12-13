@@ -459,8 +459,9 @@ class Episodes:
                 break
             if LOCK_WANTED.is_set():
                 break  # the review assist waits for TICK_LOCK: resume next tick
-            if yield_to is not None and not _wait_quiet(lambda: yield_to() and not LOCK_WANTED.is_set()):
-                break  # live traffic kept the sidecar busy: resume next tick
+            if yield_to is not None and not _wait_quiet(lambda: yield_to() and not LOCK_WANTED.is_set(),
+                                                         stop=stop):
+                break  # live traffic kept the sidecar busy, or a stop came: resume next tick
             if LOCK_WANTED.is_set():
                 break
             n = min(EMBED_SUB_BATCH, limit - done)
@@ -472,7 +473,7 @@ class Episodes:
                 break
             vecs = np.asarray(self.embedder().embed_passages([r["text"] for r in rows]), dtype=np.float32)
             if stop is not None and stop.is_set():
-                break  # the connection may be closing: don't touch it
+                break  # shutting down: drop a batch that finished after the stop
             with self.lock:
                 self.conn.execute("BEGIN IMMEDIATE")
                 try:
@@ -602,13 +603,17 @@ class Episodes:
         return out
 
 
-def _wait_quiet(busy, max_wait: float = YIELD_WAIT_SECONDS, poll: float = 0.5) -> bool:
-    """Wait until `busy()` is False; False when it stayed busy for `max_wait` seconds."""
+def _wait_quiet(busy, max_wait: float = YIELD_WAIT_SECONDS, poll: float = 0.5,
+                stop: threading.Event | None = None) -> bool:
+    """Wait until `busy()` is False; False when it stayed busy for `max_wait` seconds or `stop` was set."""
     deadline = time.monotonic() + max_wait
     while busy():
         if time.monotonic() >= deadline:
             return False
-        time.sleep(poll)
+        if stop is None:
+            time.sleep(poll)
+        elif stop.wait(poll):
+            return False
     return True
 
 
