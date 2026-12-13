@@ -64,7 +64,10 @@ def vault(tmp_path):
 
 @pytest.fixture
 def snap(vault, tmp_path):
-    db_path = tmp_path / "snap.db"
+    return _snapshot(vault, tmp_path / "snap.db")
+
+
+def _snapshot(vault: Path, db_path: Path) -> Path:
     conn = open_db(db_path)
     ingest_vault(conn, vault)
     embed_chunks(conn, get_embedder("hash-ngram"), batch_size=8)
@@ -115,6 +118,33 @@ def test_a_named_note_ranks_first_and_is_marked_named(evidence):
     assert out["hits"][0]["named"] and "named" in out["hits"][0]["via"]
     by_path = evidence.bundle("PROJECTS/Voice/Voice guide.md", 3, "hash-ngram", with_scores=True)
     assert by_path["hits"][0]["path"] == "PROJECTS/Voice/Voice guide.md" and by_path["hits"][0]["named"]
+
+
+# A note named in a mixed-language question whose other words fill dense's top hits with
+# look-alikes: the 0.19.2 class (dense blurs an exact name or model number).
+NAMED_MISS = {
+    "HARDWARE/RTX 5090.md": "# RTX 5090\n\nBought in March; 32 GB, 575 W, needs the bigger case.\n",
+    "MONEY/Покупки.md": "# Покупки\n\nСколько стоила видеокарта? Видеокарта стоила дорого, сколько стоила"
+                        " видеокарта в магазине.\n",
+    "MONEY/Расходы.md": "# Расходы\n\nВидеокарта стоила дорого. Сколько стоила видеокарта и сколько стоил"
+                        " монитор.\n",
+    "MONEY/Бюджет.md": "# Бюджет\n\nСколько стоила новая видеокарта: видеокарта стоила больше бюджета.\n",
+}
+
+
+def test_an_exact_name_dense_ranking_misses_is_found(tmp_path):
+    vault = write_vault(tmp_path / "vault", {**NOTES, **EXTRA, **NAMED_MISS})
+    snap = _snapshot(vault, tmp_path / "snap.db")
+    query = "сколько стоила видеокарта RTX 5090"
+    found = {}
+    for mode in D.RETRIEVAL_MODES:
+        ev = ReadOnlyEvidence(ServingSnapshot(str(snap)), retrieval=mode)
+        try:
+            found[mode] = _paths(ev.bundle(query, 3, "hash-ngram", purpose="prefetch", with_scores=True))
+        finally:
+            ev.snapshot.close()
+    assert "HARDWARE/RTX 5090.md" not in found["dense"]  # the miss is real
+    assert "HARDWARE/RTX 5090.md" in found["hybrid"]
 
 
 def test_short_generic_titles_never_name_a_note():
