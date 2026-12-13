@@ -247,7 +247,16 @@ query names. `--retrieval dense` ranks by cosine alone (the 0.16 behaviour), for
   6+ letters or with a digit ("Plan" or "Notes" alone never name a note). A named hit passes
   the cosine floor and gap (gate reason `name`); every other lexical-only hit must clear the
   floor and gap like a dense one. This is what lets an exact name or path reach the block
-  when its cosine is low, without letting a stray word match in. Dense mode names nothing.
+  when its cosine is low, without letting a stray word match in.
+- **The date rule** (both modes). A query that names dates (`quoth.when`: "today",
+  "yesterday", "this week", "last week", "this month", "last month", "on December 11",
+  "11.12", "2026-12-11", "the day before December 11", and the Russian "сегодня", "вчера",
+  "на этой неделе", "11 декабря", "накануне 11 декабря") puts the notes written in that range
+  first, in cosine order. A note's date is its validated note date (filename date equal to
+  frontmatter `created`, `quoth.dated`), never an event date or mtime. Those notes count as
+  named (gate reason `name`), and `via` says `dated`. Relative dates use the server's local
+  clock and timezone (set `TZ`, e.g. `Europe/Berlin`); a day and month without a year is the
+  latest one not after today. A query without a date phrase ranks exactly as before.
 - **Filters are pre-filters.** `path_prefix` and the recall tiers are applied in the vector
   matrix and the FTS queries, before ranking, so `k` hits come from inside the filter.
 - **Copies are dropped**: a hit whose normalized text (casefolded words) repeats an earlier
