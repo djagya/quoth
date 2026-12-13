@@ -496,6 +496,30 @@ def test_background_embedding_yields_to_live_queries(tmp_path, state_db, monkeyp
     e.close()
 
 
+def test_embedding_returns_between_batches_once_stopped(tmp_path, state_db, monkeypatch):
+    """A shutdown does not wait out the backlog, and a batch finished after the stop is not written."""
+    import threading
+
+    e = ep.Episodes(tmp_path / "e.db", model="hash-ngram")
+    e.ingest(state_db)
+    monkeypatch.setattr(ep, "EMBED_SUB_BATCH", 1)
+    real, stop, calls = e.embedder(), threading.Event(), []
+
+    class StopsAfterFirst:
+        def embed_passages(self, texts):
+            calls.append(texts)
+            stop.set()  # the stop lands while a batch is being embedded
+            return real.embed_passages(texts)
+
+    monkeypatch.setattr(e, "embedder", lambda: StopsAfterFirst())
+    assert e.embed(100, stop=stop) == 0 and len(calls) == 1  # that batch is dropped, none after it
+    assert e.pending() == 3
+    stop.clear()
+    monkeypatch.setattr(e, "embedder", lambda: real)
+    assert e.embed(100, stop=stop) == 3  # an unset event changes nothing
+    e.close()
+
+
 def test_lane_workers_tick_one_at_a_time():
     import threading
     import time as _time
@@ -506,7 +530,7 @@ def test_lane_workers_tick_one_at_a_time():
         def __init__(self, name):
             self.name = name
 
-        def tick(self, state_db, limit, *, max_seconds=None, yield_to=None):
+        def tick(self, state_db, limit, *, max_seconds=None, yield_to=None, stop=None):
             with guard:
                 active[0] += 1
                 peak[0] = max(peak[0], active[0])

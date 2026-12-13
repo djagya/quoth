@@ -936,35 +936,44 @@ def test_plugin_recall_count_includes_the_owner_lane(monkeypatch, tmp_path):
 def test_sigterm_stops_the_sidecar_cleanly(tmp_path):
     """A container stop sends SIGTERM: the sidecar logs it, closes the prefetch log and exits 0."""
     import signal
-    import socket as socketlib
     import subprocess
-    short = Path(tempfile.mkdtemp(prefix="qs"))
+    short = Path(tempfile.mkdtemp(prefix="qs", dir="/tmp"))  # short: an AF_UNIX path has a length limit
     sock, plog = short / "s.sock", tmp_path / "plog"
     proc = subprocess.Popen(
         [sys.executable, "-m", "quoth.sidecar", "--socket", str(sock), "--ledger", str(tmp_path / "l.db"),
          "--state-db", "", "--prefetch-log", str(plog)],
-        stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+        stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
+        env={**os.environ, "PYTHONPATH": str(REPO / "src")})
+    err, listening = [], threading.Event()
+
+    def read_stderr():  # blocks on the pipe: no polling
+        for line in proc.stderr:
+            err.append(line)
+            if "listening" in line:
+                listening.set()
+        listening.set()  # the child ended without listening: the assert below says so
+
+    reader = threading.Thread(target=read_stderr, daemon=True)
+    reader.start()
     try:
-        deadline = time.monotonic() + 60  # readiness wait: connect until the sidecar listens
-        while True:
-            probe = socketlib.socket(socketlib.AF_UNIX, socketlib.SOCK_STREAM)
-            try:
-                probe.connect(str(sock))
-                break
-            except OSError:
-                assert proc.poll() is None and time.monotonic() < deadline
-                time.sleep(0.05)
-            finally:
-                probe.close()
+        assert listening.wait(60) and proc.poll() is None, "".join(err)
         proc.send_signal(signal.SIGTERM)
-        _, err = proc.communicate(timeout=30)
+        assert proc.wait(timeout=30) == 0
+        reader.join(10)
+        assert not sock.exists()
     finally:
         if proc.poll() is None:
             proc.kill()
             proc.wait()
         shutil.rmtree(short, ignore_errors=True)
-    assert proc.returncode == 0
-    assert "stopping" in err
+    assert "stopping" in "".join(err)
     lines = [json.loads(line) for f in plog.glob("*") for line in f.read_text().splitlines()]
     assert [r["reason"] for r in lines if r["type"] == "counters"][-1] == "close"
-    assert not sock.exists()
+
+
+def test_guide_asks_for_same_turn_proposals_with_the_owners_words(monkeypatch):
+    plugin = _load_plugin(monkeypatch, REPO / "hermes_plugin" / "quoth")
+    guide = " ".join(plugin.GUIDE.split())
+    assert "call propose_claim in that same turn" in guide
+    assert "with their exact words as `quote`" in guide
+    assert "To remember something durable that you inferred, call propose_claim" in guide

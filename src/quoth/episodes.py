@@ -443,15 +443,18 @@ class Episodes:
                                      (self.model, self._min_ts())).fetchone()[0]
 
     def embed(self, limit: int = EMBED_BATCH, *, max_seconds: float | None = None,
-              yield_to=None) -> int:
+              yield_to=None, stop: threading.Event | None = None) -> int:
         """Embed up to `limit` chunks lacking a vector, newest replies first; returns the count.
 
         Newest first, so recent conversations become searchable within the first ticks
-        of a large backfill instead of after the whole history.
+        of a large backfill instead of after the whole history. Returns between batches (and
+        before writing a finished one) once `stop` is set: the sidecar is shutting down.
         """
         done = 0
         started = time.monotonic()
         while done < limit:
+            if stop is not None and stop.is_set():
+                break
             if max_seconds is not None and time.monotonic() - started >= max_seconds:
                 break
             if LOCK_WANTED.is_set():
@@ -468,6 +471,8 @@ class Episodes:
             if not rows:
                 break
             vecs = np.asarray(self.embedder().embed_passages([r["text"] for r in rows]), dtype=np.float32)
+            if stop is not None and stop.is_set():
+                break  # the connection may be closing: don't touch it
             with self.lock:
                 self.conn.execute("BEGIN IMMEDIATE")
                 try:
@@ -569,7 +574,8 @@ class Episodes:
     # ------------------------------------------------------------ background
 
     def tick(self, state_db: str | Path | None, limit: int = EMBED_BATCH, *,
-             max_seconds: float | None = EMBED_TICK_SECONDS, yield_to=None) -> dict:
+             max_seconds: float | None = EMBED_TICK_SECONDS, yield_to=None,
+             stop: threading.Event | None = None) -> dict:
         """One background step: ingest new messages, embed at most `limit` chunks.
 
         Records `last_tick_at` (heartbeat) and `last_error` (a stable code, no content).
@@ -580,7 +586,7 @@ class Episodes:
         try:
             if state_db:
                 out["ingest"] = self.ingest(state_db)
-            out["embedded"] = self.embed(limit, max_seconds=max_seconds, yield_to=yield_to)
+            out["embedded"] = self.embed(limit, max_seconds=max_seconds, yield_to=yield_to, stop=stop)
         except FileNotFoundError:
             error = "state_db_missing"
         except Exception as exc:  # never content or paths in the heartbeat
@@ -631,7 +637,7 @@ class EpisodeWorker:
                 if self.stop_event.is_set():
                     break
                 self.episodes.tick(self.state_db, self.limit, max_seconds=self.tick_seconds,
-                                   yield_to=self.yield_to)
+                                   yield_to=self.yield_to, stop=self.stop_event)
             self.stop_event.wait(max(1.0, self.interval - (time.monotonic() - started)))
 
     def stop(self, timeout: float = 5.0) -> None:
