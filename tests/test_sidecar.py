@@ -931,3 +931,40 @@ def test_plugin_recall_count_includes_the_owner_lane(monkeypatch, tmp_path):
         "text": "recall", "claims": 1, "evidence": 2, "episodes": 0, "owner_episodes": 2})
     assert p.prefetch("where does Alex live these days?") == "recall"
     assert p.recall_status().count == 5
+
+
+def test_sigterm_stops_the_sidecar_cleanly(tmp_path):
+    """A container stop sends SIGTERM: the sidecar logs it, closes the prefetch log and exits 0."""
+    import signal
+    import socket as socketlib
+    import subprocess
+    short = Path(tempfile.mkdtemp(prefix="qs"))
+    sock, plog = short / "s.sock", tmp_path / "plog"
+    proc = subprocess.Popen(
+        [sys.executable, "-m", "quoth.sidecar", "--socket", str(sock), "--ledger", str(tmp_path / "l.db"),
+         "--state-db", "", "--prefetch-log", str(plog)],
+        stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+    try:
+        deadline = time.monotonic() + 60  # readiness wait: connect until the sidecar listens
+        while True:
+            probe = socketlib.socket(socketlib.AF_UNIX, socketlib.SOCK_STREAM)
+            try:
+                probe.connect(str(sock))
+                break
+            except OSError:
+                assert proc.poll() is None and time.monotonic() < deadline
+                time.sleep(0.05)
+            finally:
+                probe.close()
+        proc.send_signal(signal.SIGTERM)
+        _, err = proc.communicate(timeout=30)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+        shutil.rmtree(short, ignore_errors=True)
+    assert proc.returncode == 0
+    assert "stopping" in err
+    lines = [json.loads(line) for f in plog.glob("*") for line in f.read_text().splitlines()]
+    assert [r["reason"] for r in lines if r["type"] == "counters"][-1] == "close"
+    assert not sock.exists()

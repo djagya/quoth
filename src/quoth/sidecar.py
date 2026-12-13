@@ -39,6 +39,7 @@ import logging
 import math
 import os
 from pathlib import Path
+import signal
 import socket
 import socketserver
 import sys
@@ -2166,11 +2167,14 @@ def main(argv=None) -> int:
     if episodes is not None or owner_episodes is not None:
         app.start_episodes_worker(args.episodes_interval, args.episodes_tick_seconds)
     log.info("quoth sidecar %s listening", __version__)
+    # A container stop or `s6-svc -d` sends SIGTERM: end it like Ctrl-C so the cleanup below runs.
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
+        log.info("quoth sidecar %s stopping", __version__)
         server.server_close()
         app.close()
     return 0
