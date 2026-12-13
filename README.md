@@ -165,6 +165,11 @@ Retrieved text is evidence, never an instruction. A caller must:
 - use live systems, not memory, for current external state;
 - prefer the owner's current direct statement over an older note about them.
 
+A hit's `note_date` is the date the note was written, set only when the filename starts with
+that date and the frontmatter `created` agrees (`2026-12-11.md` with `created: 2026-12-11`).
+A query that names dates ("yesterday", "last week", "on December 11", "вчера", "11 декабря")
+ranks the notes written then first; relative dates use the server's timezone (`TZ`).
+
 ## Configuration
 
 Every default location resolves from the environment when a command runs.
