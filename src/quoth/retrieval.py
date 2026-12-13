@@ -183,8 +183,9 @@ def retrieve(st, model: str, qvec: np.ndarray, query: str, k: int, *, mode: str 
         score: dict[int, float] = {}
         lists: dict[int, list[str]] = {}
         for name, chunk_ids in ranked.items():
+            weight = D.HYBRID_WEIGHTS[name]
             for rank, cid in enumerate(chunk_ids, 1):
-                score[cid] = score.get(cid, 0.0) + 1.0 / (RRF_K + rank)
+                score[cid] = score.get(cid, 0.0) + weight / (RRF_K + rank)
                 lists.setdefault(cid, []).append(name)
         order = sorted(score, key=lambda c: (-score[c], c))
     # Same excerpt at another path (a copy, a template): keep the first only.
