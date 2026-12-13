@@ -147,12 +147,31 @@ def test_an_exact_name_dense_ranking_misses_is_found(tmp_path):
     assert "HARDWARE/RTX 5090.md" in found["hybrid"]
 
 
-def test_short_generic_titles_never_name_a_note():
-    assert not retrieval.is_name("plan") and not retrieval.is_name("notes")
-    assert retrieval.is_name("garden") and retrieval.is_name("voice guide") and retrieval.is_name("2026 01 01")
-    names = {"voice guide": frozenset({"V.md"}), "garden": frozenset({"G.md"})}
+def test_word_matches_nudge_dense_order_but_never_swamp_it(snap):
+    """A hit goes before one with a higher cosine only by its list bonuses: word lists can
+    add candidates and reorder near-ties, never lift a weak match over a clearly better one."""
+    reach = sum(D.HYBRID_BONUS.values())
+    emb = get_embedder("hash-ngram")
+    snapshot = ServingSnapshot(str(snap))
+    try:
+        with snapshot.lease() as (conn, _):
+            st = serving_cache.state(conn)
+            for query in ("tomatoes basil", "Atlas budget privacy", "platypus protocol ferritin", "Медитация техники"):
+                q = np.asarray(emb.embed_query(query), dtype=np.float32)
+                hits = retrieval.retrieve(st, "hash-ngram", q, query, 10, mode="hybrid")
+                assert any(h["via"] != "dense" for h in hits)
+                cosines = [h["cosine"] for h in hits]
+                assert all(later <= earlier + reach for i, earlier in enumerate(cosines) for later in cosines[i:])
+    finally:
+        snapshot.close()
+
+
+def test_one_word_never_names_a_note():
+    assert not retrieval.is_name("plan") and not retrieval.is_name("garden") and not retrieval.is_name("2026")
+    assert retrieval.is_name("voice guide") and retrieval.is_name("2026 01 01") and retrieval.is_name("rtx 5090")
+    names = {"voice guide": frozenset({"V.md"}), "garden plan": frozenset({"G.md"})}
     assert retrieval.named_paths(names, "Where is the Voice-guide?") == {"V.md"}
-    assert retrieval.named_paths(names, "gardener tips") == set()  # whole words only
+    assert retrieval.named_paths(names, "gardener plans") == set()  # whole words only
 
 
 def test_dense_mode_ranks_by_cosine_alone(snap):

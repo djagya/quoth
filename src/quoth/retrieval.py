@@ -108,12 +108,10 @@ def fold(text: str) -> str:
 
 
 def is_name(folded: str) -> bool:
-    """A name specific enough to count as the query naming a note: two or more words, or
-    one word of 6+ letters or with a digit (dates). "Plan" or "Notes" alone never name one."""
-    words = folded.split()
-    if len(words) >= 2:
-        return True
-    return bool(words) and (len(words[0]) >= 6 or any(ch.isdigit() for ch in words[0]))
+    """A name specific enough to count as the query naming a note: two or more words
+    ("voice guide", "rtx 5090", "2026 01 01"). One word never names a note: on the golden
+    sets every one-word match ("garden", a year) named a note other than the answer."""
+    return len(folded.split()) >= 2
 
 
 def note_names(conn) -> dict[str, frozenset[str]]:
@@ -172,20 +170,19 @@ def retrieve(st, model: str, qvec: np.ndarray, query: str, k: int, *, mode: str 
         order = [cid for cid, _ in dense]
         lists = {cid: ["dense"] for cid in order}
     else:
-        ranked = {"dense": [cid for cid, _ in dense]}
         where, params = filt.sql()
-        ranked.update(lexical_lists(st.conn, query, D.HYBRID_DEPTH, where=where, params=params))
         named_ids = [cid for p in named for cid in catalog.by_path.get(p, ()) if filt.allows(p, catalog.where(cid)[1])]
-        def by_cosine(c: int):
-            cos = _cosine(ids, sims, c)
-            return (-(cos if cos is not None else -2.0), c)
-        ranked["named"] = sorted(named_ids, key=by_cosine)[:D.HYBRID_DEPTH]
+        ranked = {"dense": [cid for cid, _ in dense],
+                  **lexical_lists(st.conn, query, D.HYBRID_DEPTH, where=where, params=params),
+                  "named": sorted(named_ids, key=lambda c: (-_cosine_or_floor(ids, sims, c), c))[:D.HYBRID_DEPTH]}
+        # Cosine plus a bonus per list that found the chunk, in cosine units: a list's top
+        # entry adds its full weight, falling off with rank as reciprocal-rank fusion does.
         score: dict[int, float] = {}
         lists: dict[int, list[str]] = {}
         for name, chunk_ids in ranked.items():
-            weight = D.HYBRID_WEIGHTS[name]
-            for rank, cid in enumerate(chunk_ids, 1):
-                score[cid] = score.get(cid, 0.0) + weight / (RRF_K + rank)
+            weight = D.HYBRID_BONUS.get(name, 0.0)
+            for rank, cid in enumerate(chunk_ids):
+                score[cid] = score.get(cid, _cosine_or_floor(ids, sims, cid)) + weight * RRF_K / (RRF_K + rank)
                 lists.setdefault(cid, []).append(name)
         order = sorted(score, key=lambda c: (-score[c], c))
     # Same excerpt at another path (a copy, a template): keep the first only.
@@ -199,6 +196,11 @@ def retrieve(st, model: str, qvec: np.ndarray, query: str, k: int, *, mode: str 
         out.append({"chunk_id": cid, "cosine": _cosine(ids, sims, cid), "via": "+".join(lists[cid]),
                     "named": path in named})
     return out
+
+
+def _cosine_or_floor(ids: np.ndarray, sims: np.ndarray, chunk_id: int) -> float:
+    cos = _cosine(ids, sims, chunk_id)
+    return -1.0 if cos is None else cos
 
 
 def _cosine(ids: np.ndarray, sims: np.ndarray, chunk_id: int) -> float | None:
