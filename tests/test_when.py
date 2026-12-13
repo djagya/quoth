@@ -14,6 +14,12 @@ NOW = datetime(2026, 12, 13, 10, 0, tzinfo=BERLIN)
 D = date
 
 
+def days(query, now):
+    """The (first, last) dates `span` finds, without its look-back flag."""
+    found = span(query, now)
+    return found[:2] if found else None
+
+
 @pytest.mark.parametrize("query, expected", [
     # relative, English
     ("what did I write yesterday", (D(2026, 12, 12), D(2026, 12, 12))),
@@ -60,7 +66,7 @@ D = date
     ("yesterday and today", (D(2026, 12, 12), D(2026, 12, 13))),
 ])
 def test_a_date_phrase_resolves_to_its_range(query, expected):
-    assert span(query, NOW) == expected
+    assert days(query, NOW) == expected
 
 
 @pytest.mark.parametrize("query", [
@@ -83,17 +89,53 @@ def test_no_date_phrase_resolves_to_none(query):
 def test_today_is_the_calendar_date_of_now_in_its_own_timezone():
     # 23:30 UTC on 12 December is already 13 December in Berlin.
     instant = datetime(2026, 12, 12, 23, 30, tzinfo=timezone.utc)
-    assert span("yesterday", instant) == (D(2026, 12, 11), D(2026, 12, 11))
-    assert span("yesterday", instant.astimezone(BERLIN)) == (D(2026, 12, 12), D(2026, 12, 12))
+    assert days("yesterday", instant) == (D(2026, 12, 11), D(2026, 12, 11))
+    assert days("yesterday", instant.astimezone(BERLIN)) == (D(2026, 12, 12), D(2026, 12, 12))
 
 
 def test_week_and_month_edges():
     monday = datetime(2026, 12, 7, 8, 0, tzinfo=BERLIN)
-    assert span("this week", monday) == (D(2026, 12, 7), D(2026, 12, 13))
+    assert days("this week", monday) == (D(2026, 12, 7), D(2026, 12, 13))
     new_year = datetime(2027, 1, 2, 8, 0, tzinfo=BERLIN)
-    assert span("last month", new_year) == (D(2026, 12, 1), D(2026, 12, 31))
-    assert span("on December 11", new_year) == (D(2026, 12, 11), D(2026, 12, 11))
-    assert span("on 2 January", new_year) == (D(2027, 1, 2), D(2027, 1, 2))
-    assert span("on January 10", datetime(2026, 12, 28, tzinfo=BERLIN)) == (D(2027, 1, 10), D(2027, 1, 10))
-    assert span("29 февраля", NOW) == (D(2024, 2, 29), D(2024, 2, 29))  # the latest that exists
-    assert span("last week", new_year) == (D(2026, 12, 21), D(2026, 12, 27))
+    assert days("last month", new_year) == (D(2026, 12, 1), D(2026, 12, 31))
+    assert days("on December 11", new_year) == (D(2026, 12, 11), D(2026, 12, 11))
+    assert days("on 2 January", new_year) == (D(2027, 1, 2), D(2027, 1, 2))
+    assert days("on January 10", datetime(2026, 12, 28, tzinfo=BERLIN)) == (D(2027, 1, 10), D(2027, 1, 10))
+    assert days("29 февраля", NOW) == (D(2024, 2, 29), D(2024, 2, 29))  # the latest that exists
+    assert days("last week", new_year) == (D(2026, 12, 21), D(2026, 12, 27))
+
+
+@pytest.mark.parametrize("query, past", [
+    # a look back at notes: past
+    ("what did I write yesterday", True),
+    ("вчера", True),
+    ("the day before yesterday", True),
+    ("позавчера", True),
+    ("what happened last week", True),
+    ("на прошлой неделе", True),
+    ("spending last month", True),
+    ("в прошлом месяце", True),
+    ("on December 11", True),
+    ("11 декабря", True),
+    ("2025-01-02", True),
+    ("on December 13", True),          # an explicit date that is today
+    ("the day before December 11", True),
+    ("накануне 11 декабря", True),
+    ("between December 1 and December 5", True),
+    ("yesterday and last week", True),
+    # plans and the present: only ranked first
+    ("what should I train today", False),
+    ("сегодня", False),
+    ("this morning", False),
+    ("what happened this week", False),
+    ("на этой неделе", False),
+    ("plans this month", False),
+    ("on December 20", False),         # upcoming
+    ("14 декабря", False),
+    ("the day before December 20", False),
+    # one phrase that is not a look back makes the query not one
+    ("yesterday and today", False),
+    ("last week and this week", False),
+])
+def test_only_a_look_back_is_past(query, past):
+    assert span(query, NOW)[2] is past

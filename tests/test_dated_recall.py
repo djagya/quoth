@@ -160,13 +160,29 @@ def test_a_named_date_puts_the_note_written_that_day_first(evidence):
         assert not any(h["named"] for h in hits[1:])  # nothing else was written that day
 
 
-def test_relative_dates_resolve_against_now(evidence):
-    assert _ranked(evidence, "what did I write yesterday", now=NOW)[0][0] == PAGE("2026-12-12")
-    assert _ranked(evidence, "вчера", now=NOW)[0][0] == PAGE("2026-12-12")
+def test_a_look_back_resolves_against_now_and_names_the_notes(evidence):
+    for query in ("what did I write yesterday", "вчера"):
+        (path, via, named), *_ = _ranked(evidence, query, now=NOW)
+        assert path == PAGE("2026-12-12") and named and "dated" in via
+    last_week = _ranked(evidence, "what happened last week", now=datetime(2026, 12, 17, 9, 0))
+    assert {p for p, _, _ in last_week[:3]} == {PAGE("2026-12-10"), PAGE("2026-12-11"), PAGE("2026-12-12")}
+    assert all(named for _, _, named in last_week[:3]) and not any(named for _, _, named in last_week[3:])
+
+
+def test_today_this_week_and_future_dates_rank_first_but_are_not_named(evidence):
     week = _ranked(evidence, "what happened this week", now=NOW)
     # The three validated pages first; 2026-12-09 has no frontmatter date, so it is not dated.
     assert {p for p, _, _ in week[:3]} == {PAGE("2026-12-10"), PAGE("2026-12-11"), PAGE("2026-12-12")}
-    assert all(named for _, _, named in week[:3]) and not any(named for _, _, named in week[3:])
+    assert all("dated" in via for _, via, _ in week[:3]) and not any(named for _, _, named in week)
+    for query, now in (("what is on today", datetime(2026, 12, 12, 9, 0)),
+                       ("сегодня", datetime(2026, 12, 12, 9, 0)),
+                       ("what did I write on December 20", datetime(2026, 12, 12, 9, 0))):
+        hits = _ranked(evidence, query, now=now)
+        if "20" in query:  # no page is dated in the future: nothing to rank first
+            assert not any("dated" in via for _, via, _ in hits)
+        else:
+            assert hits[0][0] == PAGE("2026-12-12") and "dated" in hits[0][1]
+        assert not any(named for _, _, named in hits)
 
 
 def test_dated_notes_stay_inside_the_filter(evidence):
@@ -174,12 +190,13 @@ def test_dated_notes_stay_inside_the_filter(evidence):
     assert hits and all(h["path"].startswith("PROJECTS/") for h in hits)
 
 
-def test_prefetch_serves_the_dated_note_past_the_cosine_floor(snap, tmp_path):
+def test_prefetch_serves_a_looked_back_note_past_the_cosine_floor(snap, tmp_path):
     app = sidecar.Quoth(ledger_path=tmp_path / "l.db", evidence=ReadOnlyEvidence(ServingSnapshot(str(snap))),
                         model="hash-ngram", gate=Gate(vault_min_cosine=0.99))
     try:
-        out = app.prefetch({"query": "what did I write on 11 December 2026", "dry_run": True})
-        served = [e["locator"].rsplit(":", 1)[0] for e in out["detail"]["evidence"]]
-        assert served == [PAGE("2026-12-11")]
+        def served(query):
+            out = app.prefetch({"query": query, "dry_run": True})
+            return [e["locator"].rsplit(":", 1)[0] for e in out["detail"]["evidence"]]
+        assert served("what did I write on 11 December 2026") == [PAGE("2026-12-11")]
     finally:
         app.close()

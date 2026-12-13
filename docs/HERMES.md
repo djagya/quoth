@@ -253,8 +253,11 @@ query names. `--retrieval dense` ranks by cosine alone (the 0.16 behaviour), for
   "11.12", "2026-12-11", "the day before December 11", and the Russian "сегодня", "вчера",
   "на этой неделе", "11 декабря", "накануне 11 декабря") puts the notes written in that range
   first, in cosine order. A note's date is its validated note date (filename date equal to
-  frontmatter `created`, `quoth.dated`), never an event date or mtime. Those notes count as
-  named (gate reason `name`), and `via` says `dated`. Relative dates use the server's local
+  frontmatter `created`, `quoth.dated`), never an event date or mtime. `via` says `dated`. When the
+  query looks back ("yesterday", "last week", "last month", a date that is today or earlier)
+  those notes also count as named (gate reason `name`) and pass the cosine floor; for "today",
+  "this week", "this month" and future dates they only rank first and go through the normal
+  gate, since such messages are mostly about plans. Relative dates use the server's local
   clock and timezone (set `TZ`, e.g. `Europe/Berlin`); a day and month without a year is the
   latest one not after today. A query without a date phrase ranks exactly as before.
 - **Filters are pre-filters.** `path_prefix` and the recall tiers are applied in the vector

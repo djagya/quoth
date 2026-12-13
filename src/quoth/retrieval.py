@@ -17,8 +17,10 @@ hits of one note come before any repeat (`ranking.diversify`).
 
 A query that names dates ("yesterday", "last week", "on December 11", `quoth.when`) puts
 the notes written in that range (validated note date, `quoth.dated`) first, in cosine
-order, in either mode; they count as named by the query, so the gate's cosine floor does
-not drop them. A query without a date phrase ranks exactly as before.
+order, in either mode. When the query looks back ("yesterday", "last week", a date not
+after today) they also count as named, so the gate's cosine floor does not drop them; for
+"today", "this week" and future dates they only rank first. A query without a date phrase
+ranks exactly as before.
 """
 from __future__ import annotations
 
@@ -162,7 +164,7 @@ def retrieve(st, model: str, qvec: np.ndarray, query: str, k: int, *, mode: str 
 
     `st` is the snapshot's `serving_cache.ConnState`, `qvec` the query vector. `via` names
     the lists that found the hit ("dense", "bm25", "trigram", "named", "dated", joined by
-    "+"); `named` is True when the query names the hit's note or the date it was written.
+    "+"); `named` is True when the query names the hit's note or, looking back, the date it was written.
     `now` resolves relative dates (None: the server's local clock and timezone).
     """
     if mode not in D.RETRIEVAL_MODES:
@@ -197,14 +199,15 @@ def retrieve(st, model: str, qvec: np.ndarray, query: str, k: int, *, mode: str 
                 lists.setdefault(cid, []).append(name)
         order = sorted(score, key=lambda c: (-score[c], c))
     dates = span(query, now or datetime.now().astimezone())
-    dated = st.dates().paths_between(*(d.isoformat() for d in dates)) if dates else set()
+    dated = st.dates().paths_between(dates[0].isoformat(), dates[1].isoformat()) if dates else set()
     if dated:
         first = sorted(_chunks(catalog, dated, filt), key=by_cosine)
         for cid in first:
             lists.setdefault(cid, []).append("dated")
         seen = set(first)
         order = first + [cid for cid in order if cid not in seen]
-        named |= dated
+        if dates[2]:  # a look back at notes names them; "today" or a future date goes through the gate
+            named |= dated
     # Same excerpt at another path (a copy, a template): keep the first only.
     order = _distinct(st.conn, order)
     if per_note is not None:

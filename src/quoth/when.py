@@ -7,6 +7,11 @@ when it is at most a month ahead (an upcoming date: no note was written on it ye
 latest one not after today (11 December asked on 5 January is last year's). Weeks start on
 Monday. Several
 phrases in one query give the range spanning them all ("between Dec 1 and Dec 5").
+
+`past` says the query looks back at notes: "yesterday", "last week", "last month", an explicit
+date (or the day before one) that is today or earlier. "Today", "this week", "this month" and
+future dates are mostly about plans, so they are not past. With several phrases, past only
+when every one is.
 """
 from __future__ import annotations
 
@@ -51,15 +56,16 @@ def _month(today: date, back: int) -> tuple[date, date]:
     return first, following - timedelta(days=1)
 
 
-# Longest first: "day before yesterday" before "yesterday" (a match is blanked once used).
-_RELATIVE = [(re.compile(p), fn) for p, fn in (
-    (r"\b(?:the\s+)?day\s+before\s+yesterday\b|\bпозавчера\w*", lambda t: (t - timedelta(2),) * 2),
-    (r"\byesterday\b|\bвчера\w*", lambda t: (t - timedelta(1),) * 2),
-    (r"\btoday\b|\btonight\b|\bthis\s+morning\b|\bсегодня\w*", lambda t: (t, t)),
-    (r"\bthis\s+week\b|\bэт(?:а|ой|у)\s+недел\w*", lambda t: _week(t, 0)),
-    (r"\blast\s+week\b|\bпрошл(?:ая|ой|ую)\s+недел\w*", lambda t: _week(t, 1)),
-    (r"\bthis\s+month\b|\bэт(?:ом|от)\s+месяц\w*", lambda t: _month(t, 0)),
-    (r"\blast\s+month\b|\bпрошл(?:ом|ый)\s+месяц\w*", lambda t: _month(t, 1)),
+# (pattern, dates, looks back). Longest first: "day before yesterday" before "yesterday"
+# (a match is blanked once used).
+_RELATIVE = [(re.compile(p), fn, back) for p, fn, back in (
+    (r"\b(?:the\s+)?day\s+before\s+yesterday\b|\bпозавчера\w*", lambda t: (t - timedelta(2),) * 2, True),
+    (r"\byesterday\b|\bвчера\w*", lambda t: (t - timedelta(1),) * 2, True),
+    (r"\btoday\b|\btonight\b|\bthis\s+morning\b|\bсегодня\w*", lambda t: (t, t), False),
+    (r"\bthis\s+week\b|\bэт(?:а|ой|у)\s+недел\w*", lambda t: _week(t, 0), False),
+    (r"\blast\s+week\b|\bпрошл(?:ая|ой|ую)\s+недел\w*", lambda t: _week(t, 1), True),
+    (r"\bthis\s+month\b|\bэт(?:ом|от)\s+месяц\w*", lambda t: _month(t, 0), False),
+    (r"\blast\s+month\b|\bпрошл(?:ом|ый)\s+месяц\w*", lambda t: _month(t, 1), True),
 )]
 
 
@@ -87,21 +93,24 @@ def _explicit(m: re.Match, today: date) -> date | None:
     return day
 
 
-def span(query: str, now: datetime) -> tuple[date, date] | None:
-    """(first, last) dates the query names, inclusive; None when it names none."""
+def span(query: str, now: datetime) -> tuple[date, date, bool] | None:
+    """(first, last, past) the query names, dates inclusive; None when it names none."""
     text = str(query or "").casefold().replace("ё", "е")
     today = now.date()
     found: list[date] = []
+    back: list[bool] = []
 
-    def take(days, m: re.Match) -> str:
+    def take(days, past: bool, m: re.Match) -> str:
         """Keep a match's dates and blank it, so a shorter phrase never matches it again."""
         if None in days:
             return m.group(0)
         found.extend(days)
+        back.append(past)
         return " " * len(m.group(0))
 
     for pattern in _EXPLICIT:
-        text = pattern.sub(lambda m: take((_explicit(m, today),), m), text)
-    for pattern, resolve in _RELATIVE:
-        text = pattern.sub(lambda m: take(resolve(today), m), text)
-    return (min(found), max(found)) if found else None
+        text = pattern.sub(lambda m: (lambda d: take((d,), d is not None and d <= today, m))(_explicit(m, today)),
+                           text)
+    for pattern, resolve, past in _RELATIVE:
+        text = pattern.sub(lambda m: take(resolve(today), past, m), text)
+    return (min(found), max(found), all(back)) if found else None
