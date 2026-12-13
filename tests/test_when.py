@@ -36,7 +36,9 @@ D = date
     ("what did I write on December 11", (D(2026, 12, 11), D(2026, 12, 11))),
     ("on Dec. 11th", (D(2026, 12, 11), D(2026, 12, 11))),
     ("11 December", (D(2026, 12, 11), D(2026, 12, 11))),
-    ("on December 20", (D(2025, 12, 20), D(2025, 12, 20))),
+    ("on December 20", (D(2026, 12, 20), D(2026, 12, 20))),  # at most a month ahead: upcoming
+    ("on January 20", (D(2026, 1, 20), D(2026, 1, 20))),     # further ahead: the past one
+    ("встреча 14 декабря 07:00", (D(2026, 12, 14), D(2026, 12, 14))),  # "декабря 07" is no date
     ("11.12", (D(2026, 12, 11), D(2026, 12, 11))),
     ("что я писал 11 декабря", (D(2026, 12, 11), D(2026, 12, 11))),
     ("11-го декабря", (D(2026, 12, 11), D(2026, 12, 11))),
@@ -91,4 +93,7 @@ def test_week_and_month_edges():
     new_year = datetime(2027, 1, 2, 8, 0, tzinfo=BERLIN)
     assert span("last month", new_year) == (D(2026, 12, 1), D(2026, 12, 31))
     assert span("on December 11", new_year) == (D(2026, 12, 11), D(2026, 12, 11))
+    assert span("on 2 January", new_year) == (D(2027, 1, 2), D(2027, 1, 2))
+    assert span("on January 10", datetime(2026, 12, 28, tzinfo=BERLIN)) == (D(2027, 1, 10), D(2027, 1, 10))
+    assert span("29 февраля", NOW) == (D(2024, 2, 29), D(2024, 2, 29))  # the latest that exists
     assert span("last week", new_year) == (D(2026, 12, 21), D(2026, 12, 27))
