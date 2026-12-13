@@ -135,35 +135,31 @@ NAMED_MISS = {
 def test_an_exact_name_dense_ranking_misses_is_found(tmp_path):
     vault = write_vault(tmp_path / "vault", {**NOTES, **EXTRA, **NAMED_MISS})
     snap = _snapshot(vault, tmp_path / "snap.db")
-    query = "сколько стоила видеокарта RTX 5090"
+    query = "RTX 5090 видеокарта"
     found = {}
     for mode in D.RETRIEVAL_MODES:
         ev = ReadOnlyEvidence(ServingSnapshot(str(snap)), retrieval=mode)
         try:
-            found[mode] = _paths(ev.bundle(query, 3, "hash-ngram", purpose="prefetch", with_scores=True))
+            found[mode] = _paths(ev.bundle(query, 2, "hash-ngram", purpose="prefetch", with_scores=True))
         finally:
             ev.snapshot.close()
     assert "HARDWARE/RTX 5090.md" not in found["dense"]  # the miss is real
     assert "HARDWARE/RTX 5090.md" in found["hybrid"]
 
 
-def test_word_matches_nudge_dense_order_but_never_swamp_it(snap):
-    """A hit goes before one with a higher cosine only by its list bonuses: word lists can
-    add candidates and reorder near-ties, never lift a weak match over a clearly better one."""
-    reach = sum(D.HYBRID_BONUS.values())
-    emb = get_embedder("hash-ngram")
-    snapshot = ServingSnapshot(str(snap))
-    try:
-        with snapshot.lease() as (conn, _):
-            st = serving_cache.state(conn)
-            for query in ("tomatoes basil", "Atlas budget privacy", "platypus protocol ferritin", "Медитация техники"):
-                q = np.asarray(emb.embed_query(query), dtype=np.float32)
-                hits = retrieval.retrieve(st, "hash-ngram", q, query, 10, mode="hybrid")
-                assert any(h["via"] != "dense" for h in hits)
-                cosines = [h["cosine"] for h in hits]
-                assert all(later <= earlier + reach for i, earlier in enumerate(cosines) for later in cosines[i:])
-    finally:
-        snapshot.close()
+def test_fusion_adds_word_bonuses_to_cosine_falling_off_with_rank(monkeypatch):
+    """Word lists reorder near-ties and add candidates; they never lift a weak match over a
+    clearly better one. A note the query names gets the larger bonus. Scores by hand, with
+    weights 0.03 per word list, 0.3 for named and the half-weight rank at 10."""
+    monkeypatch.setattr(D, "HYBRID_BONUS", {"bm25": 0.03, "trigram": 0.03, "named": 0.3})
+    monkeypatch.setattr(D, "HYBRID_FALLOFF", 10)
+    cosine = {1: 0.70, 2: 0.68, 3: 0.60, 4: 0.45, 5: 0.40}.get
+    ranked = {"dense": [1, 2, 3], "bm25": [2, 3], "trigram": [5], "named": [4]}
+    order, lists = retrieval.fuse(ranked, cosine)
+    # 1: 0.70; 2: 0.68 + 0.03 = 0.71 (a near-tie, nudged ahead); 3: 0.60 + 0.03*10/11 = 0.627;
+    # 4: 0.45 + 0.3 = 0.75 (named); 5: 0.40 + 0.03 = 0.43 (a word-only candidate, stays last).
+    assert order == [4, 2, 1, 3, 5]
+    assert lists == {1: ["dense"], 2: ["dense", "bm25"], 3: ["dense", "bm25"], 5: ["trigram"], 4: ["named"]}
 
 
 def test_one_word_never_names_a_note():

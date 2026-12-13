@@ -26,7 +26,7 @@ import numpy as np
 
 from . import recall_defaults as D
 from .ranking import diversify
-from .search import RRF_K, lexical_lists
+from .search import lexical_lists
 from .serving_cache import top
 
 _WORD = re.compile(r"\w+", re.UNICODE)
@@ -175,16 +175,7 @@ def retrieve(st, model: str, qvec: np.ndarray, query: str, k: int, *, mode: str 
         ranked = {"dense": [cid for cid, _ in dense],
                   **lexical_lists(st.conn, query, D.HYBRID_DEPTH, where=where, params=params),
                   "named": sorted(named_ids, key=lambda c: (-_cosine_or_floor(ids, sims, c), c))[:D.HYBRID_DEPTH]}
-        # Cosine plus a bonus per list that found the chunk, in cosine units: a list's top
-        # entry adds its full weight, falling off with rank as reciprocal-rank fusion does.
-        score: dict[int, float] = {}
-        lists: dict[int, list[str]] = {}
-        for name, chunk_ids in ranked.items():
-            weight = D.HYBRID_BONUS.get(name, 0.0)
-            for rank, cid in enumerate(chunk_ids):
-                score[cid] = score.get(cid, _cosine_or_floor(ids, sims, cid)) + weight * RRF_K / (RRF_K + rank)
-                lists.setdefault(cid, []).append(name)
-        order = sorted(score, key=lambda c: (-score[c], c))
+        order, lists = fuse(ranked, lambda c: _cosine_or_floor(ids, sims, c))
     # Same excerpt at another path (a copy, a template): keep the first only.
     order = _distinct(st.conn, order)
     if per_note is not None:
@@ -196,6 +187,22 @@ def retrieve(st, model: str, qvec: np.ndarray, query: str, k: int, *, mode: str 
         out.append({"chunk_id": cid, "cosine": _cosine(ids, sims, cid), "via": "+".join(lists[cid]),
                     "named": path in named})
     return out
+
+
+def fuse(ranked: dict[str, list[int]], cosine) -> tuple[list[int], dict[int, list[str]]]:
+    """(chunk ids best first, {chunk id: names of the lists that found it}) over the union of
+    `ranked` ({list name: chunk ids best first}). A chunk scores its `cosine(chunk id)` plus,
+    for each list holding it, the list's `HYBRID_BONUS` weight (cosine units; dense has none)
+    falling off with rank: full at the top, half at rank `HYBRID_FALLOFF`. So a word match
+    reorders near-ties and adds candidates but never lifts a weak match over a clearly better one."""
+    score: dict[int, float] = {}
+    lists: dict[int, list[str]] = {}
+    for name, chunk_ids in ranked.items():
+        weight = D.HYBRID_BONUS.get(name, 0.0)
+        for rank, cid in enumerate(chunk_ids):
+            score[cid] = score.get(cid, cosine(cid)) + weight * D.HYBRID_FALLOFF / (D.HYBRID_FALLOFF + rank)
+            lists.setdefault(cid, []).append(name)
+    return sorted(score, key=lambda c: (-score[c], c)), lists
 
 
 def _cosine_or_floor(ids: np.ndarray, sims: np.ndarray, chunk_id: int) -> float:

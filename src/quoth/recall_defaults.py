@@ -50,7 +50,8 @@ MAX_WIDEN = 20            # most vault hits a rerank widen may score (= MAX_CAND
 RETRIEVAL = "dense"
 RETRIEVAL_MODES = ("hybrid", "dense")
 HYBRID_DEPTH = 50         # entries per list (dense, bm25, trigram, named) fused by RRF
-HYBRID_BONUS = {"bm25": 0.02, "trigram": 0.02, "named": 0.1}
+HYBRID_BONUS = {"bm25": 0.03, "trigram": 0.03, "named": 0.3}
+HYBRID_FALLOFF = 10
 EVIDENCE_K = 10           # `evidence_bundle` hits when the caller gives no k
 # Hits from one note before any repeat: a turn's served slots, and an explicit bundle.
 MAX_HITS_PER_NOTE = {"prefetch": 1, "explicit": 2}
