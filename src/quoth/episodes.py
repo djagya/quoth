@@ -215,6 +215,7 @@ def open_episodes(path: str | Path) -> sqlite3.Connection:
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     conn.execute("PRAGMA journal_mode = WAL")
+    conn.execute("PRAGMA journal_size_limit = 67108864")  # a checkpoint truncates the WAL back to 64 MiB
     conn.execute("PRAGMA synchronous = NORMAL")
     conn.execute("PRAGMA busy_timeout = 5000")
     conn.execute("CREATE TABLE IF NOT EXISTS episodes_migrations (version INTEGER PRIMARY KEY,"

@@ -147,6 +147,14 @@ def test_matrix_cache_invalidates_on_new_rows(eps, state_db, tmp_path):
     assert eps.search("pack the tent", k=1)["hits"][0]["message_id"] == 13
 
 
+def test_open_episodes_caps_the_wal_file(tmp_path):
+    conn = ep.open_episodes(tmp_path / "e.db")
+    try:
+        assert conn.execute("PRAGMA journal_size_limit").fetchone()[0] == 64 * 1024 * 1024
+    finally:
+        conn.close()
+
+
 def test_migrations_are_idempotent_and_refuse_newer(tmp_path):
     path = tmp_path / "e.db"
     ep.open_episodes(path).close()
