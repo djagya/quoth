@@ -201,7 +201,7 @@ def retrieve(st, model: str, qvec: np.ndarray, query: str, k: int, *, mode: str 
     dates = span(query, now or datetime.now().astimezone())
     dated = st.dates().paths_between(dates[0].isoformat(), dates[1].isoformat()) if dates else set()
     if dated:
-        first = sorted(_chunks(catalog, dated, filt), key=by_cosine)
+        first = sorted(_chunks(catalog, dated, filt), key=by_cosine)[:depth]  # a wide range stays as deep as a list
         for cid in first:
             lists.setdefault(cid, []).append("dated")
         seen = set(first)

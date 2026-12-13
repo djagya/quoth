@@ -200,3 +200,31 @@ def test_prefetch_serves_a_looked_back_note_past_the_cosine_floor(snap, tmp_path
         assert served("what did I write on 11 December 2026") == [PAGE("2026-12-11")]
     finally:
         app.close()
+
+
+def test_a_wide_date_range_adds_no_more_dated_chunks_than_the_retrieval_depth(tmp_path, monkeypatch):
+    # "this month" names 12 pages; with k=1 the dense list is 4 deep, so at most 4 + 4 candidates reach `_distinct`.
+    pages = {f"ME/mornings pages/2026-12-{d:02d}.md": f"---\ncreated: 2026-12-{d:02d}\n---\n# Morning\n\n"
+                                                      f"Page number {d}: {'word' * d} and a thought.\n"
+             for d in range(1, 13)}
+    vault = write_vault(tmp_path / "vault", pages)
+    db_path = tmp_path / "snap.db"
+    conn = open_db(db_path)
+    ingest_vault(conn, vault)
+    embed_chunks(conn, get_embedder("hash-ngram"), batch_size=8)
+    conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    conn.execute("PRAGMA journal_mode=DELETE")
+    conn.close()
+    db_path.with_suffix(".manifest.json").write_text(json.dumps({
+        "db": str(db_path.resolve()), "db_sha256": sha(db_path), "db_bytes": db_path.stat().st_size,
+        "status": "frozen_current_vault_candidate", "integrity": "ok", "schema": "validate_evidence_db",
+        "built_at": BUILT_AT}))
+    seen = []
+    real = retrieval._distinct
+    monkeypatch.setattr(retrieval, "_distinct", lambda conn, order: seen.append(len(order)) or real(conn, order))
+    ev = ReadOnlyEvidence(ServingSnapshot(str(db_path)), retrieval="dense")
+    try:
+        assert _ranked(ev, "this month", k=1, now=NOW)[0][1].endswith("dated")
+    finally:
+        ev.snapshot.close()
+    assert seen and seen[0] <= 8

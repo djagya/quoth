@@ -24,7 +24,6 @@ def days(query, now):
     # relative, English
     ("what did I write yesterday", (D(2026, 12, 12), D(2026, 12, 12))),
     ("What did I write today?", (D(2026, 12, 13), D(2026, 12, 13))),
-    ("my notes from this morning", (D(2026, 12, 13), D(2026, 12, 13))),
     ("the day before yesterday", (D(2026, 12, 11), D(2026, 12, 11))),
     ("what happened this week", (D(2026, 12, 7), D(2026, 12, 13))),
     ("what happened last week", (D(2026, 11, 30), D(2026, 12, 6))),
@@ -33,7 +32,6 @@ def days(query, now):
     # relative, Russian (any case, ё/е)
     ("что я писал вчера", (D(2026, 12, 12), D(2026, 12, 12))),
     ("Вчерашние заметки", (D(2026, 12, 12), D(2026, 12, 12))),
-    ("сегодня утром", (D(2026, 12, 13), D(2026, 12, 13))),
     ("позавчера", (D(2026, 12, 11), D(2026, 12, 11))),
     ("что было на этой неделе", (D(2026, 12, 7), D(2026, 12, 13))),
     ("на прошлой неделе", (D(2026, 11, 30), D(2026, 12, 6))),
@@ -45,7 +43,15 @@ def days(query, now):
     ("on December 20", (D(2026, 12, 20), D(2026, 12, 20))),  # at most a month ahead: upcoming
     ("on January 20", (D(2026, 1, 20), D(2026, 1, 20))),     # further ahead: the past one
     ("встреча 14 декабря 07:00", (D(2026, 12, 14), D(2026, 12, 14))),  # "декабря 07" is no date
-    ("11.12", (D(2026, 12, 11), D(2026, 12, 11))),
+    ("on 11.12", (D(2026, 12, 11), D(2026, 12, 11))),                  # a bare 11.12 is not a date
+    ("на 11.12 была заметка", (D(2026, 12, 11), D(2026, 12, 11))),
+    ("on 3 May", (D(2026, 5, 3), D(2026, 5, 3))),
+    ("May 3rd", (D(2026, 5, 3), D(2026, 5, 3))),
+    ("what did I write on may 5", (D(2026, 5, 5), D(2026, 5, 5))),
+    ("Dec 11", (D(2026, 12, 11), D(2026, 12, 11))),
+    ("заплатил 5 мая 2000 рублей", (D(2026, 5, 5), D(2026, 5, 5))),   # 2000 is an amount, not the year
+    ("5 мая 2025 года", (D(2025, 5, 5), D(2025, 5, 5))),
+    ("on 11.12.2025.", (D(2025, 12, 11), D(2025, 12, 11))),
     ("что я писал 11 декабря", (D(2026, 12, 11), D(2026, 12, 11))),
     ("11-го декабря", (D(2026, 12, 11), D(2026, 12, 11))),
     ("3 мая", (D(2026, 5, 3), D(2026, 5, 3))),
@@ -53,17 +59,7 @@ def days(query, now):
     ("December 11, 2025", (D(2025, 12, 11), D(2025, 12, 11))),
     ("11 декабря 2025 года", (D(2025, 12, 11), D(2025, 12, 11))),
     ("11.12.2025", (D(2025, 12, 11), D(2025, 12, 11))),
-    ("5.3.25", (D(2025, 3, 5), D(2025, 3, 5))),
     ("2026-12-11", (D(2026, 12, 11), D(2026, 12, 11))),
-    # one day off an explicit date
-    ("morning pages the day before December 11", (D(2026, 12, 10), D(2026, 12, 10))),
-    ("the day after 11.12", (D(2026, 12, 12), D(2026, 12, 12))),
-    ("накануне 11 декабря", (D(2026, 12, 10), D(2026, 12, 10))),
-    ("за день до 11.12", (D(2026, 12, 10), D(2026, 12, 10))),
-    ("на следующий день после 11 декабря", (D(2026, 12, 12), D(2026, 12, 12))),
-    # several phrases: the range spanning them all
-    ("between December 1 and December 5", (D(2026, 12, 1), D(2026, 12, 5))),
-    ("yesterday and today", (D(2026, 12, 12), D(2026, 12, 13))),
 ])
 def test_a_date_phrase_resolves_to_its_range(query, expected):
     assert days(query, NOW) == expected
@@ -80,10 +76,27 @@ def test_a_date_phrase_resolves_to_its_range(query, expected):
     "may I ask something",
     "decide on 5 marks",
     "неделя отдыха",                  # a week, but not "this" or "last" one
+    # numbers that look like dates: versions, prices, times
+    "how did I set up Ubuntu 22.04", "what changed in Ubuntu 24.04", "macOS 15.10 bug",
+    "macOS 14.10 update broke wifi", "upgrade node 20.11", "paid 15.03 euro for the taxi", "price 12.05 EUR",
+    "I paid 12.05 for lunch", "встреча в 10.05", "в 09.05 встреча", "в 12.10 созвон", "версия 12.10",
+    "version 2.10.12", "Next.js 14.2.25 CVE", "Ruby 3.3.10", "11.12", "11.12.99", "5.3.25",
+    # "may" the verb and "Jan" the name
+    "maybe 3 may be enough", "may 5 people join?", "option 2 may be cheaper", "step 1 may fail",
+    "the 2 may differ", "we may 3D print it", "ask Jan 3 questions",
+    # a query naming two different dates names none
+    "сегодня или вчера", "yesterday or on 3 May",
+    "between December 1 and December 5", "yesterday and today", "yesterday and last week",
+    "last week and this week", "2026-12-11 and 11 декабря 2025",
+    "the day before 0001-01-01",  # no such year (and no shift grammar to overflow on it)
     "",
 ])
 def test_no_date_phrase_resolves_to_none(query):
     assert span(query, NOW) is None
+
+
+def test_the_same_date_named_twice_is_one_date():
+    assert days("on December 11 or 2026-12-11", NOW) == (D(2026, 12, 11), D(2026, 12, 11))
 
 
 def test_today_is_the_calendar_date_of_now_in_its_own_timezone():
@@ -119,23 +132,14 @@ def test_week_and_month_edges():
     ("11 декабря", True),
     ("2025-01-02", True),
     ("on December 13", True),          # an explicit date that is today
-    ("the day before December 11", True),
-    ("накануне 11 декабря", True),
-    ("between December 1 and December 5", True),
-    ("yesterday and last week", True),
     # plans and the present: only ranked first
     ("what should I train today", False),
     ("сегодня", False),
-    ("this morning", False),
     ("what happened this week", False),
     ("на этой неделе", False),
     ("plans this month", False),
     ("on December 20", False),         # upcoming
     ("14 декабря", False),
-    ("the day before December 20", False),
-    # one phrase that is not a look back makes the query not one
-    ("yesterday and today", False),
-    ("last week and this week", False),
 ])
 def test_only_a_look_back_is_past(query, past):
     assert span(query, NOW)[2] is past

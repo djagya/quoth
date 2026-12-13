@@ -248,18 +248,22 @@ query names. `--retrieval dense` ranks by cosine alone (the 0.16 behaviour), for
   the cosine floor and gap (gate reason `name`); every other lexical-only hit must clear the
   floor and gap like a dense one. This is what lets an exact name or path reach the block
   when its cosine is low, without letting a stray word match in.
-- **The date rule** (both modes). A query that names dates (`quoth.when`: "today",
+- **The date rule** (both modes). A query that names one date or range (`quoth.when`: "today",
   "yesterday", "this week", "last week", "this month", "last month", "on December 11",
-  "11.12", "2026-12-11", "the day before December 11", and the Russian "сегодня", "вчера",
-  "на этой неделе", "11 декабря", "накануне 11 декабря") puts the notes written in that range
-  first, in cosine order. A note's date is its validated note date (filename date equal to
+  "on 11.12", "2026-12-11", and the Russian "сегодня", "вчера", "на этой неделе",
+  "11 декабря") puts the notes written in that range first, in cosine order, at most as many
+  as the list is deep. A note's date is its validated note date (filename date equal to
   frontmatter `created`, `quoth.dated`), never an event date or mtime. `via` says `dated`. When the
   query looks back ("yesterday", "last week", "last month", a date that is today or earlier)
   those notes also count as named (gate reason `name`) and pass the cosine floor; for "today",
   "this week", "this month" and future dates they only rank first and go through the normal
-  gate, since such messages are mostly about plans. Relative dates use the server's local
-  clock and timezone (set `TZ`, e.g. `Europe/Berlin`); a day and month without a year is the
-  latest one not after today. A query without a date phrase ranks exactly as before.
+  gate, since such messages are mostly about plans. Relative dates use the process's local
+  clock and timezone, so export `TZ` (e.g. `Europe/Berlin`) for the sidecar. A day and month
+  without a year is the upcoming one if it is at most 31 days ahead, otherwise the latest past
+  one. Numbers that only look like dates are not dates ("Ubuntu 22.04", "12.05 EUR", "3 may be
+  enough"): a bare `dd.mm` counts only after a date preposition ("on 11.12", "на 11.12"), a year
+  needs four digits, and "may" is the month only as "May" or after "on"/"in". A query that names
+  two different dates gets no date ranking. A query without a date phrase ranks exactly as before.
 - **Filters are pre-filters.** `path_prefix` and the recall tiers are applied in the vector
   matrix and the FTS queries, before ranking, so `k` hits come from inside the filter.
 - **Copies are dropped**: a hit whose normalized text (casefolded words) repeats an earlier

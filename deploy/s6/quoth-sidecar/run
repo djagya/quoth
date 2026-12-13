@@ -46,6 +46,7 @@ chmod 0700 "$PREFETCH_LOG"
 exec >>"$LOG" 2>&1
 
 echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] starting quoth sidecar ($(readlink "$VENV" || echo "$VENV"))"
+# Relative dates ("yesterday", "last week") use this process's timezone: export TZ (e.g. Europe/Berlin) here or in the service environment.
 export PYTHONDONTWRITEBYTECODE=1
 export QUOTH_HOME HERMES_HOME QUOTH_MODEL_CACHE
 exec "$S6_SETUIDGID" "$RUN_AS" "$VENV/bin/quoth" sidecar \
