@@ -560,8 +560,7 @@ def _identity(conn, key, locator, valid_from, subject_key, supersedes) -> tuple[
         removed = removed or row is not match or not match["live"]  # anything but a live value
     if removed:
         return None, "has_history"  # these words or this source have a history: the owner decides
-    if supersedes is None and subject_key and valid_from and any(
-            r["live"] and r["subject_key"] == subject_key and _day(r["valid_from"]) == _day(valid_from) for r in cited):
+    if supersedes is None and valid_from and any(r["live"] and _day(r["valid_from"]) == _day(valid_from) for r in cited):
         return None, "same_source"  # a second value or a rewording: the owner tells which
     return None, None
 

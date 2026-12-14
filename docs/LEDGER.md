@@ -103,8 +103,9 @@ final punctuation folded) or the same source (`evidence_locator`), whatever thei
   but stays pending (`auto_refused` = `has_history`). Auto adds only when nothing about these
   words or this source has a history other than a live value; anything else waits for review,
   from a re-run, another message or a backfill. An owner's correction counts as a removal.
-- **The same source gave the same subject another live value at the same instant**, in other
-  words, and the proposal names no `supersedes`: stored, pending (`same_source`). Quoth cannot
+- **The same source gave another live value at the same instant** (the same day, whatever either
+  one's subject key, even none), in other words, and the proposal names no `supersedes`: stored,
+  pending (`same_source`). Quoth cannot
   tell a rewording from a second value, so the owner decides; nothing is dropped. With an
   explicit `supersedes` it is a new value like any other. The instant is compared by day
   ("2026-12-09" and "2026-12-09T14:32" are one instant).

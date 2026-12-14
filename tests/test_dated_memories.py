@@ -1434,3 +1434,13 @@ def test_owner_messages_redacts_credentials_and_a_quote_of_the_redacted_text_is_
 
 def test_message_time_of_a_missing_state_db_is_none(tmp_path):
     assert message_time(tmp_path / "missing.db", "hermes:tg1:1") is None
+
+
+@pytest.mark.parametrize("keys", [(None, None), (None, "city"), ("city", None), ("city", "city"), ("city", "home")],
+                         ids=["none/none", "none/key", "key/none", "key/key", "key/other key"])
+def test_one_message_extracted_twice_waits_whatever_the_subject_keys(conn, keys):
+    # In chat without a key, then the nightly job with one, or worded differently: one message, one day.
+    first = _fact(conn, "Lives in Brask.", "2026-12-09", key=keys[0], loc=SAME)["claim"]["id"]
+    again = _fact(conn, "Ari has moved to Brask.", "2026-12-09", key=keys[1], loc=SAME)
+    assert again["auto_refused"] == "same_source" and again["claim"]["review_status"] == "pending"
+    assert _accepted_now(conn) == ["Lives in Brask."] and core.get(conn, first)["current"]
