@@ -552,7 +552,7 @@
     if (c.confidence != null) field(dl, 'Confidence', c.confidence);
     if (c.subject_key) field(dl, 'Subject key', c.subject_key);
     field(dl, 'Recorded', c.recorded_at);
-    field(dl, 'Valid', (c.valid_from || 'not yet') + ' → ' + (c.valid_to || 'open'));
+    field(dl, 'Valid', (c.since || 'not yet') + ' → ' + (c.until || 'open'));
     field(dl, 'Reviewed', c.reviewed_at ? c.reviewed_at + (c.auto_accepted ? ' (auto-accepted)' : '') : '—');
     field(dl, 'Review note', c.review_note || '—');
     if (c.forget_reason) field(dl, 'Forget reason', c.forget_reason);

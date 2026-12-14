@@ -241,8 +241,8 @@ def propose(conn: sqlite3.Connection, *, text: str, kind: str, origin: str, prop
     a claim dated after it ("dated_before_named": the owner confirms such a correction).
 
     Returns {decision, claim, closest, auto_accepted}. decision is one of
-    add | noop_duplicate | replace_pending | supersede_proposed. A `noop_duplicate` of an accepted value
-    carries `restated` (`_restate`): moved_earlier (with `moved_from`), later_or_same_date or crosses_value.
+    add | noop_duplicate | replace_pending | supersede_proposed. A `noop_duplicate` the owner's verified
+    words date earlier than the claim it repeats carries `restated`, that date (`_restate`).
     """
     now = now or _now()
     text = (text or "").strip()
@@ -271,9 +271,9 @@ def propose(conn: sqlite3.Connection, *, text: str, kind: str, origin: str, prop
     with _tx(conn):
         same, refused = _identity(conn, normalize(text), evidence_locator, valid_from, subject_key, supersedes)
         if same is not None:
-            restated = _restate(conn, same, valid_from or now, evidence_locator, proposer, now, origin)
-            return {"decision": "noop_duplicate", "claim": get(conn, same["id"]), "closest": [],
-                    "auto_accepted": False, **restated}
+            restated = _restate(conn, same, valid_from or now, evidence_locator, proposer, now, origin, verified)
+            return {"decision": "noop_duplicate", "claim": _view(same), "closest": [], "auto_accepted": False,
+                    **restated}
         current = _current(conn)
         if supersedes is not None:
             target = conn.execute(f"SELECT * FROM claims WHERE id = ? AND {_CURRENT}", (supersedes,)).fetchone()
@@ -548,33 +548,57 @@ def _identity(conn, key, locator, valid_from, subject_key, supersedes) -> tuple[
     return None, None
 
 
-def _restate(conn, row, at, locator, actor, now, origin) -> dict:
-    """`row`, a live claim (`_identity`), said again as true since `at`. An accepted value (unreviewed too) said to
-    hold since earlier than its start moves its start there, every wording of it, unless another claim holding a
-    place in its subject's order (`_place`: an accepted value, or one an undo returned to review) starts between
-    the two, either end included: then nothing changes (`crosses_value`), as for a later or equal date. The move
-    lands where no value is filed, so the subject's order stands and its place needs no refiling. Returns the
-    reply's `restated` (and `moved_from`); a pending claim waits for review as it is."""
-    if row["review_status"] != "accepted":
-        _event(conn, row["id"], "re_proposed", actor, now, origin=origin)
-        return {}
-    start, reason = row["valid_from"], "later_or_same_date"
-    if at < start:
-        rows, words = _subject(conn, row["id"]), {row["id"]}
-        while more := ({r["supersedes"] for r in rows if r["id"] in words and r["proposer"] == "review_edit"}
-                       | {r["id"] for r in rows if r["proposer"] == "review_edit" and r["supersedes"] in words}) - words:
-            words |= more  # the value's wordings, through the owner's edits both ways (an undone edit too)
-        reason = "crosses_value" if any(
-            r["id"] not in words and (r["review_status"] == "accepted" or r["review_status"] == "pending"
-                                      and r["day_place"] is not None)
-            and at <= (r["valid_from"] or r["recorded_at"]) <= start for r in rows) else None
-    if reason:
-        _event(conn, row["id"], "re_proposed", actor, now, origin=origin, restated=reason)
-        return {"restated": reason}
-    conn.executemany("UPDATE claims SET valid_from = ? WHERE id = ?", [(at, w) for w in sorted(words)])
-    _event(conn, row["id"], "moved_earlier", actor, now, origin=origin, locator=locator, **{"from": start, "to": at})
-    _settle(conn, row["id"], actor, now)
-    return {"restated": "moved_earlier", "moved_from": start}
+def _restate(conn, row, at, locator, actor, now, origin, verified) -> dict:
+    """`row`, a live claim (`_identity`), said again as true since `at`. Backed by the owner's verified words
+    (`verified`) and earlier than its start, it is recorded on the claim: one `restated` event with the date,
+    the source and the origin, read by `spans` (the value's start and order never change). Anything else is
+    a re-proposal (`re_proposed`). Returns the reply's `restated` (the date), or nothing."""
+    if verified and at < (row["valid_from"] or row["recorded_at"]):
+        _event(conn, row["id"], "restated", actor, now, origin=origin, locator=locator, valid_from=at)
+        return {"restated": at}
+    _event(conn, row["id"], "re_proposed", actor, now, origin=origin)
+    return {}
+
+
+def _spans(conn, rows) -> dict[int, tuple[str, str | None]]:
+    """{claim id: (since, until)} as shown, for every wording of each value of a subject's claims `rows` (`_values`).
+
+    `since` is the earliest of the value's start and the dates the owner restated it to (`restated`, on any
+    wording, through the owner's edits both ways) that no other value reaches: none that starts before the
+    value, or sorts before it, starts at or after that date. `until` is its `valid_to`, or the shown since of
+    the next value dated at or after it (the one `_settle` ends it at) when that is earlier. Read, never stored."""
+    values, _ = _values(rows)
+    family = {r["id"]: {r["id"]} for r in rows}
+    for r in rows:
+        if r["proposer"] == "review_edit" and r["supersedes"] in family:
+            merged = family[r["id"]] | family[r["supersedes"]]
+            family.update((i, merged) for i in merged)
+    restated: dict[int, list[str]] = {}
+    for claim_id, detail in conn.execute("SELECT claim_id, detail FROM ledger_events WHERE action = 'restated'"
+                                         f" AND claim_id IN ({','.join('?' * len(family))})", list(family)):
+        restated.setdefault(claim_id, []).append(json.loads(detail)["valid_from"])
+    since = []
+    for n, (start, first, _) in enumerate(values):
+        floor = max((s for m, (s, _, _) in enumerate(values) if m < n or m != n and s < start), default="")
+        since.append(min((d for i in family[first] for d in restated.get(i, ()) if floor < d < start), default=start))
+    out = {}
+    for n, (start, first, row) in enumerate(values):
+        until, newer = row["valid_to"], next((m for m in range(n + 1, len(values)) if values[m][0] >= start), None)
+        if until and newer is not None:
+            until = min(until, since[newer])
+        out.update((i, (since[n], until)) for i in family[first])
+    return out
+
+
+def spans(conn, claim_ids: Iterable[int]) -> dict[int, tuple[str, str | None]]:
+    """{claim id: (since, until)}: when the value each accepted claim words held, as recall, the review card
+    and the ledger views show it (`_spans`). Claims that word no value (pending, dropped) get no entry."""
+    out = {}
+    for claim_id in claim_ids:
+        shown = _spans(conn, _subject(conn, claim_id)).get(claim_id)
+        if shown is not None:
+            out[claim_id] = shown
+    return out
 
 
 def _changed(conn, claim_id) -> bool:
@@ -671,8 +695,8 @@ def _reject(conn, claim_id, actor, now, note, batch, duplicate_of) -> dict:
     return _drop_family(conn, claim_id, actor, now, note, batch)
 
 
-# Events that record no decision: presort suggestions and re-proposals of the same text (one may move a date).
-_NO_DECISION = ("suggested", "re_proposed", "moved_earlier")
+# Events that record no decision: presort suggestions and re-proposals of the same text (one may restate a date).
+_NO_DECISION = ("suggested", "re_proposed", "restated")
 
 
 def _last_decision(conn, claim_id) -> tuple[str | None, dict]:
@@ -1296,7 +1320,8 @@ def digest(conn, *, topic: str | None = None, bucket: str | None = None,
     waiting = unreviewed(conn)
     if bucket == UNREVIEWED:
         # Auto-added memories in the order they became true: "ok" keeps, "drop N" drops, "N: text" edits.
-        members, items = waiting, [_unreviewed_item(n, c) for n, c in enumerate(waiting[:cap], 1)]
+        shown = spans(conn, [c["id"] for c in waiting[:cap]])
+        members, items = waiting, [_unreviewed_item(n, c, shown[c["id"]]) for n, c in enumerate(waiting[:cap], 1)]
     to_read = len(rows) - cleanup
     return {"pending": len(rows), "unreviewed": len(waiting),
             "by_suggestion": dict(sorted(by_suggestion.items())), "topics": ordered, "buckets": buckets,
@@ -1313,11 +1338,11 @@ def unreviewed(conn) -> list[dict]:
     return [_view(r) for r in conn.execute(f"SELECT * FROM claims WHERE {_UNREVIEWED} ORDER BY valid_from, id")]
 
 
-def _unreviewed_item(n: int, c: dict) -> dict:
-    item = {"n": n, "id": c["id"], "text": c["text"], "kind": c["kind"], "since": (c["valid_from"] or "")[:10]}
+def _unreviewed_item(n: int, c: dict, shown: tuple[str, str | None]) -> dict:
+    item = {"n": n, "id": c["id"], "text": c["text"], "kind": c["kind"], "since": shown[0][:10]}
     if not c["current"]:
         # A past value (replaced, or recorded as history): it can be kept or dropped, not edited.
-        item.update(until=(c["valid_to"] or "")[:10], replaced_by=c["superseded_by"])
+        item.update(until=(shown[1] or "")[:10], replaced_by=c["superseded_by"])
     return item
 
 
@@ -1396,8 +1421,8 @@ def history(conn, claim_ids: Iterable[int]) -> dict[int, list[dict]]:
     The values of the claim's subject dated before it (`_values`, the source `_settle` uses):
     an owner's edit rewords a value, so its old wordings are not past values of their own and
     the value starts when its first wording did; forgotten values are left out. Each past value
-    is the claim's view (its latest wording) plus `valid_from`, `valid_to`, `superseded_by` (the next
-    newer value's first wording) and `history_of` (the current claim asked about). Claims that
+    is the claim's view (its latest wording) plus `valid_from` and `valid_to` (when it held, as shown: `spans`),
+    `superseded_by` (the next newer value's first wording) and `history_of` (the current claim asked about). Claims that
     are not accepted and current get no entry. Read-only.
     """
     out: dict[int, list[dict]] = {}
@@ -1405,13 +1430,14 @@ def history(conn, claim_ids: Iterable[int]) -> dict[int, list[dict]]:
         if conn.execute(f"SELECT 1 FROM claims WHERE id = ? AND review_status = 'accepted' AND {_CURRENT}",
                         (anchor,)).fetchone() is None:
             continue
-        values, _ = _values(_subject(conn, anchor))
+        rows = _subject(conn, anchor)
+        values, shown = _values(rows)[0], _spans(conn, rows)
         before = next((i for i, v in enumerate(values) if v[2]["id"] == anchor), None)
         if before is None:  # legacy state: a current claim an accepted edit rewords is no value of its own
             continue
-        past = [_view(row) | {"valid_from": start, "valid_to": row["valid_to"], "superseded_by": row["superseded_by"],
-                              "history_of": anchor, "current": False}
-                for start, _, row in reversed(values[:before]) if not row["forgotten"]][:MAX_HISTORY_STEPS]
+        past = [_view(row) | {"valid_from": shown[row["id"]][0], "valid_to": shown[row["id"]][1],
+                              "superseded_by": row["superseded_by"], "history_of": anchor, "current": False}
+                for _, _, row in reversed(values[:before]) if not row["forgotten"]][:MAX_HISTORY_STEPS]
         if past:
             out[anchor] = past
     return out
@@ -1469,6 +1495,7 @@ def health(conn, *, max_pending: int = 40, max_pending_age_days: float = 14,
     oldest_days = round((_parse(now) - _parse(oldest)).total_seconds() / 86400, 2) if oldest else None
     events = dict(conn.execute("SELECT action, count(*) FROM ledger_events WHERE at >= ?"
                                " GROUP BY action", (week,)).fetchall())
+    events["re_proposed"] = events.get("re_proposed", 0) + events.get("restated", 0)  # a restatement re-proposes too
     reasons = []
     if len(pending) > max_pending:
         reasons.append("pending_queue_large")

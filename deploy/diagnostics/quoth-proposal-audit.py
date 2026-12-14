@@ -463,7 +463,8 @@ def events_summary(events: list[dict], since: datetime) -> dict:
         at = parse_ts(e["at"])
         if at and at >= since:
             recent[e["action"]] += 1
-    reproposed_claims = {e["claim_id"] for e in events if e["action"] == "re_proposed"}
+    # A restatement (the owner's words dating a memory earlier) is a re-proposal too.
+    reproposed_claims = {e["claim_id"] for e in events if e["action"] in ("re_proposed", "restated")}
     return {"all_time": dict(sorted(total.items())), "window": dict(sorted(recent.items())),
             "claims_re_proposed_as_noop_duplicate": len(reproposed_claims)}
 

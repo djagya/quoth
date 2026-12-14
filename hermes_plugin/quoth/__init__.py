@@ -104,8 +104,8 @@ PROPOSE_SCHEMA = {
         "noop_duplicate, replace_pending, supersede_proposed) and the closest existing claims, so you "
         "can supersede instead of duplicating. claim.current=false means the claim was added as "
         "history: it is dated earlier than the memory that holds now, which stays current. "
-        "restated=moved_earlier on a noop_duplicate means the memory it repeats now holds since your "
-        "earlier valid_from (crosses_value: not moved, another value lies between the dates)."),
+        "restated=<date> on a noop_duplicate means the owner's words date the memory it repeats earlier: "
+        "recall shows it since that date unless another value of the subject starts in between."),
     "parameters": {
         "type": "object",
         "properties": {
