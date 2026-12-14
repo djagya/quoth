@@ -274,16 +274,16 @@ def test_sidecar_main_does_not_crash_on_a_bad_pointer(snapshots, tmp_path, monke
 
     def fake_server(path, app, mode=0o660):
         built["app"] = app
+        built["status"] = app.health()["evidence"]["status"]  # main() closes the app as it unwinds
+        built["interval"] = app.evidence.snapshot.status()["watcher"]["interval_s"]
         raise Stop
 
     monkeypatch.setattr(sidecar, "SidecarServer", fake_server)
-    with pytest.raises(Stop):
-        sidecar.main(["--db", str(pointer), "--ledger", str(tmp_path / "l.db"), "--state-db", "",
-                      "--model", "hash-ngram", "--no-warm", "--socket", str(tmp_path / "s.sock")])
-    app = built["app"]
     try:
-        assert app.health()["evidence"]["status"] == "unavailable"
-        assert app.evidence.snapshot.status()["watcher"]["interval_s"] == 5.0
+        with pytest.raises(Stop):
+            sidecar.main(["--db", str(pointer), "--ledger", str(tmp_path / "l.db"), "--state-db", "",
+                          "--model", "hash-ngram", "--no-warm", "--socket", str(tmp_path / "s.sock")])
+        assert built["status"] == "unavailable"
+        assert built["interval"] == 5.0
     finally:
-        app.close()
-        app.evidence.snapshot.close()
+        built["app"].evidence.snapshot.close()

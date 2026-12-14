@@ -39,6 +39,7 @@ import logging
 import math
 import os
 from pathlib import Path
+import signal
 import socket
 import socketserver
 import sys
@@ -2151,27 +2152,32 @@ def main(argv=None) -> int:
                 owner_episodes=owner_episodes,
                 owner_min_score=args.owner_min_score, owner_prefetch=args.owner_prefetch == "on",
                 prefetch_log=prefetch_log, gate=gate, reranker=reranker, miss_capture=miss_capture)
-    app.ensure_core_published()
-    server = SidecarServer(args.socket or default_socket(), app, mode=int(args.mode, 8))
-    # The reranker loads in the background after bge-m3's warmup (two large loads at once
-    # would compete for the CPU quota); turns keep the cosine gate until it is ready.
-    if evidence is not None and not args.no_warm:
-        threading.Thread(target=_warm_then_rerank, args=(evidence, args.model, reranker), name="quoth-warmup",
-                         daemon=True).start()
-    elif reranker is not None:
-        reranker.start()
-    if app.claim_index is not None:
-        threading.Thread(target=_claim_sync_loop, args=(app, args.claim_sync_interval),
-                         name="quoth-claim-sync", daemon=True).start()
-    if episodes is not None or owner_episodes is not None:
-        app.start_episodes_worker(args.episodes_interval, args.episodes_tick_seconds)
-    log.info("quoth sidecar %s listening", __version__)
+    server = None
+    # A container stop or `s6-svc -d` sends SIGTERM: end it like Ctrl-C so the cleanup below runs.
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
     try:
+        app.ensure_core_published()
+        server = SidecarServer(args.socket or default_socket(), app, mode=int(args.mode, 8))
+        # The reranker loads in the background after bge-m3's warmup (two large loads at once
+        # would compete for the CPU quota); turns keep the cosine gate until it is ready.
+        if evidence is not None and not args.no_warm:
+            threading.Thread(target=_warm_then_rerank, args=(evidence, args.model, reranker),
+                             name="quoth-warmup", daemon=True).start()
+        elif reranker is not None:
+            reranker.start()
+        if app.claim_index is not None:
+            threading.Thread(target=_claim_sync_loop, args=(app, args.claim_sync_interval),
+                             name="quoth-claim-sync", daemon=True).start()
+        if episodes is not None or owner_episodes is not None:
+            app.start_episodes_worker(args.episodes_interval, args.episodes_tick_seconds)
+        log.info("quoth sidecar %s listening", __version__)
         server.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
-        server.server_close()
+        log.info("quoth sidecar %s stopping", __version__)
+        if server is not None:
+            server.server_close()
         app.close()
     return 0
 

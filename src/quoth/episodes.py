@@ -215,6 +215,7 @@ def open_episodes(path: str | Path) -> sqlite3.Connection:
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     conn.execute("PRAGMA journal_mode = WAL")
+    conn.execute("PRAGMA journal_size_limit = 67108864")  # a checkpoint truncates the WAL back to 64 MiB
     conn.execute("PRAGMA synchronous = NORMAL")
     conn.execute("PRAGMA busy_timeout = 5000")
     conn.execute("CREATE TABLE IF NOT EXISTS episodes_migrations (version INTEGER PRIMARY KEY,"
@@ -442,21 +443,25 @@ class Episodes:
                                      (self.model, self._min_ts())).fetchone()[0]
 
     def embed(self, limit: int = EMBED_BATCH, *, max_seconds: float | None = None,
-              yield_to=None) -> int:
+              yield_to=None, stop: threading.Event | None = None) -> int:
         """Embed up to `limit` chunks lacking a vector, newest replies first; returns the count.
 
         Newest first, so recent conversations become searchable within the first ticks
-        of a large backfill instead of after the whole history.
+        of a large backfill instead of after the whole history. Returns between batches (and
+        before writing a finished one) once `stop` is set: the sidecar is shutting down.
         """
         done = 0
         started = time.monotonic()
         while done < limit:
+            if stop is not None and stop.is_set():
+                break
             if max_seconds is not None and time.monotonic() - started >= max_seconds:
                 break
             if LOCK_WANTED.is_set():
                 break  # the review assist waits for TICK_LOCK: resume next tick
-            if yield_to is not None and not _wait_quiet(lambda: yield_to() and not LOCK_WANTED.is_set()):
-                break  # live traffic kept the sidecar busy: resume next tick
+            if yield_to is not None and not _wait_quiet(lambda: yield_to() and not LOCK_WANTED.is_set(),
+                                                         stop=stop):
+                break  # live traffic kept the sidecar busy, or a stop came: resume next tick
             if LOCK_WANTED.is_set():
                 break
             n = min(EMBED_SUB_BATCH, limit - done)
@@ -467,6 +472,8 @@ class Episodes:
             if not rows:
                 break
             vecs = np.asarray(self.embedder().embed_passages([r["text"] for r in rows]), dtype=np.float32)
+            if stop is not None and stop.is_set():
+                break  # shutting down: drop a batch that finished after the stop
             with self.lock:
                 self.conn.execute("BEGIN IMMEDIATE")
                 try:
@@ -568,7 +575,8 @@ class Episodes:
     # ------------------------------------------------------------ background
 
     def tick(self, state_db: str | Path | None, limit: int = EMBED_BATCH, *,
-             max_seconds: float | None = EMBED_TICK_SECONDS, yield_to=None) -> dict:
+             max_seconds: float | None = EMBED_TICK_SECONDS, yield_to=None,
+             stop: threading.Event | None = None) -> dict:
         """One background step: ingest new messages, embed at most `limit` chunks.
 
         Records `last_tick_at` (heartbeat) and `last_error` (a stable code, no content).
@@ -579,7 +587,7 @@ class Episodes:
         try:
             if state_db:
                 out["ingest"] = self.ingest(state_db)
-            out["embedded"] = self.embed(limit, max_seconds=max_seconds, yield_to=yield_to)
+            out["embedded"] = self.embed(limit, max_seconds=max_seconds, yield_to=yield_to, stop=stop)
         except FileNotFoundError:
             error = "state_db_missing"
         except Exception as exc:  # never content or paths in the heartbeat
@@ -595,13 +603,17 @@ class Episodes:
         return out
 
 
-def _wait_quiet(busy, max_wait: float = YIELD_WAIT_SECONDS, poll: float = 0.5) -> bool:
-    """Wait until `busy()` is False; False when it stayed busy for `max_wait` seconds."""
+def _wait_quiet(busy, max_wait: float = YIELD_WAIT_SECONDS, poll: float = 0.5,
+                stop: threading.Event | None = None) -> bool:
+    """Wait until `busy()` is False; False when it stayed busy for `max_wait` seconds or `stop` was set."""
     deadline = time.monotonic() + max_wait
     while busy():
         if time.monotonic() >= deadline:
             return False
-        time.sleep(poll)
+        if stop is None:
+            time.sleep(poll)
+        elif stop.wait(poll):
+            return False
     return True
 
 
@@ -630,7 +642,7 @@ class EpisodeWorker:
                 if self.stop_event.is_set():
                     break
                 self.episodes.tick(self.state_db, self.limit, max_seconds=self.tick_seconds,
-                                   yield_to=self.yield_to)
+                                   yield_to=self.yield_to, stop=self.stop_event)
             self.stop_event.wait(max(1.0, self.interval - (time.monotonic() - started)))
 
     def stop(self, timeout: float = 5.0) -> None:

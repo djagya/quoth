@@ -147,6 +147,14 @@ def test_matrix_cache_invalidates_on_new_rows(eps, state_db, tmp_path):
     assert eps.search("pack the tent", k=1)["hits"][0]["message_id"] == 13
 
 
+def test_open_episodes_caps_the_wal_file(tmp_path):
+    conn = ep.open_episodes(tmp_path / "e.db")
+    try:
+        assert conn.execute("PRAGMA journal_size_limit").fetchone()[0] == 64 * 1024 * 1024
+    finally:
+        conn.close()
+
+
 def test_migrations_are_idempotent_and_refuse_newer(tmp_path):
     path = tmp_path / "e.db"
     ep.open_episodes(path).close()
@@ -488,6 +496,47 @@ def test_background_embedding_yields_to_live_queries(tmp_path, state_db, monkeyp
     e.close()
 
 
+def test_embedding_returns_between_batches_once_stopped(tmp_path, state_db, monkeypatch):
+    """A shutdown does not wait out the backlog, and a batch finished after the stop is not written."""
+    import threading
+
+    e = ep.Episodes(tmp_path / "e.db", model="hash-ngram")
+    e.ingest(state_db)
+    monkeypatch.setattr(ep, "EMBED_SUB_BATCH", 1)
+    real, stop, calls = e.embedder(), threading.Event(), []
+
+    class StopsAfterFirst:
+        def embed_passages(self, texts):
+            calls.append(texts)
+            stop.set()  # the stop lands while a batch is being embedded
+            return real.embed_passages(texts)
+
+    monkeypatch.setattr(e, "embedder", lambda: StopsAfterFirst())
+    assert e.embed(100, stop=stop) == 0 and len(calls) == 1  # that batch is dropped, none after it
+    assert e.pending() == 3
+    stop.clear()
+    monkeypatch.setattr(e, "embedder", lambda: real)
+    assert e.embed(100, stop=stop) == 3  # an unset event changes nothing
+    e.close()
+
+
+def test_quiet_wait_ends_when_stopped():
+    """A worker waiting for live traffic to pass returns as soon as the sidecar stops."""
+    import threading
+
+    stop, checks = threading.Event(), []
+
+    def busy():  # live traffic never goes quiet; the stop lands on the second look
+        checks.append(1)
+        if len(checks) == 2:
+            stop.set()
+        return True
+
+    assert ep._wait_quiet(busy, max_wait=3600, poll=0, stop=stop) is False
+    assert len(checks) == 2
+    assert ep._wait_quiet(lambda: False, stop=stop) is True  # quiet already: no wait at all
+
+
 def test_lane_workers_tick_one_at_a_time():
     import threading
     import time as _time
@@ -498,7 +547,7 @@ def test_lane_workers_tick_one_at_a_time():
         def __init__(self, name):
             self.name = name
 
-        def tick(self, state_db, limit, *, max_seconds=None, yield_to=None):
+        def tick(self, state_db, limit, *, max_seconds=None, yield_to=None, stop=None):
             with guard:
                 active[0] += 1
                 peak[0] = max(peak[0], active[0])
