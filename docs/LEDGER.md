@@ -51,17 +51,36 @@ edit, undo):
 
 - the newest value is current; each older one is a past value whose `valid_to` is the next
   newer value's `valid_from` and whose `superseded_by` is that value's first wording;
-- an owner's edit rewords a value: the old wording is not a value of its own. A proposal that
-  cites the same source (`evidence_locator`) with the same `valid_from` for the same subject as
-  an accepted value is a re-run, whatever its wording: `noop_duplicate`, so a re-run leaves no
-  zero-length past value and never undoes the owner's edit or forgetting;
+- an owner's edit rewords a value: the old wording is not a value of its own;
 - a value the owner forgot keeps its place: nothing older comes back, and it is never shown.
 
-So the order in which facts arrive, are accepted, dropped or undone does not matter: a
-backfill of old notes after today's chat leaves today's value current and files the old ones
-under it by date, and when the current value leaves memory, the newest remaining one stands.
-An earlier-dated proposal never expires a later-dated pending one with the same key (a
-pending claim without a date counts as dated when it was recorded).
+So for facts with their own dates, the order in which they arrive, are accepted, dropped or
+undone does not matter: a backfill of old notes after today's chat leaves today's value current
+and files the old ones under it by date, and when the current value leaves memory, the newest
+remaining one stands. An earlier-dated proposal never expires a later-dated pending one with
+the same key (a pending claim without a date counts as dated when it was recorded). Two values
+one source gives a subject at one instant are the exception: the second is the current value
+only when it names the first in `supersedes`; otherwise it waits for review (below).
+
+### The same fact again
+
+`propose` looks a proposal up once, among all claims with the same words (case, whitespace and
+final punctuation folded) or the same source (`evidence_locator`), whatever their status:
+
+- **The same words as a live value** (a pending current claim, or an accepted value the owner
+  has not forgotten, followed through the owner's edits to its last wording) that is current or
+  dated the same day: `noop_duplicate`, and nothing is stored. A re-run of a day, or the owner
+  saying it again, adds nothing, and re-proposing the words an owner's edit replaced leaves the
+  edit standing.
+- **A claim the owner removed cites the same source** (dropped, forgotten, or reworded by an
+  edit), in any words and for any subject: the proposal is stored but stays pending
+  (`auto_refused` = `dropped_by_owner`). A re-run never brings back what the owner removed; the
+  owner restating it in a new message cites a new source and is added as usual.
+- **The same source gave the same subject another live value at the same instant**, in other
+  words, and the proposal names no `supersedes`: stored, pending (`same_source`). Quoth cannot
+  tell a rewording from a second value, so the owner decides; nothing is dropped. With an
+  explicit `supersedes` it is a new value like any other.
+- Otherwise it is a new claim (the decisions under "Write-time reconcile").
 
 ## Auto-add
 
@@ -72,8 +91,8 @@ snapshot. Inferences and imports with `auto` are refused (`auto_needs_owner_word
 unverified quote is refused (`quote_not_verified`); an `owner_note` with a quote is verified
 even without `auto`. The claim stays pending whatever `auto` says, and the result carries
 `auto_refused`, when it is a `consent` claim or its subject's current value is one
-(`consent_needs_review`: a consent memory grants permission to act), when the owner dropped,
-forgot or reworded the same text before (`dropped_by_owner`), or, in the sidecar, when the
+(`consent_needs_review`: a consent memory grants permission to act), for `dropped_by_owner`
+and `same_source` (see "The same fact again"), or, in the sidecar, when the
 note is of the explicit recall tier (`private_note`). The sidecar refuses `auto` for a cited
 note without a checked date unless `valid_from` is given (`valid_from_required`). Duplicates
 go through the reconcile below first.
@@ -93,7 +112,7 @@ and stay in the core. Health counts `unreviewed`.
 
 | Decision | When |
 |---|---|
-| `noop_duplicate` | the same text (case, whitespace and final punctuation folded) is already current, or is already a past value dated the same day; counted as a re-proposal |
+| `noop_duplicate` | the same words as a live value that is current or dated the same day ("The same fact again"); counted as a re-proposal |
 | `replace_pending` | a pending claim with the same `subject_key` exists and is not dated later; it expires (latest wins) |
 | `supersede_proposed` | its subject has a current accepted claim (the same `subject_key`, or explicit `supersedes`); on acceptance the dates decide which is current |
 | `add` | otherwise |

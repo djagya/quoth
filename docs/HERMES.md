@@ -130,8 +130,9 @@ recommendation; recorded as the assistant's proposal and always reviewed), `vali
 (when the fact became true, `YYYY-MM-DD` or an ISO time; default: when the cited message was
 sent, or the cited note's validated writing date), `auto` (add at once, unreviewed: only with
 the owner's verified words, refused for inferences with `auto_needs_owner_words`; the claim
-stays pending and the result says `auto_refused` for consent (`consent_needs_review`), words the
-owner dropped before (`dropped_by_owner`) or a note of the explicit recall tier
+stays pending and the result says `auto_refused` for consent (`consent_needs_review`), a source
+the owner removed a claim of before (`dropped_by_owner`), another value the same source gave the
+same subject at the same instant without `supersedes` (`same_source`) or a note of the explicit recall tier
 (`private_note`); a note without a checked date needs `valid_from`, `valid_from_required`),
 `subject_key` (a stable slot such as `home_city`), `supersedes` (claim id), `confidence`
 (0–1). Returns the reconcile `decision` (`add`, `noop_duplicate`, `replace_pending`,
