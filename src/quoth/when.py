@@ -34,7 +34,7 @@ _UPCOMING = timedelta(days=31)
 _DAY = r"(?P<day>\d{1,2})(?:st|nd|rd|th|-го|-е)?"
 _Y = r"(?:199\d|20\d\d|2100)"
 # A year after the month is the year unless a currency or unit follows ("5 мая 2000 рублей").
-_UNIT = r"руб\w*|р\b|евро|eur\b|euro\b|usd\b|\$|€|доллар\w*|dollar\w*|%|km\b|kg\b|шт\b"
+_UNIT = r"руб(?:л\w*|\.|\b)|р\b|₽|rub\w*|евро\b|eur\b|euro\b|usd\b|\$|€|доллар\w*|dollar\w*|%|km\b|kg\b|шт\b|тыс\w*"
 _YEAR = rf"(?:,?\s+(?P<year>{_Y})(?!\d)(?!\s*(?:{_UNIT})))?"
 _ON = r"(?P<on>\b(?:on|in)\s+)?"  # "on 3 may": the only way a lowercase "may" is the month
 
