@@ -180,7 +180,9 @@ def _place_unplaced(conn) -> None:
     statement order holds), so a later same-day accept never ties a NULL. A reworded value keeps the
     place its earlier wording has."""
     unplaced = conn.execute("SELECT id, valid_from, superseded_by IS NULL AS current FROM claims"
-                            " WHERE review_status = 'accepted' AND day_place IS NULL").fetchall()
+                            " WHERE review_status = 'accepted' AND day_place IS NULL AND NOT EXISTS (SELECT 1"
+                            " FROM claims e WHERE e.supersedes = claims.id AND e.proposer = 'review_edit'"
+                            " AND e.review_status = 'accepted')").fetchall()
     if not unplaced:
         return
     past = sorted((r for r in unplaced if not r["current"]), key=lambda r: (r["valid_from"] or "", r["id"]), reverse=True)
@@ -470,7 +472,8 @@ def _place(conn, claim_id) -> None:
     held = {first for _, first, _ in values}
     for row in sorted(rows, key=lambda r: r["id"]):  # a value an undo returned to review holds its place: a mate too
         *_, root = wordings(row)
-        if (row["review_status"] == "pending" and row["day_place"] is not None and _day(row["valid_from"]) == day
+        if (row["review_status"] == "pending" and row["day_place"] is not None
+                and _day(row["valid_from"] or row["recorded_at"]) == day
                 and root["id"] not in held):
             mates[root["id"]] = row  # the newest wording
     mates = [row for _, row in sorted(mates.items(), key=lambda m: (m[1]["day_place"] or 0, m[0]))]
@@ -478,7 +481,7 @@ def _place(conn, claim_id) -> None:
     last = (said["valid_from"] in (None, said["recorded_at"]) or not mates or mates[-1]["forgotten"]
             or any(w["id"] in named for m in mates for w in wordings(m)))
     places = [r["day_place"] for r in rows if r["id"] != claim_id and r["day_place"] is not None
-              and _day(r["valid_from"]) == day]
+              and _day(r["valid_from"] or r["recorded_at"]) == day]
     place = max(places, default=-1) + 1 if last else min(places, default=1) - 1
     for w in wordings(me):  # every wording keeps it, the pending one an edit reworded too: an undo of the edit
         conn.execute("UPDATE claims SET day_place = ? WHERE id = ?", (place, w["id"]))  # returns it to review

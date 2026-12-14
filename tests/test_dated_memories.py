@@ -1317,3 +1317,57 @@ def test_open_settles_the_subjects_it_redated_in_statement_order(tmp_path):
     assert past["valid_to"] == "2026-03-01T10:00:00.000Z" and past["superseded_by"] == newer
     assert core.get(conn, newer)["current"]
     conn.close()
+
+
+def _job(conn, text, vf, now, auto):
+    return core.propose(conn, text=text, kind="identity", origin="owner_statement", proposer="job",
+                        evidence_quote="q", evidence_locator=f"hermes:tg1:{text}", verifier=lambda l, q: True,
+                        subject_key="job", valid_from=vf, auto=auto, now=now)
+
+
+def _current_texts(conn):
+    return sorted(r["text"] for r in core._current(conn) if r["review_status"] == "accepted")
+
+
+@pytest.mark.parametrize("review", ["accept", "edit"])
+def test_an_undated_statement_an_undo_returned_to_review_stays_a_mate_of_its_day(tmp_path, review):
+    # Sera's undated statement waits; the owner accepts or edits it, then undoes that; the nightly job
+    # auto-adds a dated value of the same day; the owner accepts the statement again. The statement
+    # states no date, so it is the newest of its day whatever the review step was.
+    conn = core.open_ledger(tmp_path / "ledger.db")
+    said = _job(conn, "Works at Fennel.", None, "2026-12-10T15:00:00.000Z", False)["claim"]["id"]
+    step = core.edit if review == "edit" else core.accept
+    kw = {"text": "Works at Fennel GmbH."} if review == "edit" else {}
+    step(conn, said, now="2026-12-10T16:00:00.000Z", batch="hermes:tg1:b1", **kw)
+    core.undo_batch(conn, "hermes:tg1:b1", now="2026-12-10T17:00:00.000Z")
+    assert _job(conn, "Works at Ember.", "2026-12-10", "2026-12-11T03:00:00.000Z", True)["auto_accepted"]
+    core.accept(conn, said, now="2026-12-11T09:00:00.000Z", batch="hermes:tg1:b2")
+    assert _current_texts(conn) == ["Works at Fennel."]
+
+
+def test_open_files_a_value_reworded_after_a_rollback_with_its_newest_wording(tmp_path):
+    # Rollback to 0.19: the owner accepts a same-day value there (no place) and rewords it. Forward again,
+    # the open files the value once, through its newest wording, and a later settle keeps the rewording.
+    path = tmp_path / "ledger.db"
+    conn = core.open_ledger(path)
+    ember = _job(conn, "Works at Ember.", "2026-12-10", "2026-12-10T08:00:00.000Z", True)["claim"]["id"]
+    conn.close()
+    old = sqlite3.connect(path)
+    cols = ("text, kind, origin, proposer, subject_key, evidence_quote, evidence_locator, quote_verified,"
+            " review_status, reviewed_at, supersedes, valid_from, recorded_at")
+    fennel = old.execute(f"INSERT INTO claims({cols}) VALUES ('Works at Fennel.', 'identity', 'owner_statement',"
+                         " 'job', 'job', 'q', 'hermes:tg1:f', 1, 'accepted', '2026-12-10T09:00:00.000Z', NULL,"
+                         " '2026-12-10T09:00:00.000Z', '2026-12-10T09:00:00.000Z')").lastrowid
+    old.execute("UPDATE claims SET superseded_by = ?, valid_to = ?, superseded_at = ? WHERE id = ?",
+                (fennel, "2026-12-10T09:00:00.000Z", "2026-12-10T09:00:00.000Z", ember))
+    edit = old.execute(f"INSERT INTO claims({cols}) VALUES ('Works at Fennel GmbH.', 'identity', 'owner_statement',"
+                       " 'review_edit', 'job', 'q', 'hermes:tg1:f', 1, 'accepted', '2026-12-10T10:00:00.000Z', ?,"
+                       " '2026-12-10T10:00:00.000Z', '2026-12-10T10:00:00.000Z')", (fennel,)).lastrowid
+    old.execute("UPDATE claims SET superseded_by = ?, valid_to = ?, superseded_at = ? WHERE id = ?",
+                (edit, "2026-12-10T10:00:00.000Z", "2026-12-10T10:00:00.000Z", fennel))
+    old.commit()
+    old.close()
+    conn = core.open_ledger(path)
+    assert _current_texts(conn) == ["Works at Fennel GmbH."]
+    _job(conn, "Works at Oak.", "2026-11-01", "2026-12-11T08:00:00.000Z", True)  # any later settle of the subject
+    assert _current_texts(conn) == ["Works at Fennel GmbH."]
