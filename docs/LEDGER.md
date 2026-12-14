@@ -75,7 +75,7 @@ final punctuation folded) or the same source (`evidence_locator`), whatever thei
 - **Words or a source with any other history** (a claim with the same words, or one citing the
   same source, is not a live value: rejected, expired, forgotten, or a wording an owner's edit
   replaced, whether or not the edit still stands; any words, any subject): the proposal is stored
-  but stays pending (`auto_refused` = `dropped_by_owner`). Auto adds only when nothing about these
+  but stays pending (`auto_refused` = `has_history`). Auto adds only when nothing about these
   words or this source has a history other than a live value; anything else waits for review,
   from a re-run, another message or a backfill. An owner's correction counts as a removal.
 - **The same source gave the same subject another live value at the same instant**, in other
@@ -93,7 +93,7 @@ snapshot. Inferences and imports with `auto` are refused (`auto_needs_owner_word
 unverified quote is refused (`quote_not_verified`); an `owner_note` with a quote is verified
 even without `auto`. The claim stays pending whatever `auto` says, and the result carries
 `auto_refused`, when it is a `consent` claim or its subject's current value is one
-(`consent_needs_review`: a consent memory grants permission to act), for `dropped_by_owner`
+(`consent_needs_review`: a consent memory grants permission to act), for `has_history`
 and `same_source` (see "The same fact again"), or, in the sidecar, when the
 note is of the explicit recall tier (`private_note`). The sidecar refuses `auto` for a cited
 note without a checked date unless `valid_from` is given (`valid_from_required`). Duplicates

@@ -300,12 +300,12 @@ def test_words_the_owner_dropped_or_forgot_are_not_auto_added_again(conn):
     dropped = _fact(conn, "Ari lives in Brask.", "2026-02-01", loc="hermes:tg1:1")["claim"]["id"]
     core.reject(conn, dropped, now=NOW)
     again = _fact(conn, "Ari lives in Brask!", "2026-02-01", loc="hermes:tg1:1")
-    assert again["auto_accepted"] is False and again["auto_refused"] == "dropped_by_owner"
+    assert again["auto_accepted"] is False and again["auto_refused"] == "has_history"
     assert again["claim"]["review_status"] == "pending" and core.recall(conn, "Brask") == []
     kept = _fact(conn, "Ari keeps bees.", key=None, auto=False, accept=True)["claim"]["id"]
     core.forget(conn, kept, reason="sold the hives", now=NOW)
     bees = _fact(conn, "Ari keeps bees.", key=None)
-    assert bees["auto_refused"] == "dropped_by_owner" and bees["claim"]["review_status"] == "pending"
+    assert bees["auto_refused"] == "has_history" and bees["claim"]["review_status"] == "pending"
 
 
 def test_an_auto_claim_never_replaces_a_consent_memory(conn):
@@ -663,7 +663,7 @@ def test_a_rerun_in_other_words_waits_for_review_and_leaves_no_zero_length_past_
     # pending rewording: it still waits (that source now has a claim that is not a live value).
     _fact(conn, "Lives in Ostrava.", "2026-12-11")
     late = _fact(conn, "Ari lived in Brask.", "2026-12-09", loc=SAME)
-    assert late["auto_refused"] == "dropped_by_owner" and late["claim"]["review_status"] == "pending"
+    assert late["auto_refused"] == "has_history" and late["claim"]["review_status"] == "pending"
 
 
 @pytest.mark.parametrize("reason", ["", "wrong"])
@@ -672,7 +672,7 @@ def test_a_forgotten_fact_stays_untouched_when_a_rerun_with_new_wording_is_dropp
     core.forget(conn, first, reason, now=NOW)
     forgotten = _row(conn, first)
     rerun = _fact(conn, "Ari lives in Brask.", "2026-12-09", loc=SAME)
-    assert rerun["auto_refused"] == "dropped_by_owner" and rerun["claim"]["review_status"] == "pending"
+    assert rerun["auto_refused"] == "has_history" and rerun["claim"]["review_status"] == "pending"
     assert _row(conn, first) == forgotten
     core.reject(conn, rerun["claim"]["id"], now=NOW)  # the owner drops the rerun too
     assert _row(conn, first) == forgotten and not core.get(conn, first)["current"]
@@ -688,7 +688,7 @@ def test_a_rerun_of_a_fact_the_owner_edited_is_a_no_op(conn, auto):
         assert again["decision"] == "noop_duplicate" and again["claim"]["id"] == edited
     # In other words: the source holds a wording the edit replaced, so it waits for the owner.
     other = _fact(conn, "Ari lives in Brask.", "2026-12-09", loc=SAME)
-    assert other["auto_refused"] == "dropped_by_owner"
+    assert other["auto_refused"] == "has_history"
     now_current = core.get(conn, edited)
     assert now_current["current"] and now_current["reviewed_at"] is not None
     assert core.history(conn, [edited]) == {}
@@ -705,7 +705,7 @@ def test_a_fact_the_owner_removed_never_comes_back_auto_added_from_its_source(co
     removed = _row(conn, first)
     for words in ("The owner lives in Quendorf now.", "Lives in Quendorf."):  # other words, or the same
         again = _fact(conn, words, "2026-12-09", key=key, loc=SAME, now=LATER)
-        assert again["auto_accepted"] is False and again["auto_refused"] == "dropped_by_owner"
+        assert again["auto_accepted"] is False and again["auto_refused"] == "has_history"
         assert again["claim"]["review_status"] == "pending"  # kept for the owner, never discarded
         assert core.recall(conn, "Quendorf") == [] and _row(conn, first) == removed
 
@@ -725,7 +725,7 @@ def test_a_forgotten_fact_said_in_two_messages_stays_out_on_a_rerun(conn):
     core.forget(conn, again["claim"]["id"], "wrong", now=NOW)
     reworded = _fact(conn, "Ari lives in Brask.", "2026-12-09", loc="hermes:tg1:1", now=LATER)
     rerun = _fact(conn, "Lives in Brask.", "2026-12-09", loc="hermes:tg1:2", now=LATER)
-    assert reworded["auto_refused"] == rerun["auto_refused"] == "dropped_by_owner"
+    assert reworded["auto_refused"] == rerun["auto_refused"] == "has_history"
     assert _standing(conn) == [] and core.recall(conn, "Brask") == []
 
 
@@ -735,7 +735,7 @@ def test_a_rejected_auto_added_fact_said_in_two_messages_stays_out_on_a_rerun(co
     assert _fact(conn, "Works at Acme.", "2026-12-09", key="job", loc="hermes:tg1:2")["decision"] == "noop_duplicate"
     core.reject(conn, first, now=NOW)
     rerun = _fact(conn, "Works at Acme.", "2026-12-09", key="job", loc="hermes:tg1:2", now=LATER)
-    assert rerun["auto_refused"] == "dropped_by_owner" and rerun["claim"]["review_status"] == "pending"
+    assert rerun["auto_refused"] == "has_history" and rerun["claim"]["review_status"] == "pending"
     later = _fact(conn, "Works at Acme.", "2026-12-09", key="job", loc="hermes:tg1:1", now=LATER)
     assert later["decision"] == "noop_duplicate" and later["claim"]["id"] == rerun["claim"]["id"]  # waits, once
     assert core.recall(conn, "Acme") == []
@@ -747,12 +747,12 @@ def test_an_owners_correction_is_a_removal_like_a_forget(conn):
     first = _fact(conn, "Lives in Brask.", "2026-12-09", loc=SAME)["claim"]["id"]
     corrected = core.edit(conn, first, text="Lives in Quendorf.", now=NOW)["id"]
     again = _fact(conn, "Lives in Brask.", "2026-12-12", loc="hermes:tg1:40", now=LATER)
-    assert again["auto_refused"] == "dropped_by_owner" and again["claim"]["review_status"] == "pending"
+    assert again["auto_refused"] == "has_history" and again["claim"]["review_status"] == "pending"
     assert _standing(conn) == [corrected] and core.history(conn, [corrected]) == {}
     other = _fact(conn, "Keeps bees.", "2026-12-09", key="hobby", loc="hermes:tg1:5")["claim"]["id"]
     core.forget(conn, core.edit(conn, other, text="Keeps bees (two hives).", now=NOW)["id"], "wrong", now=NOW)
     again = _fact(conn, "Keeps bees.", "2026-12-13", key="hobby", loc="hermes:tg1:41", now=LATER)
-    assert again["auto_refused"] == "dropped_by_owner" and core.recall(conn, "bees") == []
+    assert again["auto_refused"] == "has_history" and core.recall(conn, "bees") == []
 
 
 BRASK = "Lives in Brask."
@@ -823,7 +823,7 @@ def test_auto_adds_only_when_the_words_and_the_source_have_no_history_but_a_live
         assert out["decision"] == "noop_duplicate" and out["claim"]["id"] == live
         assert conn.execute("SELECT count(*) FROM claims").fetchone()[0] == count
     else:
-        assert out["auto_refused"] == "dropped_by_owner" and out["claim"]["review_status"] == "pending"
+        assert out["auto_refused"] == "has_history" and out["claim"]["review_status"] == "pending"
 
 
 def test_a_live_same_fact_is_a_no_op(conn):

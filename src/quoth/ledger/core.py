@@ -196,7 +196,7 @@ def propose(conn: sqlite3.Connection, *, text: str, kind: str, origin: str, prop
     claim is served by recall at once and enters the core only after the owner's review
     (`accept`); the owner's `reject` drops it. It stays pending, with `auto_refused`, when it or
     its subject's current value is `consent` ("consent_needs_review"), or as `_identity` finds
-    ("dropped_by_owner", "same_source").
+    ("has_history", "same_source").
 
     Returns {decision, claim, closest, auto_accepted}. decision is one of
     add | noop_duplicate | replace_pending | supersede_proposed.
@@ -385,7 +385,7 @@ def _identity(conn, key, locator, valid_from, subject_key, supersedes) -> tuple[
             return row, None
         removed = removed or row is not match or not match["live"]  # anything but a live value
     if removed:
-        return None, "dropped_by_owner"  # these words or this source have a history: the owner decides
+        return None, "has_history"  # these words or this source have a history: the owner decides
     if supersedes is None and subject_key and valid_from and any(
             r["live"] and r["subject_key"] == subject_key and r["valid_from"] == valid_from for r in cited):
         return None, "same_source"  # a second value or a rewording: the owner tells which
