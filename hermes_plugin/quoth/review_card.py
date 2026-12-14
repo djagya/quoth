@@ -39,6 +39,8 @@ TIMEOUT = 20.0
 MAX_SOURCES = 5  # source labels shown in the header
 IN_TEXT = ("Review cards work in your private Telegram chat with the assistant. To review in text, "
            "say \"review my unreviewed memories\".")
+NO_CARD = ("The review card is not available in this gateway until it restarts (after a plugin install or "
+           "reload). To review in text, say \"review my unreviewed memories\".")
 NOTHING = "Nothing to review: every memory added without review has been reviewed."
 UNREACHABLE = "Quoth sidecar is not reachable right now."
 LOST = "Quoth did not answer; the card shows where things stand."
@@ -99,7 +101,7 @@ class ReviewCards:
         from telegram.ext import CallbackQueryHandler
         self.loop = asyncio.get_running_loop()
         self.bot = native.bot
-        native.add_handler(CallbackQueryHandler(self.on_tap, pattern=PATTERN))
+        native.add_handler(CallbackQueryHandler(self.on_tap, pattern=PATTERN, block=False))  # taps take turns on _lock
 
     # ------------------------------------------------------------ opening
 
@@ -111,9 +113,10 @@ class ReviewCards:
         except ImportError:  # not the Hermes gateway
             return IN_TEXT
         platform, chat_id, user_id, chat_type = (get_session_env(name) for name in SESSION)
-        if self.bot is None or self.loop is None or not (chat_id and user_id) \
-                or (platform, chat_type) != ("telegram", "dm"):
+        if not (chat_id and user_id) or (platform, chat_type) != ("telegram", "dm"):
             return IN_TEXT
+        if self.bot is None or self.loop is None:  # never wired here, or a reload made a new, unwired instance
+            return NO_CARD
         card = Card(secrets.token_hex(6), chat_id, user_id)
         try:
             data = self._data(card)
@@ -170,8 +173,9 @@ class ReviewCards:
                 return STALE
             if int(parts[3]) != card.shown:
                 return ALREADY  # a second tap on a memory already decided (or an older view)
+            tapped, action = card.shown, ACTIONS[parts[2]]
             try:
-                note = await asyncio.to_thread(self._apply, card, ACTIONS[parts[2]])
+                note = await asyncio.to_thread(self._apply, card, action)
             except Refused as exc:
                 note = _say(exc.code)
             except SidecarUnavailable:  # the reply was lost: the tap may have landed
@@ -183,6 +187,9 @@ class ReviewCards:
             except (SidecarUnavailable, Refused) as exc:
                 why = UNREACHABLE if isinstance(exc, SidecarUnavailable) else f"Quoth refused: {exc.code}."
                 return f"Done, but the next memory could not be read. {why} {RESTART}" if note is None else why
+            if note == LOST and action in ("keep", "drop") and (data.get("item") or {}).get("id") == tapped \
+                    and card.taps and card.taps[-1][1] == tapped:
+                card.taps.pop()  # still waiting for review: the lost tap never landed
             text, markup = self._render(card, data)  # also after a refusal: it moves past a decided memory
             try:
                 await query.edit_message_text(text=text, parse_mode="HTML", reply_markup=markup)

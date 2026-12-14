@@ -44,9 +44,9 @@ class Markup:
         self.inline_keyboard = inline_keyboard
 
 
-class CallbackQueryHandler:
-    def __init__(self, callback, pattern=None):
-        self.callback, self.pattern = callback, pattern
+class CallbackQueryHandler:  # python-telegram-bot's signature: `block` is keyword-only, default True
+    def __init__(self, callback, pattern=None, *, block=True):
+        self.callback, self.pattern, self.block = callback, pattern, block
 
 
 class Bot:
@@ -283,13 +283,16 @@ def test_nothing_to_review_posts_no_card(app, wired):
 
 class Flaky:
     """The sidecar client with a rule: `rule(body)` is None (pass through), "lose" (the sidecar
-    does it, the reply is lost) or an error code (the sidecar refuses, `ok` false)."""
+    does it, the reply is lost), "down" (the sidecar never gets it) or an error code (the sidecar
+    refuses, `ok` false)."""
 
     def __init__(self, real, unavailable):
         self.real, self.unavailable, self.rule = real, unavailable, None
 
     def post(self, path, body, timeout=None):
         verdict = self.rule(body) if self.rule else None
+        if verdict == "down":
+            raise self.unavailable("connection refused")
         if verdict not in (None, "lose"):
             return {"ok": False, "error": verdict}
         reply = self.real.post(path, body, timeout=timeout)
@@ -615,7 +618,7 @@ def test_the_plugin_loads_without_the_telegram_api(app, socket_path, monkeypatch
     ctx = Ctx(with_telegram=False)
     plugin.register(ctx)
     _memory(app, "Lives in Quendorf.", "2026-03-01")
-    assert _open(ctx) == _rc(plugin).IN_TEXT  # no card: review in text
+    assert _open(ctx) == _rc(plugin).NO_CARD  # no card: review in text
     assert "/quoth review" in ctx.commands["quoth"]("")  # the other views work as before
     assert "telegram" not in sys.modules
 
@@ -632,3 +635,32 @@ def test_the_card_fits_one_telegram_message_and_escapes_html(app, wired):
                      "source": "notes", "locator": "N/" + "z" * 500 + ".md"}}
     text, _ = cards._render(card, data)
     assert len(text) <= 4096 and "&lt;b&gt;&amp;" in text and "&lt;i&gt;" in text and "other 315" in text
+
+
+def test_a_reloaded_plugin_says_the_card_needs_a_restart_in_the_owners_chat(app, socket_path, monkeypatch):
+    # A Hermes plugin reload imports the plugin anew; the adapter keeps the first factory, so the new
+    # instance is never wired. The owner's private chat must not be told to use a private chat.
+    monkeypatch.setenv("QUOTH_SOCKET", socket_path)
+    plugin = _load_plugin(monkeypatch, REPO / "hermes_plugin" / "quoth")
+    ctx = Ctx(with_telegram=False)
+    plugin.register(ctx)
+    _memory(app, "Lives in Quendorf.", "2026-03-01")
+    reply = _open(ctx)
+    assert reply == _rc(plugin).NO_CARD and "restarts" in reply
+
+
+def test_a_lost_keep_that_never_landed_is_not_counted(app, wired, loop, flaky):
+    plugin, ctx, native = wired
+    a = _memory(app, "Lives in Quendorf.", "2026-03-01")
+    _memory(app, "Plays the cello.", "2026-11-02")
+    _open(ctx)
+    flaky.rule = lambda body: "down" if body["action"] == "accept" else None
+    q = _tap(loop, native, _buttons(native.bot.sent[0].markup)["Keep"])
+    (card,) = plugin.REVIEW_CARDS.cards.values()
+    assert _state(app, a) == ("accepted", False) and card.taps == [] and "1 kept" not in q.edits[0].text
+
+
+def test_a_tap_does_not_hold_up_the_owners_other_messages(wired):
+    _, _, native = wired
+    ((_, handler),) = native.handlers
+    assert handler.block is False  # PTB runs it beside other updates; the card's lock orders taps
