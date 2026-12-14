@@ -150,7 +150,7 @@ class Walk:
         cid = out["claim"]["id"]
         self.key[cid] = key if key or sup is None else self.key.get(sup)
         self.sup[cid], self.date[cid] = sup, day if day and "T" in day else "%sT00:00:00.000Z" % day if day else now
-        if day is None:
+        if day in (None, now):  # a time equal to the instant it was recorded cannot be told from no date
             self.undated.add(cid)
         if out["auto_accepted"]:
             self.file(cid)
@@ -255,9 +255,14 @@ class Walk:
         """The newest day's value that no other value of its day was filed over is current (unless the owner
         forgot it), and the past ones are listed newest first: by day, and no value before one it was filed
         over. Two values never filed against each other (subjects joined later): the undated newest stands.
-        Judged from the owner's filing (`over`), never from arrival or from how the ledger numbers it."""
-        day = max(self.date[c][:10] for c in values)
-        top = [c for c in values if self.date[c][:10] == day]
+        A value the job named in `supersedes` (any wording) is replaced by the value naming it while that
+        stands (not forgotten): it is never current then, and is listed after it, whatever its date.
+        Judged from the owner's filing (`over`) and the links the job gave, never from arrival or from how
+        the ledger numbers it."""
+        replacers = {v: self.replacers(values, v) for v in values}
+        free = [c for c in values if not replacers[c]]
+        day = max(self.date[c][:10] for c in free)
+        top = [c for c in free if self.date[c][:10] == day]
         tops = [c for c in top if not any(self.beats(o, self.root(c)) for o in map(self.root, top))]
         if len(tops) > 1:  # never filed against each other (values of subjects the owner's links joined later):
             tops.sort(key=lambda c: self.filed[self.root(c)])  # the owner's actions imply the undated newest;
@@ -272,11 +277,42 @@ class Walk:
             assert len(set(listed)) == len(listed) and set(listed) <= expected and (
                 set(listed) == expected if len(expected) <= core.MAX_HISTORY_STEPS
                 else len(listed) == core.MAX_HISTORY_STEPS), ("past values listed are not the subject's", expected, listed)
-            for i, newer in enumerate(listed):
-                for older in listed[i + 1:]:
-                    assert self.date[newer][:10] >= self.date[older][:10] and \
-                        not self.beats(self.root(older), self.root(newer)), \
-                        ("past values are not listed newest first", listed)
+            full = [current[0], *listed]  # newest first
+            for i, newer in enumerate(full):
+                assert not replacers[newer] or any(r in full[:i] for r in replacers[newer]), \
+                    ("a value is not listed after a value that replaces it", full)
+                for older in full[i + 1:]:
+                    top_n, top_o = self.anchor(replacers, newer), self.anchor(replacers, older)
+                    if top_n is None or top_o is None:
+                        continue  # two replacers: where it stands between them is not judged
+                    if top_n == top_o:
+                        assert older not in self.chain(replacers, newer), ("a value is listed before its replacement", full)
+                    else:
+                        assert self.date[top_n][:10] >= self.date[top_o][:10] and \
+                            not self.beats(self.root(top_o), self.root(top_n)), \
+                            ("past values are not listed newest first", full)
+
+    def replacers(self, values, v):
+        """The standing values (accepted, not forgotten) that named a wording of value `v` in `supersedes`."""
+        return [s for s in values if s != v and s not in self.forgotten and self.sup[self.root(s)] in self.wordings(v)]
+
+    def chain(self, replacers, v):
+        """Every value that replaces `v`, directly or through others."""
+        out, todo = set(), list(replacers[v])
+        while todo:
+            s = todo.pop()
+            if s not in out:
+                out.add(s)
+                todo += replacers[s]
+        return out
+
+    def anchor(self, replacers, v):
+        """Where `v` is placed: itself, or the value that replaces it (followed on); None when it has two."""
+        while replacers[v]:
+            if len(replacers[v]) > 1:
+                return None
+            v = replacers[v][0]
+        return v
 
     def beats(self, high, low):
         """`high` was filed over `low`, directly or through other values (some may have left since)."""
@@ -312,9 +348,16 @@ class Walk:
                       or by_id[c]["review_status"] == "pending" and self.root(c) in self.filed)]
         named = set(self.replaces(cid))
         mate_roots = {self.root(m) for m in mates}
-        above = (any(w in self.undated for w in self.wordings(cid)) or not mates
-                 or any(m in self.forgotten and not any(self.beats(o, self.root(m)) for o in mate_roots) for m in mates)
-                 or any(w in named for m in mates for w in self.wordings(m)))
+        tops = [m for m in mates if not any(self.beats(o, self.root(m)) for o in mate_roots)]
+        if (any(w in self.undated for w in self.wordings(cid)) or not mates
+                or any(w in named for m in mates for w in self.wordings(m))):
+            above = True
+        elif any(m in self.forgotten for m in tops):  # the day's top value was forgotten
+            if len(tops) > 1:
+                return  # mates never filed against each other (subjects joined later): which is the top is not the owner's
+            above = True
+        else:
+            above = False
         self.over |= {(value, m) if above else (m, value) for m in mate_roots}
 
     def wordings(self, cid):

@@ -63,6 +63,10 @@ rewritten from it after every change (accept, drop, edit, undo):
 - the newest value is current; each older one is a past value whose `valid_to` is the next
   newer value's `valid_from` and whose `superseded_by` is that value's first wording;
 - an owner's edit rewords a value: the old wording is not a value of its own;
+- a value that a standing value (accepted, not forgotten) names in `supersedes` (any wording of it) is
+  placed just before it, whatever its date: a correction ("I moved to Berlin in March", dated before a
+  value 0.19 left) replaces what it names. Only an older date with no such link is history. Drop or forget
+  the correction and the value it replaced stands again;
 - a value the owner forgot keeps its place: nothing older comes back, and it is never shown;
 - a value's place among its day's values is filed once, when it is accepted (`day_place`), and
   kept by each of its wordings (the pending one an edit reworded too): last (the newest of the
@@ -144,7 +148,7 @@ and stay in the core. Health counts `unreviewed`.
 |---|---|
 | `noop_duplicate` | the same words as a current claim, or as a live value dated the same day ("The same fact again"); counted as a re-proposal |
 | `replace_pending` | a pending claim with the same `subject_key` exists and is not dated later; it expires (latest wins) |
-| `supersede_proposed` | its subject has a current accepted claim (the same `subject_key`, or explicit `supersedes`); on acceptance the dates decide which is current |
+| `supersede_proposed` | its subject has a current accepted claim (the same `subject_key`, or explicit `supersedes`); on acceptance the dates decide which is current, except that one named in `supersedes` is always replaced |
 | `add` | otherwise |
 
 The response lists up to 3 `closest` current claims (word overlap ≥ 0.35), so the proposer

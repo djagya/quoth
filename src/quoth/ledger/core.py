@@ -158,7 +158,7 @@ def _upgrade(conn) -> None:
                 first = conn.execute("SELECT * FROM claims WHERE id = ?", (first["supersedes"],)).fetchone()
             conn.execute("UPDATE claims SET valid_from = ? WHERE id = ?", (first["recorded_at"], row["id"]))
             redated.append(row["id"])
-        accepted = conn.execute("SELECT * FROM claims WHERE review_status = 'accepted'").fetchall()
+        accepted = conn.execute(f"SELECT *, {_FORGOTTEN} AS forgotten FROM claims WHERE review_status = 'accepted'").fetchall()
         values, by_id = _values(accepted)[0], {r["id"]: r for r in accepted}
         stood = sorted(values, key=lambda v: (v[2]["superseded_by"] is None and v[2]["valid_to"] is None, v[0], v[1]))
         for place, (_, _, row) in enumerate(stood):
@@ -272,7 +272,7 @@ def propose(conn: sqlite3.Connection, *, text: str, kind: str, origin: str, prop
     `valid_from` is when the fact became true (a date or an ISO time; default: when it was
     proposed, the time the words were recorded). The claim joins a subject: its `subject_key`, or with `supersedes` the subject
     of that claim. Which accepted value of a subject is current, and which are past, follows
-    from their dates alone (`_settle`): an older-dated claim never replaces a newer one.
+    from their dates (`_settle`): an older-dated claim never replaces a newer one, unless it names it in `supersedes`.
 
     `auto` needs the owner's verified words: an `owner_statement`, or an `owner_note` whose quote
     `verifier` finds in that note (an `owner_note` with a quote is always verified). An auto-added
@@ -428,19 +428,40 @@ def _values(rows) -> tuple[list[tuple[str, int, sqlite3.Row]], dict[int, sqlite3
     claim), oldest first; `start` is when its first wording became true. `rewordings` maps
     each reworded claim to the edit that rewords it. Values are ordered by the day they start,
     then by their place among that day's values (`day_place` of their wording, filed once at the
-    accept: `_place`).
+    accept: `_place`). A value that a standing value (accepted, not forgotten) names in `supersedes`
+    (any wording of it) goes just before the value that names it, whatever its date: a correction
+    replaces what it names, and only an older date with no link is history.
     """
-    accepted = {r["id"]: r for r in rows if r["review_status"] == "accepted"}
+    by_id = {r["id"]: r for r in rows}
+    accepted = {i: r for i, r in by_id.items() if r["review_status"] == "accepted"}
     rewordings = {r["supersedes"]: r for r in accepted.values()
                   if r["proposer"] == "review_edit" and r["supersedes"] in accepted}
-    values = []
+    values, value_of, root = {}, {}, {}
     for i, row in accepted.items():
         if i not in rewordings:
+            wordings, w = [], row
+            while w is not None:  # back through the owner's edits, a pending wording an edit reworded too
+                wordings.append(w)
+                w = by_id.get(w["supersedes"]) if w["proposer"] == "review_edit" else None
             first = row
             while first["proposer"] == "review_edit" and first["supersedes"] in accepted:
                 first = accepted[first["supersedes"]]
-            values.append((first["valid_from"] or "", first["id"], row))
-    return sorted(values, key=lambda v: (_day(v[0]), v[2]["day_place"] or 0, v[1])), rewordings
+            values[first["id"]] = (first["valid_from"] or "", first["id"], row)
+            root[first["id"]] = wordings[-1]
+            value_of.update((w["id"], first["id"]) for w in wordings)
+    replaced_by = {}  # value -> the standing value that names it
+    for i in sorted(values):
+        named = root[i]["supersedes"] if root[i]["proposer"] != "review_edit" else None
+        if named in value_of and not values[i][2]["forgotten"]:
+            replaced_by.setdefault(value_of[named], i)
+
+    def order(i):
+        hops = 0
+        while i in replaced_by:  # a value replaced by one that is itself replaced: before both
+            i, hops = replaced_by[i], hops + 1
+        return (_day(values[i][0]), values[i][2]["day_place"] or 0, i, -hops)
+
+    return sorted(values.values(), key=lambda v: (*order(v[1]), _day(v[0]), v[2]["day_place"] or 0, v[1])), rewordings
 
 
 def _place(conn, claim_id) -> None:
@@ -859,6 +880,7 @@ def forget(conn, claim_id: int, reason: str, actor: str = "owner", now: str | No
         conn.execute("UPDATE claims SET valid_to = ?, forget_reason = ? WHERE id = ?",
                      (now, reason or None, claim_id))
         _event(conn, claim_id, "forgotten", actor, now, **_batch(batch))
+        _settle(conn, claim_id, actor, now)  # a value it replaced by name stands again
     return get(conn, claim_id)
 
 

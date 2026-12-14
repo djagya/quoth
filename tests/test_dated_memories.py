@@ -1371,3 +1371,48 @@ def test_open_files_a_value_reworded_after_a_rollback_with_its_newest_wording(tm
     assert _current_texts(conn) == ["Works at Fennel GmbH."]
     _job(conn, "Works at Oak.", "2026-11-01", "2026-12-11T08:00:00.000Z", True)  # any later settle of the subject
     assert _current_texts(conn) == ["Works at Fennel GmbH."]
+
+
+# A correction that names `supersedes` replaces the value it names, whatever their dates.
+
+def _berlin_corrects_quendorf(conn, auto):
+    quendorf = _fact(conn, "Lives in Quendorf.", "2026-11-20", now="2026-11-21T10:00:00.000Z")["claim"]["id"]
+    out = _fact(conn, "Lives in Berlin.", "2026-03-01", auto=auto, supersedes=quendorf, now="2026-12-12T10:00:00.000Z")
+    berlin = out["claim"]["id"]
+    if not auto:
+        core.accept(conn, berlin, now="2026-12-12T11:00:00.000Z")
+    return quendorf, berlin
+
+
+@pytest.mark.parametrize("auto", [True, False])
+def test_a_correction_naming_supersedes_replaces_a_newer_dated_value(conn, auto):
+    quendorf, berlin = _berlin_corrects_quendorf(conn, auto)
+    assert _current_texts(conn) == ["Lives in Berlin."]
+    assert core.get(conn, quendorf)["superseded_by"] == berlin
+    assert [h["id"] for h in core.history(conn, [berlin])[berlin]] == [quendorf]
+
+
+def test_an_earlier_dated_value_with_no_link_stays_history_beside_a_correction(conn):
+    _, berlin = _berlin_corrects_quendorf(conn, True)
+    old = _fact(conn, "Lives in Oslo.", "2026-01-05", key="city", now="2026-12-13T10:00:00.000Z")["claim"]["id"]
+    assert _current_texts(conn) == ["Lives in Berlin."]
+    assert [h["id"] for h in core.history(conn, [berlin])[berlin]][-1] == old
+
+
+def test_the_replaced_value_is_past_so_forgetting_it_is_refused_and_the_correction_stays_current(conn):
+    quendorf, berlin = _berlin_corrects_quendorf(conn, True)
+    with pytest.raises(core.LedgerRejected, match="not_accepted"):  # only a current value can be forgotten
+        core.forget(conn, quendorf, "wrong", now="2026-12-13T10:00:00.000Z")
+    assert _current_texts(conn) == ["Lives in Berlin."]
+
+
+@pytest.mark.parametrize("drop", ["forget", "undo_auto", "reject"])
+def test_dropping_the_correction_brings_the_replaced_value_back(conn, drop):
+    quendorf, berlin = _berlin_corrects_quendorf(conn, True)
+    if drop == "forget":
+        core.forget(conn, berlin, "wrong", now="2026-12-13T10:00:00.000Z")
+    elif drop == "reject":
+        core.reject(conn, berlin, now="2026-12-13T10:00:00.000Z")
+    else:
+        core.undo_auto_accept(conn, berlin, now="2026-12-13T10:00:00.000Z")
+    assert _current_texts(conn) == ["Lives in Quendorf."] and core.get(conn, quendorf)["current"]
