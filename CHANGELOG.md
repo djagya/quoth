@@ -3,6 +3,63 @@
 Notable changes, newest first. Versions follow `version` in `pyproject.toml`; releases are
 the `v*` tags.
 
+## Unreleased — hybrid retrieval reweighted (still opt-in)
+
+### Serving
+
+- **`quoth mcp` ranks dense by default**, like the sidecar (`recall_defaults.RETRIEVAL`). It
+  defaulted to hybrid (equal-weight RRF) before, against its own docs; pass `--retrieval hybrid`
+  for the reweighted hybrid below, and restart the MCP server after upgrading.
+- **Hybrid retrieval ranks by cosine plus bonuses** (`--retrieval hybrid`, `retrieval.fuse`)
+  instead of equal-weight reciprocal-rank fusion. A hit scores its BGE-M3 cosine (with the
+  0.19.3 date bonus) plus 0.03 for a top BM25 or trigram match and 0.3 for a note the query
+  names, each falling to half at rank 10 (`HYBRID_BONUS`, `HYBRID_FALLOFF`). Word matches now
+  reorder near-ties instead of outvoting the dense list.
+- **Hybrid stays opt-in; dense stays the default.** Hybrid finds more answers in the top 10,
+  injects a few more of them and finds notes the query names by title far more often, but on
+  the maintainer's small set of real questions its MRR is a few points below dense's, past
+  the nightly 0.02 tolerance. That set is too small to separate the gap from noise, so the
+  default is decided again once more real questions are labelled.
+- **A plain word never names a note.** A title, alias or path names a note as a phrase of
+  two or more words ("voice guide", "rtx 5090") or as one token mixing letters and digits
+  ("RTX5090", "H100", "qwen3"). A plain word or a bare number ("garden", a year) named the
+  wrong note on every golden-set question that had one.
+
+## 0.19.3 — date phrases in a question, clean sidecar shutdown
+
+The plugin changed: reinstall it and reload the gateway. Restart the sidecar. No index-contract
+file and no ledger migration changed: deployed snapshots keep serving.
+
+### Recall
+
+- **A date in a question nudges that day's notes up.** "yesterday", "today", "this week",
+  "last week", "this month", "last month", ISO dates, `11.12`, `11.12.2026`, "December 11",
+  "the day before December 11" and the Russian forms ("вчера", "на этой неделе", "11 декабря")
+  resolve to a date range against the sidecar's clock and timezone (set `TZ`). Chunks of notes
+  whose validated note date falls in that range get one bounded score bonus
+  (`recall_defaults.DATE_BONUS`, 0.12). The gate still judges each hit's real cosine and a
+  date never names a note, so a date can change which passing hits come first, never what
+  passes. A question without a date phrase ranks exactly as before. Two dates or a span of
+  days name no date; some numbers that look like dates ("Ubuntu 22.04") are read as dates and
+  only nudge.
+- **Evals resolve dates against each row's `asked_at`:** `eval run`, the nightly gate and the
+  daily quality scorer pass it as `now` (dry runs only), so dated rows score the same whatever
+  day the job runs. The nightly code fingerprint now covers `retrieval.py` and `when.py`.
+
+### Sidecar
+
+- **SIGTERM shuts the sidecar down cleanly** (closes the socket and stops background work),
+  so an s6 restart no longer waits for the kill timeout.
+- **Episode WAL files are capped** (`journal_size_limit` 64 MiB), and background embedding
+  stops between batches once the sidecar is stopping.
+
+### Plugin
+
+- **The guide asks Sera to propose in the same turn** when the owner states a durable fact,
+  preference or decision, with their exact words as `quote`; inferred facts are still proposed
+  as inferences. The `evidence_bundle` description says a date in the query ranks notes
+  written then a little higher.
+
 ## 0.19.2 — `evidence_bundle` says it searches by meaning
 
 The plugin changed: reinstall it and reload the gateway. No code, index or ledger change.

@@ -46,6 +46,10 @@ class DateIndex:
             h["note_date"], h["date_basis"] = self.by_path.get(h["path"], (None, "none"))
         return hits
 
+    def paths_between(self, first: str, last: str) -> set[str]:
+        """Notes whose validated note date is within [first, last] (ISO dates, inclusive)."""
+        return {p for p, (d, _) in self.by_path.items() if d is not None and first <= d <= last}
+
 
 def _signature(conn):
     # Own writes and writes through another connection invalidate metadata edits too.

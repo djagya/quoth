@@ -28,7 +28,8 @@ GATE_EVIDENCE_BUDGET = 900.0
 SKIP_KINDS = frozenset(("adversarial", "unanswerable"))
 REPOSITORY_SOURCE_V3 = "private-golden-v3"
 CODE_FILES = ("evals/gate.py", "evals/run.py", "evals/metrics.py", "evals/format.py", "sidecar.py",
-              "evidence_service.py", "dated.py", "serving_cache.py", "gold_drift.py")
+              "evidence_service.py", "dated.py", "serving_cache.py", "gold_drift.py", "retrieval.py",
+              "when.py")
 
 
 def as_set(value) -> EvalSet:
@@ -54,7 +55,7 @@ def gate_rows(evalset: EvalSet) -> list[dict]:
     """The gate's view of a set: id, question, legacy kind, expected vault paths, abstain."""
     return [{"id": r["id"], "question": r["question"], "kind": legacy_kind(r),
              "expected_paths": vault_paths(r), "abstain": bool(r["expect"]["abstain"]),
-             "origin": r["origin"]} for r in evalset.rows]
+             "origin": r["origin"], "asked_at": r.get("asked_at")} for r in evalset.rows]
 
 
 def gold_missing(rows: list[dict]) -> bool:
@@ -93,12 +94,12 @@ def score_dataset(scorer, questions, original_paths, aliases, identities, *, ada
     for q in questions:
         if not judged(q):
             if keep_abstain and q.get("abstain"):
-                bundle, ms = scorer.bundle(q["question"])
+                bundle, ms = scorer.bundle(q["question"], q.get("asked_at"))
                 if latency is not None:
                     latency.append(ms)
                 abstain.append((q["id"], q.get("origin"), len(bundle)))
             continue
-        bundle, ms = scorer.bundle(q["question"])
+        bundle, ms = scorer.bundle(q["question"], q.get("asked_at"))
         if latency is not None:
             latency.append(ms)
         row_aliases = {p: aliases[p] for p in original_paths[q["id"]] if p in aliases}
@@ -130,14 +131,20 @@ class SnapshotScorer:
             self.target.close()
             raise
 
-    def bundle(self, question: str) -> tuple[list[dict], float | None]:
+    def bundle(self, question: str, asked_at: str | None = None) -> tuple[list[dict], float | None]:
         """(top-10 vault candidates as {path, locator, score}, evidence milliseconds).
+
+        ``asked_at`` is the moment the question's relative dates resolve against, as in
+        `eval run`, so a dated row scores the same whatever day the gate runs.
 
         The latency is the sidecar's own vault stage (the evidence call), else the wall
         time of the whole dry-run prefetch.
         """
         started = time.monotonic()
-        out = self.target.prefetch({"query": question, "dry_run": True, "k_candidates": GATE_K})
+        body = {"query": question, "dry_run": True, "k_candidates": GATE_K}
+        if asked_at:
+            body["now"] = asked_at
+        out = self.target.prefetch(body)
         wall = (time.monotonic() - started) * 1000
         detail = out.get("detail") or {}
         if (detail.get("status") or {}).get("vault") != "ok":
