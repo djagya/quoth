@@ -8,6 +8,8 @@ here, behind JSON over HTTP on a Unix socket. One process serves:
 - ``POST /v1/prefetch``    accepted claims (and, on a past-intent turn, the values they replaced) + top vault evidence for a turn, pre-formatted
 - ``POST /v1/propose``     ``propose_claim``: pending, or with ``auto`` and the owner's verified words, added unreviewed
 - ``POST /v1/review``      ``review_claims``: reading is free; decisions need the owner's words
+  or a card ``tap`` (the plugin's Telegram handler checks who pressed; the sidecar trusts a ``tap``
+  as it trusts any caller of its socket)
 - ``POST /v1/evidence``    ``evidence_bundle``, identical to the read-only MCP tool (``include_history`` adds past values)
 - ``POST /v1/mirror``      Hermes built-in MEMORY/USER writes, kept as pending ``imported`` claims
 - ``POST /v1/view``        read-only text views for the ``/quoth`` chat command
@@ -35,6 +37,7 @@ request, 404 unknown path, 405 wrong method (with ``Allow``), 409 ``assist_busy`
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 from concurrent.futures import Future, ThreadPoolExecutor, TimeoutError as FutureTimeout
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler
@@ -42,7 +45,8 @@ import json
 import logging
 import math
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+import re
 import signal
 import socket
 import socketserver
@@ -75,8 +79,11 @@ PREFETCH_SNIPPET = D.VAULT_SNIPPET
 EVIDENCE_BUDGET = D.EVIDENCE_BUDGET
 VAULT_POOL = D.VAULT_POOL
 CLAIM_POOL = D.CLAIM_POOL
-REVIEW_ACTIONS = ("queue", "summary", "digest", "assist", "suggest", "apply", "accept", "reject", "edit",
-                  "forget", "undo_auto", "undo")
+REVIEW_ACTIONS = ("queue", "summary", "digest", "card", "assist", "suggest", "apply", "accept", "reject",
+                  "edit", "forget", "undo_auto", "undo")
+# A button tap on the owner's review card (the plugin's Telegram handler): `tap:<card>:<n>`. It
+# approves one decision instead of `approval_quote`; only the plugin sends it, never a model tool.
+TAP_RE = re.compile(r"^tap:[0-9a-f]{12}:[0-9]{1,6}$")
 # How the owner's message must approve each decision (`turn_approval` modes): the review grammar
 # ("ok, drop 3 5"), an undo word, or a free quote (plus a short whole reply of this kind).
 APPROVAL_MODES = {"apply": ("review", None), "accept": ("review", None), "reject": ("review", None),
@@ -226,6 +233,45 @@ def _memory_item(c: dict) -> dict:
         out.update(valid_from=c.get("valid_from"), valid_to=c.get("valid_to"),
                    replaced_by=c.get("superseded_by"), label=f"previously ({history.span(c)})")
     return out
+
+
+def _tap_approval(tap: str, action: str, ids: list[int], undo_of: str | None) -> tuple[str, str | None]:
+    """(locator, undo target) of a review-card tap: Keep or Drop of one memory, or Undo of an
+    earlier tap of the same card. The plugin checks the presser is the card's owner."""
+    if not TAP_RE.match(tap):
+        raise SidecarError("invalid_tap")
+    if action == "undo":
+        if not (undo_of and TAP_RE.match(undo_of) and undo_of.rsplit(":", 1)[0] == tap.rsplit(":", 1)[0]):
+            raise SidecarError("invalid_undo_of")
+        return tap, undo_of
+    if action not in ("accept", "reject") or len(ids) != 1:
+        raise SidecarError("tap_not_for_action")
+    return tap, None
+
+
+def _source(c: dict) -> str:
+    """Where an unreviewed memory's words come from: "chat", or the folder of the cited note."""
+    if c["origin"] == "owner_statement":
+        return "chat"
+    path = PurePosixPath((c["evidence_locator"] or "").split("#")[0])
+    return path.parent.name or "notes"
+
+
+def review_card(conn, *, skip: list[int]) -> dict:
+    """The review card's data: the unreviewed memories counted by kind, source and date, and the
+    oldest one not in `skip` (passed over on the card) with its quote, or None."""
+    waiting = ledger.unreviewed(conn)
+    dates, passed = [(c["valid_from"] or "")[:10] for c in waiting], set(skip)
+    nxt = next((c for c in waiting if c["id"] not in passed), None)
+    item = None
+    if nxt is not None:
+        item = {"id": nxt["id"], "text": nxt["text"], "kind": nxt["kind"], "since": (nxt["valid_from"] or "")[:10],
+                "quote": nxt["evidence_quote"], "source": _source(nxt), "locator": nxt["evidence_locator"]}
+        if not nxt["current"]:
+            item.update(until=(nxt["valid_to"] or "")[:10], replaced_by=nxt["superseded_by"])
+    return {"unreviewed": len(waiting), "by_kind": dict(Counter(c["kind"] for c in waiting).most_common()),
+            "by_source": dict(Counter(_source(c) for c in waiting).most_common()),
+            "dates": [min(dates), max(dates)] if dates else [], "item": item}
 
 
 def _claim_view(c: dict) -> dict:
@@ -1136,6 +1182,9 @@ class Quoth:
             limit = _int(body, "limit", ledger.ROUND_SIZE, 1, ledger.MAX_GROUP_ITEMS)
             with self.lock:
                 return ledger.digest(self.conn, topic=topic, bucket=bucket, limit=limit)
+        if action == "card":
+            with self.lock:
+                return review_card(self.conn, skip=_ids(body, single=False))
         if action == "assist":
             return self.assist(body)
         if action == "suggest":
@@ -1177,10 +1226,15 @@ class Quoth:
         if action == "apply" and len(ids) > ledger.BUCKET_CAP:
             raise SidecarError("ids_required")
         session_id = _opt_str(body, "session_id") or ""
-        locator = self._approval(session_id, _opt_str(body, "approval_quote"), action, len(ids))
+        tap = _opt_str(body, "tap")
+        if tap is not None:
+            locator, target = _tap_approval(tap, action, ids, _opt_str(body, "undo_of"))
+        else:
+            locator = self._approval(session_id, _opt_str(body, "approval_quote"), action, len(ids))
         if action == "undo":
-            # Undo what the owner's message right before this "undo" decided, nothing older.
-            target = previous_authored(self.state_db, locator)
+            # Undo what the owner's message right before this "undo" decided, nothing older; a
+            # tap's undo names the earlier tap of the same card.
+            target = target if tap is not None else previous_authored(self.state_db, locator)
             with self.lock:
                 out = ledger.undo_batch(self.conn, target, via=locator) if target else None
             if out is None:
@@ -1195,6 +1249,8 @@ class Quoth:
             used = ledger.batch_used(self.conn, locator)
             if used["undone"]:
                 raise SidecarError("approval_spent")  # what was undone is not re-applied on the same words
+            if tap is not None and used["decisions"]:
+                raise SidecarError("tap_spent")  # one tap, one decision: a repeated tap changes nothing
             if bucket is not None and not paged:
                 ids, stamp = ledger.bucket_state(self.conn, bucket)
                 if stamp != stamp_seen:
@@ -1227,6 +1283,8 @@ class Quoth:
         for claim_id in ids:
             try:
                 with self.lock:
+                    if tap is not None and claim_id not in {c["id"] for c in ledger.unreviewed(self.conn)}:
+                        raise ledger.LedgerRejected("not_unreviewed")  # the card shows only these
                     if action == "accept":
                         out = ledger.accept(self.conn, claim_id, note=note, batch=locator)
                     elif action == "reject":
@@ -1690,7 +1748,8 @@ VIEW_HELP = ("/quoth — health and review queue size\n"
              "/quoth queue <topic or suggestion> — the items of one group\n"
              "/quoth item <id> — one memory: origin, status, history\n"
              "/quoth find <words> — search all memories, any status\n"
-             "/quoth recall <text> — what would be recalled for this text")
+             "/quoth recall <text> — what would be recalled for this text\n"
+             "/quoth review — tap through the memories added without review (Telegram)")
 # Suggestions as the owner reads them; `/quoth queue <label>` accepts either form.
 SUGGESTION_LABELS = {"accept": "remember", "keep": "your call", "none": "not sorted yet",
                      "duplicate": "duplicate", "covered": "already in your notes", "stale": "outdated",

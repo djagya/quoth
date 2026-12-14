@@ -94,7 +94,8 @@ Authorship never comes from the caller:
 - an `owner_note` claim is added with `auto` only when its `quote` is in that note of the
   serving snapshot (any served note, private areas included: the check says only yes or no);
 - a review decision needs `approval_quote`: the owner's reply that opened the current turn,
-  verified the same way;
+  verified the same way, or a `tap` of the owner's [review card](#review-card-quoth-review)
+  (the plugin checks who pressed; the sidecar trusts a `tap` as it trusts any socket caller);
 - every review request must state its `context`, and decisions are refused outside
   `primary`.
 
@@ -113,6 +114,7 @@ Quote checks and both lanes currently read only sessions whose Hermes source is 
 | `owner_messages` tool | `POST /v1/owner-messages` | lists what the owner wrote in a date range, oldest first |
 | `on_memory_write` | `POST /v1/mirror` | Hermes built-in MEMORY/USER `add`/`replace` become pending `imported` claims; `remove` is ignored |
 | `/quoth` command | `POST /v1/view` | read-only text views (below) |
+| `/quoth review` | `POST /v1/review` | the [review card](#review-card-quoth-review): buttons on one Telegram message |
 
 `sync_turn` only tracks the session id. Prefetch uses a 3-second timeout, tools 20 seconds.
 Scheduled, delegated and other non-primary runs get no automatic recall; the tools stay
@@ -149,6 +151,7 @@ to 3 `closest` claims. Kinds: `identity`, `preference`,
 | `queue` | no | `suggested` (false = unsorted only), `offset`, `limit` (1–50) |
 | `summary` | no | – |
 | `digest` | no | `topic` or `bucket` (`unreviewed` lists auto-added memories), `limit` |
+| `card` | no | `ids` to pass over; the [review card](#review-card-quoth-review)'s data (not in the tool's schema) |
 | `assist` | no | `ids` or `offset` |
 | `suggest` | no | `id`, `suggestion` (`accept`, `reject`, `duplicate`, `stale`, `keep`, `covered`), `kind`, `topic` (≤ 40), `text` (rewrite), `duplicate_of`, `evidence_locator` (≤ 300), `note` |
 | `apply` | yes | `ids` (≤ 200), or `bucket` (`duplicate`, `covered`, `stale`, `reject`) with `bucket_stamp` |
@@ -211,8 +214,65 @@ Read-only, rendered by the sidecar and cut to fit one chat message (3,800 charac
 | `/quoth item N` | one claim: origin, quote check, validity, what it replaced, history |
 | `/quoth find words` | every claim (any status) containing the words |
 | `/quoth recall text` | what prefetch would inject for this text, with scores (dry run) |
+| `/quoth review` | the review card (below) |
 
-Decisions still go through the chat (`review_claims` with the owner's reply).
+Other decisions go through the chat (`review_claims` with the owner's reply).
+
+### Review card (`/quoth review`)
+
+On the Hermes fork, which has `register_telegram_handler`, `/quoth review` in the owner's
+private Telegram chat posts one message for the [unreviewed memories](LEDGER.md#unreviewed-memories-in-bulk),
+oldest first, and each tap edits it in place to the next one, ending on a short summary:
+
+- **header**: `n of N left` (N = left now plus kept and dropped on this card), kept, dropped
+  and skipped counts, then the unreviewed memories by kind, by source (`chat`, or the folder
+  of the cited note, such as `morning pages`) and their date range;
+- **body**: the memory, its kind, "since" date (a past value adds until when and what
+  replaced it), its id, and the owner's quoted words with their source (`chat` or the note's
+  path);
+- **buttons**: **Keep** marks it reviewed (it may enter the core), **Drop** rejects it (when
+  it was current, the value it replaced comes back), **Skip** passes over it on this card
+  (it stays unreviewed for the next card), **Undo** reverses the last tap, back to the first.
+
+Consent memories are never added without review, so they never reach the card: they wait in
+the pending queue and the text review, as before.
+
+**Who may tap.** Only the Telegram user who opened the card (Hermes ran the command, so its
+user allowlist admitted them), in the chat and on the message the card was posted to. A tap
+from anyone else, a tap on a card the plugin no longer holds (a newer `/quoth review` closes
+the older card of that person and chat; a gateway restart closes every card), and a second
+tap on a memory already decided change nothing and say so in the tap's answer. Taps run one
+at a time. Every callback query is answered. The card opens only in a private chat: in a
+group the command answers with the text-review hint, so memories are not shown to the group.
+No chat id, user id or token is configured or stored: the card lives in the gateway's memory.
+
+**How a tap is approved.** A button press carries no message text, so it cannot pass the
+`approval_quote` check. The plugin sends it to `/v1/review` as `tap`, `tap:<card>:<n>` (a
+random 12-hex card id and a counter), instead of `approval_quote`:
+
+- `accept` or `reject` of exactly one id, which must be an unreviewed auto-added memory
+  (`not_unreviewed` otherwise: a tap never accepts a pending claim);
+- `undo` with `undo_of`, an earlier tap of the same card (`invalid_undo_of` otherwise: a tap
+  never undoes a decision made in text);
+- a tap decides once (`tap_spent`), and an undone tap cannot approve again (`approval_spent`).
+
+The tap is the decision's batch, as the approving message's locator is for a text decision:
+the ledger event carries `batch: tap:…`, the review note says `approved via tap:…`, and an
+undo event records the undoing tap as `via`. Other actions refuse `tap`
+(`tap_not_for_action`). Model tools never send `tap`: the plugin's `review_claims` handler
+forwards only its schema's fields, so only the Telegram handler can approve by tap, and the
+sidecar trusts it as it trusts every caller of its socket ([trust model](#trust-model)).
+
+callback_data is `qr:<card>:<k|d|s|u>:<id shown>` (under Telegram's 64 bytes), matched by
+the handler's `pattern=^qr:`, so Hermes' own button flows are untouched; the card text stays
+under Telegram's 4,096 characters (memory 600, quote 500, at most 5 source labels of 40).
+Hermes calls the command with its arguments only, so the plugin reads the chat from the
+session variables the gateway binds around it (`HERMES_SESSION_PLATFORM`, `_CHAT_ID`,
+`_USER_ID`, `_CHAT_TYPE`, through `gateway.session_context.get_session_env`). On a Hermes
+without `register_telegram_handler` or `gateway.session_context`, in another chat surface or
+with any of them empty, `/quoth review` answers with a hint to review in text, and the plugin
+loads as before. A reply from the sidecar without `ok` is shown as an error, never as an empty
+queue.
 
 ## Recall (`/v1/prefetch`)
 
