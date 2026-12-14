@@ -170,8 +170,9 @@ Targets:
 `--gold-drift` (needs `--db`) resolves expected vault paths against the snapshot with the
 nightly gate's rules: a path renamed to exactly one current path is followed, a lost path
 makes the row stale and removes it from vault scoring, and past the bound the run ends with
-`status: gold_drift_excessive` (exit 3). `context` and `asked_at` are recorded but not used
-yet (`config.context: "ignored"`).
+`status: gold_drift_excessive` (exit 3). A row's `asked_at` is the "today" its relative dates
+("yesterday", "last month") resolve against (`config.asked_at: "relative dates"`); a row without it
+uses the clock. `context` is recorded but not used yet (`config.context: "ignored"`).
 
 ### Claims gold
 

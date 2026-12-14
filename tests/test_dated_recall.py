@@ -3,7 +3,7 @@
 without a date phrase ranks exactly as before. Synthetic vault, hash-ngram vectors."""
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timezone
 import json
 from zoneinfo import ZoneInfo
 
@@ -14,6 +14,8 @@ from quoth import recall_defaults, retrieval, serving_cache, sidecar, when
 from quoth.db import open_db
 from quoth.embed.backends import get_embedder
 from quoth.embed.store import embed_chunks
+from quoth.evals import InProcessTarget, load_set, run_set
+from quoth.evals.format import write_set
 from quoth.evidence_service import ReadOnlyEvidence
 from quoth.ingest import ingest_vault
 from quoth.refresh import sha
@@ -216,3 +218,39 @@ def test_a_year_in_the_query_nudges_that_years_note(tmp_path):
         assert _ranked(ev, "on 11 December about the move", now=NOW)[0][0] == PAGE("2026-12-11")
     finally:
         ev.snapshot.close()
+
+
+def test_an_eval_row_resolves_its_dates_against_its_asked_at(snap, tmp_path, monkeypatch):
+    # The runner passes each row's asked_at as "now"; a row without one uses the clock (stubbed here
+    # to a day when "yesterday" is no morning page: the eval must not depend on the day it runs).
+    class March(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2027, 3, 2, 9, 0, tzinfo=timezone.utc)
+    monkeypatch.setattr(retrieval, "datetime", March)
+    gold = [{"store": "vault", "match": {"path": PAGE("2026-12-11")}}]
+    rows = [{"id": rid, "question": "what did I write yesterday?", "lang": "en", "kind": "fact",
+             "origin": "synthetic", "expect": {"abstain": False, "sources": gold}, **extra}
+            for rid, extra in (("asked", {"asked_at": "2026-12-12"}), ("clock", {}),
+                               ("asked-time", {"asked_at": "2026-12-12T08:00:00+01:00"}))]
+    write_set(rows, tmp_path / "s.jsonl", privacy="public", fixture="t")
+    target = InProcessTarget.build(db=snap, ledger=tmp_path / "l.db", model="hash-ngram", gate=Gate(),
+                                   retrieval="dense")
+    try:
+        _, detail = run_set(load_set(tmp_path / "s.jsonl"), target, detail=True)
+    finally:
+        target.close()
+    via = {d["id"]: {c["path"]: c["via"] for c in d["candidates"]["vault"]} for d in detail}
+    assert via["asked"][PAGE("2026-12-11")] == "dense+dated"
+    assert via["asked-time"][PAGE("2026-12-11")] == "dense+dated"
+    assert all("dated" not in v for v in via["clock"].values())
+
+
+def test_now_in_a_request_counts_only_in_a_dry_run_and_must_be_iso():
+    assert sidecar._now({"now": "2026-12-12"}) is None  # a live request: the clock decides
+    assert sidecar._now({"dry_run": True}) is None
+    assert sidecar._now({"dry_run": True, "now": "2026-12-12"}) == datetime(2026, 12, 12)
+    assert sidecar._now({"dry_run": True, "now": "2026-12-12T08:00:00+01:00"}).date().day == 12
+    for bad in ("yesterday", "", 5):
+        with pytest.raises(sidecar.SidecarError, match="invalid_now"):
+            sidecar._now({"dry_run": True, "now": bad})
