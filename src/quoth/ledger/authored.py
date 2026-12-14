@@ -12,6 +12,7 @@ import json
 import re
 import sqlite3
 import unicodedata
+from datetime import UTC, datetime
 from pathlib import Path
 
 ALLOWED_SOURCES = {"telegram"}
@@ -330,6 +331,24 @@ class StateDbVerifier:
         except sqlite3.Error:
             return False
         return authored is not None and normalized in _normalize_quote(authored)
+
+
+def message_time(state_db: str | Path, locator: str) -> str | None:
+    """When the message at `hermes:<session>:<message>` was written (UTC ISO time), or None."""
+    match = LOCATOR_RE.fullmatch(locator or "")
+    if match is None:
+        return None
+    db = sqlite3.connect(f"file:{Path(state_db).resolve()}?mode=ro", uri=True)
+    try:
+        row = db.execute("SELECT timestamp FROM messages WHERE id = ? AND session_id = ?",
+                         (int(match["message"]), match["session"])).fetchone()
+    except sqlite3.Error:
+        return None
+    finally:
+        db.close()
+    if row is None or not row[0]:
+        return None
+    return datetime.fromtimestamp(float(row[0]), UTC).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
 
 
 def find_authored(state_db: str | Path, session_id: str, quote: str, scan: int = 200) -> str | None:

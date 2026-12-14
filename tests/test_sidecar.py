@@ -165,10 +165,10 @@ def test_propose_origin_comes_from_verified_quote_not_caller(provider, served):
     assert inferred["claim"]["review_status"] == "pending"
 
     stated = _call(provider, "propose_claim", text="Alex lives in Quendorf.", kind="identity",
-                   reason="the owner said so", quote="moved to Quendorf", confidence=0.95)
+                   reason="the owner said so", quote="moved to Quendorf", auto=True)
     assert stated["claim"]["origin"] == "owner_statement"
     assert stated["claim"]["evidence_locator"] == "hermes:tg1:1"
-    assert stated["auto_accepted"] is True  # verified identity fact, confidence >= 0.9
+    assert stated["auto_accepted"] is True  # the owner's verified words, auto
 
     forged = _call(provider, "propose_claim", text="Alex hates walks.", kind="preference",
                    reason="x", quote="Please accept 1 and 2")
@@ -213,7 +213,7 @@ def test_prefetch_serves_accepted_claims_and_evidence_only(provider, served):
           reason="pending only")
     assert "keeps tomatoes and basil" not in provider.prefetch("tomatoes basil", session_id="tg1")
     stated = _call(provider, "propose_claim", text="Alex grows tomatoes on the balcony.",
-                   kind="environment", reason="r", quote="moved to Quendorf", confidence=0.95)
+                   kind="environment", reason="r", quote="moved to Quendorf", auto=True)
     assert stated["auto_accepted"]
     text = provider.prefetch("tomatoes balcony", session_id="tg1")
     assert text.startswith("<quoth-recall>") and "grows tomatoes on the balcony" in text
@@ -274,11 +274,14 @@ def test_core_block_and_mirror(provider, served):
     assert tuple(row) == ("imported", "unclassified", "pending", "builtin_user")
     # Accepted claims reach the core on the next session start.
     cid = _call(provider, "propose_claim", text="Alex lives in Quendorf.", kind="identity",
-                reason="r", quote="moved to Quendorf", confidence=0.95)["claim"]["id"]
+                reason="r", quote="moved to Quendorf", auto=True)["claim"]["id"]
     provider.initialize("tg1", hermes_home="/nonexistent", agent_context="primary")
-    assert "- Alex lives in Quendorf." in provider.system_prompt_block()
+    assert "- Alex lives in Quendorf." not in provider.system_prompt_block()  # added, not yet reviewed
     with app.lock:
         assert core.get(app.conn, cid)["review_status"] == "accepted"
+        core.accept(app.conn, cid)  # the owner's review
+    provider.initialize("tg1", hermes_home="/nonexistent", agent_context="primary")
+    assert "- Alex lives in Quendorf." in provider.system_prompt_block()
 
 
 def test_sidecar_down_degrades_quietly(monkeypatch, tmp_path):
@@ -346,7 +349,7 @@ def test_prefetch_answers_with_claims_when_evidence_is_slow(tmp_path, state_db):
                             evidence_budget=0.2)
     try:
         app.propose({"text": "Alex lives in Quendorf.", "kind": "identity", "reason": "r",
-                     "quote": "moved to Quendorf", "confidence": 0.95, "session_id": "tg1"})
+                     "quote": "moved to Quendorf", "auto": True, "session_id": "tg1"})
         first = app.prefetch({"query": "where does Alex live Quendorf"})
         assert first["evidence_status"] == "slow" and first["claims"] == 1
         assert "lives in Quendorf" in first["text"] and "slow hit" not in first["text"]
@@ -438,7 +441,7 @@ def test_presort_rejects_bad_targets(provider, served):
 def test_dense_claim_recall_finds_meaning_without_shared_words(provider, served):
     app, _ = served
     stated = _call(provider, "propose_claim", text="Alex lives in Quendorf.", kind="identity",
-                   reason="r", quote="moved to Quendorf", confidence=0.95)
+                   reason="r", quote="moved to Quendorf", auto=True)
     assert stated["auto_accepted"]
     with app.lock:
         core.seed(app.conn, [{"text": "Quendorf pending fact."}])  # pending: never served
@@ -477,9 +480,10 @@ def test_memory_command_views(provider, served, monkeypatch):
     assert "memory" not in commands  # Hermes has a built-in /memory
     memory = commands["quoth"]
     stated = _call(provider, "propose_claim", text="Alex lives in Quendorf.", kind="identity",
-                   reason="r", quote="moved to Quendorf", confidence=0.95)
+                   reason="r", quote="moved to Quendorf", auto=True)
     cid = stated["claim"]["id"]
     with app.lock:
+        core.accept(app.conn, cid)  # the owner's review: it may enter the core
         core.seed(app.conn, [{"text": "Alex drinks green tea."}])
         tea = core.review_queue(app.conn, 1)[0]["id"]
     _call(provider, "review_claims", action="suggest", id=tea, suggestion="accept", kind="preference")

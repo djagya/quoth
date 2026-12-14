@@ -76,6 +76,9 @@ def main(argv=None) -> int:
     pp.add_argument("--confidence", type=float)
     pp.add_argument("--subject-key")
     pp.add_argument("--supersedes", type=int)
+    pp.add_argument("--valid-from", help="when the fact became true (YYYY-MM-DD or an ISO time)")
+    pp.add_argument("--auto", action="store_true",
+                    help="add at once, unreviewed: only an owner_statement whose quote is in state.db")
     pp.add_argument("--state-db", type=Path, default=None,
                     help="Hermes state.db that verifies an owner_statement quote"
                          " (default $HERMES_HOME/state.db)")
@@ -127,7 +130,8 @@ def main(argv=None) -> int:
             _print(core.propose(conn, text=a.text, kind=a.kind, origin=a.origin, proposer=a.proposer,
                                 reason=a.reason, evidence_quote=a.quote, evidence_locator=a.locator,
                                 confidence=a.confidence, subject_key=a.subject_key,
-                                supersedes=a.supersedes, verifier=verifier))
+                                supersedes=a.supersedes, verifier=verifier,
+                                valid_from=a.valid_from, auto=a.auto))
         elif a.cmd == "accept":
             _print(core.accept(conn, a.id, note=a.note))
         elif a.cmd == "reject":

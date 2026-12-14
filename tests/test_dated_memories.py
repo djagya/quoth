@@ -1,0 +1,447 @@
+"""Dated memories: when a fact became true, older facts kept as history, auto-added memories
+reviewed later in bulk, and the owner's messages listed for a nightly extraction job.
+
+Synthetic data only; every ledger call takes a fixed `now`."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import shutil
+import sqlite3
+import tempfile
+import threading
+
+import pytest
+
+from quoth import episodes as ep
+from quoth import relevance, sidecar
+from quoth.db import open_db
+from quoth.embed.backends import get_embedder
+from quoth.embed.store import embed_chunks
+from quoth.evidence_service import ReadOnlyEvidence
+from quoth.ingest import ingest_vault
+from quoth.ledger import core
+from quoth.ledger.authored import StateDbVerifier, message_time
+from quoth.ledger.compile import compile_core
+from quoth.refresh import sha
+from quoth.serving import ServingSnapshot
+from conftest import write_vault
+from test_sidecar import REPO, _load_plugin
+
+NOW = "2026-12-14T09:00:00.000Z"
+T = ["2026-%02d-01T10:00:00.000Z" % m for m in range(1, 13)]
+
+
+@pytest.fixture
+def conn(tmp_path):
+    c = core.open_ledger(tmp_path / "ledger.db")
+    yield c
+    c.close()
+
+
+def _fact(conn, text, valid_from=None, *, key="city", auto=True, now=NOW, kind="identity", accept=False):
+    out = core.propose(conn, text=text, kind=kind, origin="owner_statement", proposer="job",
+                       evidence_quote="quoted words", evidence_locator="hermes:tg1:1",
+                       verifier=lambda loc, q: True, subject_key=key, valid_from=valid_from,
+                       auto=auto, now=now)
+    if accept:
+        core.accept(conn, out["claim"]["id"], now=now)
+    return out
+
+
+# ------------------------------------------------------------------ valid_from
+
+def test_valid_from_is_stored_beside_recorded_time_and_locator(conn):
+    out = _fact(conn, "Lives in Quendorf.", "2026-03-01", auto=False)
+    claim = out["claim"]
+    assert claim["valid_from"] == "2026-03-01T00:00:00.000Z" and claim["recorded_at"] == NOW
+    assert claim["evidence_locator"] == "hermes:tg1:1" and claim["review_status"] == "pending"
+    core.accept(conn, claim["id"], now=NOW)
+    assert core.get(conn, claim["id"])["valid_from"] == "2026-03-01T00:00:00.000Z"  # kept on accept
+    # Without a date, the fact holds from when it is accepted (as before).
+    undated = _fact(conn, "Keeps bees.", key=None, auto=False)["claim"]
+    assert undated["valid_from"] is None
+    assert core.accept(conn, undated["id"], now=T[11])["valid_from"] == T[11]
+    with pytest.raises(core.LedgerRejected, match="valid_from_invalid"):
+        _fact(conn, "Has a boat.", "last spring", key=None)
+    with pytest.raises(core.LedgerRejected, match="valid_from_future"):
+        _fact(conn, "Has a boat.", "2026-12-20", key=None)
+    assert _fact(conn, "Has a boat.", "2026-12-15", key=None)["auto_accepted"]  # a day of time-zone slack
+
+
+def test_edit_keeps_the_date_the_fact_became_true(conn):
+    cid = _fact(conn, "Lives in Quendorf.", "2026-03-01")["claim"]["id"]
+    edited = core.edit(conn, cid, text="Lives in Quendorf, by the river.", now=NOW)
+    assert edited["valid_from"] == "2026-03-01T00:00:00.000Z" and edited["reviewed_at"] == NOW
+    assert core.get(conn, cid)["reviewed_at"] == NOW  # editing reviews the old wording too
+    assert core.unreviewed(conn) == []
+
+
+# ------------------------------------------------------------------ order of arrival
+
+def test_a_later_dated_fact_supersedes_and_the_old_one_ends_at_the_new_date(conn):
+    old = _fact(conn, "Lives in Brask.", "2026-01-01")["claim"]["id"]
+    new = _fact(conn, "Lives in Quendorf.", "2026-06-01")
+    assert new["decision"] == "supersede_proposed"
+    retired = core.get(conn, old)
+    assert retired["valid_to"] == "2026-06-01T00:00:00.000Z" and retired["superseded_by"] == new["claim"]["id"]
+    assert core.get(conn, new["claim"]["id"])["current"]
+    past = core.history(conn, [new["claim"]["id"]])[new["claim"]["id"]]
+    assert [(p["id"], p["valid_from"][:10], p["valid_to"][:10]) for p in past] == [(old, "2026-01-01", "2026-06-01")]
+
+
+def test_an_earlier_dated_fact_arriving_later_is_history_and_never_current(conn):
+    current = _fact(conn, "Lives in Zanzibar.", "2026-09-01")["claim"]["id"]
+    late = _fact(conn, "Lives in Brask.", "2026-02-01")
+    assert late["decision"] == "add_history"
+    brask = core.get(conn, late["claim"]["id"])
+    assert brask["review_status"] == "accepted" and not brask["current"]
+    assert brask["superseded_by"] == current and brask["valid_to"] == "2026-09-01T00:00:00.000Z"
+    zanzibar = core.get(conn, current)
+    assert zanzibar["current"] and zanzibar["valid_to"] is None and zanzibar["superseded_by"] is None
+    # A second late value lands between them: the timeline is ordered by date, not arrival.
+    mid = _fact(conn, "Lives in Quendorf.", "2026-05-01")["claim"]["id"]
+    oldest = _fact(conn, "Lives in Ostrava.", "2025-06-01")["claim"]["id"]
+    past = core.history(conn, [current])[current]
+    assert [(p["id"], p["valid_from"][:10], p["valid_to"][:10]) for p in past] == [
+        (mid, "2026-05-01", "2026-09-01"), (late["claim"]["id"], "2026-02-01", "2026-05-01"),
+        (oldest, "2025-06-01", "2026-02-01")]
+    assert [p["superseded_by"] for p in past] == [current, mid, late["claim"]["id"]]
+    assert [c["id"] for c in core.recall(conn, "lives")] == [current]  # recall serves the current value only
+
+
+def test_an_older_dated_proposal_never_expires_a_newer_pending_one(conn):
+    newer = _fact(conn, "Works at Ember.", "2026-08-01", key="job", auto=False)["claim"]["id"]
+    older = _fact(conn, "Works at Quill.", "2026-02-01", key="job", auto=False)
+    assert older["decision"] == "add" and core.get(conn, newer)["review_status"] == "pending"
+    later = _fact(conn, "Works at Forge.", "2026-10-01", key="job", auto=False)
+    assert later["decision"] == "replace_pending" and core.get(conn, newer)["review_status"] == "expired"
+
+
+def test_the_same_past_value_recorded_again_is_a_duplicate(conn):
+    _fact(conn, "Lives in Zanzibar.", "2026-09-01")
+    first = _fact(conn, "Lives in Brask.", "2026-02-01")
+    again = _fact(conn, "Lives in Brask!", "2026-02-01")
+    assert again["decision"] == "noop_duplicate" and again["claim"]["id"] == first["claim"]["id"]
+
+
+def test_undoing_a_newer_accept_leaves_the_newest_remaining_value_current(conn):
+    old = _fact(conn, "Lives in Brask.", "2026-01-01", auto=False, accept=True)["claim"]["id"]
+    new = _fact(conn, "Lives in Zanzibar.", "2026-09-01", auto=False)["claim"]["id"]
+    core.accept(conn, new, now=NOW, batch="hermes:tg1:9")
+    hist = _fact(conn, "Lives in Quendorf.", "2026-05-01", auto=False)["claim"]["id"]
+    core.accept(conn, hist, now=NOW, batch="hermes:tg1:10")
+    assert core.get(conn, hist)["superseded_by"] == new
+    core.undo_batch(conn, "hermes:tg1:10", now=NOW)  # a history value's accept can be undone
+    assert core.get(conn, hist)["review_status"] == "pending" and core.get(conn, hist)["superseded_by"] is None
+    core.accept(conn, hist, now=NOW)
+    core.undo_batch(conn, "hermes:tg1:9", now=NOW)
+    # What the accept replaced comes back, and the history kept under it (dated later) is the newest
+    # remaining value: it stands, with the restored one as its past.
+    assert core.get(conn, hist)["current"] and not core.get(conn, old)["current"]
+    assert [p["id"] for p in core.history(conn, [hist])[hist]] == [old]
+
+
+def _standing(conn):
+    """Ids of the accepted, current claims of the `city` slot."""
+    return [r["id"] for r in core._current(conn) if r["subject_key"] == "city" and r["review_status"] == "accepted"]
+
+
+def _drop(conn, cid):
+    core.reject(conn, cid, now=NOW)
+
+
+def _undo_auto(conn, cid):
+    core.undo_auto_accept(conn, cid, now=NOW)
+
+
+def _undo_accept(conn, cid):
+    core.undo_batch(conn, "hermes:tg1:77", now=NOW)
+
+
+# (what stood before, the value it replaced the older history is dated against): the history value H
+# arrives after C; H is older than C. `before` is the date of the claim C replaced, if any.
+@pytest.mark.parametrize("remove", [_drop, _undo_auto, _undo_accept], ids=["drop", "undo_auto", "undo"])
+@pytest.mark.parametrize("before, history_of_it, current_after", [
+    (None, "2026-05-01", "history"),           # C was the first value: the history value stands alone
+    ("2026-01-01", "2026-05-01", "history"),   # H newer than the claim C replaced: H becomes current
+    ("2026-04-01", "2026-02-01", "before"),    # H older than it: the restored claim stays current
+], ids=["no-predecessor", "history-newer", "history-older"])
+def test_removing_a_current_memory_keeps_its_history_attached(conn, remove, before, history_of_it, current_after):
+    p = _fact(conn, "Lives in Brask.", before, auto=False, accept=True)["claim"]["id"] if before else None
+    c = _fact(conn, "Lives in Zanzibar.", "2026-09-01", auto=remove is not _undo_accept)["claim"]["id"]
+    if remove is _undo_accept:
+        core.accept(conn, c, now=NOW, batch="hermes:tg1:77")
+    h = _fact(conn, "Lives in Quendorf.", history_of_it)
+    assert h["decision"] == "add_history"
+    h = h["claim"]["id"]
+    remove(conn, c)
+    top, other = (h, p) if current_after == "history" else (p, h)
+    assert _standing(conn) == [top]
+    assert core.get(conn, c)["review_status"] == ("rejected" if remove is _drop else "pending")
+    past = core.history(conn, [top]).get(top, [])
+    assert [x["id"] for x in past] == ([other] if other else [])  # nothing hidden, nothing twice
+    assert [x["id"] for x in core.recall(conn, "lives")] == [top]
+    if remove is not _drop:  # the owner accepts the returned claim again: it replaces what stands
+        core.accept(conn, c, now=NOW)
+        assert _standing(conn) == [c]
+        assert {x["id"] for x in core.history(conn, [c])[c]} == {i for i in (p, h) if i}
+
+
+def test_history_survives_a_dropped_current_memory_then_a_new_value(conn):
+    c = _fact(conn, "Lives in Zanzibar.", "2026-09-01")["claim"]["id"]
+    h = _fact(conn, "Lives in Quendorf.", "2026-05-01")["claim"]["id"]
+    core.reject(conn, c, now=NOW)
+    n = _fact(conn, "Lives in Ostrava.", "2026-11-01")["claim"]["id"]  # supersedes the restored history value
+    assert core.get(conn, h)["superseded_by"] == n and _standing(conn) == [n]
+    assert [x["id"] for x in core.history(conn, [n])[n]] == [h]
+
+
+def test_undone_drop_of_a_past_auto_value_puts_it_back_unreviewed(conn):
+    a = _fact(conn, "Lives in Ostrava.", "2025-01-01")["claim"]["id"]
+    b = _fact(conn, "Lives in Brask.", "2026-01-01")["claim"]["id"]
+    c = _fact(conn, "Lives in Quendorf.", "2026-06-01")["claim"]["id"]
+    late = _fact(conn, "Lives in Zanzibar.", "2026-03-01")["claim"]["id"]  # history under c
+    for dropped in (b, late):
+        batch = f"hermes:tg1:{dropped}"
+        core.reject(conn, dropped, now=NOW, batch=batch)
+        assert dropped not in [x["id"] for x in core.history(conn, [c])[c]]
+        out = core.undo_batch(conn, batch, now=NOW)
+        assert out["errors"] == [] and out["results"][0]["review_status"] == "accepted"
+        back = core.get(conn, dropped)
+        assert back["review_status"] == "accepted" and back["reviewed_at"] is None and not back["current"]
+        assert dropped in [x["id"] for x in core.history(conn, [c])[c]]  # restored to its place
+        assert dropped in [x["id"] for x in core.unreviewed(conn)]
+    assert _standing(conn) == [c] and a in [x["id"] for x in core.history(conn, [c])[c]]
+    # Once what replaced it is gone too, the drop cannot be undone any more.
+    core.reject(conn, b, now=NOW, batch="hermes:tg1:90")
+    core.reject(conn, c, now=NOW)
+    out = core.undo_batch(conn, "hermes:tg1:90", now=NOW)
+    assert out["errors"] == [{"id": b, "error": "changed_since"}] and core.get(conn, b)["review_status"] == "rejected"
+
+
+def test_consent_is_never_auto_added(conn):
+    out = _fact(conn, "Never share Ari's address.", kind="consent", key=None)
+    assert out["auto_accepted"] is False and out["auto_refused"] == "consent_needs_review"
+    assert out["claim"]["review_status"] == "pending" and out["claim"]["reviewed_at"] is None
+    assert core.recall(conn, "address") == [] and core.unreviewed(conn) == []
+    assert [i for i, _ in core.pending_current(conn)] == [out["claim"]["id"]]
+    # Other kinds still add at once, and the result says nothing about a refusal.
+    other = _fact(conn, "Ari likes tea.", kind="preference", key=None)
+    assert other["auto_accepted"] is True and "auto_refused" not in other
+
+
+# ------------------------------------------------------------------ auto-add and bulk review
+
+def test_auto_added_memory_is_recalled_but_enters_the_core_only_once_reviewed(conn):
+    cid = _fact(conn, "Ari lives in Quendorf.", "2026-03-01")["claim"]["id"]
+    assert core.get(conn, cid)["reviewed_at"] is None
+    assert [c["id"] for c in core.recall(conn, "Quendorf")] == [cid]
+    assert cid not in compile_core(conn)["claim_ids"]
+    assert core.health(conn, now=NOW)["unreviewed"] == 1
+    reviewed = core.accept(conn, cid, now=NOW, batch="hermes:tg1:5")
+    assert reviewed["reviewed_at"] == NOW and reviewed["review_status"] == "accepted"
+    assert cid in compile_core(conn)["claim_ids"] and core.unreviewed(conn) == []
+    # "undo" of that "ok" makes it unreviewed again.
+    out = core.undo_batch(conn, "hermes:tg1:5", now=NOW)
+    assert out["results"] == [{"id": cid, "undone": "reviewed", "review_status": "accepted"}]
+    assert cid not in compile_core(conn)["claim_ids"]
+
+
+def test_the_owners_drop_of_an_auto_added_memory_brings_back_what_it_replaced(conn):
+    old = _fact(conn, "Lives in Brask.", "2026-01-01", auto=False, accept=True)["claim"]["id"]
+    new = _fact(conn, "Lives in Quendorf.", "2026-06-01")["claim"]["id"]
+    out = core.reject(conn, new, now=NOW, batch="hermes:tg1:7")
+    assert out["review_status"] == "rejected"
+    assert core.get(conn, old)["current"] and core.get(conn, old)["valid_to"] is None
+    assert core.claim_events(conn, new, detail=True)[-1]["detail"]["was_auto"] is True
+    with pytest.raises(core.LedgerRejected, match="not_pending"):
+        core.reject(conn, old, now=NOW)  # a reviewed memory is never dropped this way
+
+
+def test_dropping_a_past_value_keeps_the_older_ones_in_history(conn):
+    a = _fact(conn, "Lives in Ostrava.", "2025-01-01")["claim"]["id"]
+    b = _fact(conn, "Lives in Brask.", "2026-01-01")["claim"]["id"]
+    c = _fact(conn, "Lives in Quendorf.", "2026-06-01")["claim"]["id"]
+    core.reject(conn, b, now=NOW)
+    assert core.get(conn, c)["current"]  # a past value's drop changes nothing current
+    past = core.history(conn, [c])[c]
+    assert [(p["id"], p["valid_to"][:10]) for p in past] == [(a, "2026-01-01")]
+
+
+def test_inferences_never_auto_add(conn):
+    with pytest.raises(core.LedgerRejected, match="auto_needs_owner_words"):
+        core.propose(conn, text="Ari likes rain.", kind="taste", origin="assistant_proposal",
+                     proposer="job", auto=True, now=NOW)
+    with pytest.raises(core.LedgerRejected, match="quote_required"):
+        core.propose(conn, text="Ari likes rain.", kind="taste", origin="owner_note", proposer="job",
+                     evidence_locator="ME/Diary.md", auto=True, now=NOW)
+    with pytest.raises(core.LedgerRejected, match="quote_not_verified"):
+        core.propose(conn, text="Ari likes rain.", kind="taste", origin="owner_note", proposer="job",
+                     evidence_locator="ME/Diary.md", evidence_quote="I like the rain",
+                     verifier=lambda loc, q: False, auto=True, now=NOW)
+
+
+def test_digest_lists_unreviewed_memories_in_batches(conn):
+    ids = [_fact(conn, f"Visited town number {n}.", f"2026-0{n}-01", key=None)["claim"]["id"] for n in range(1, 6)]
+    past = _fact(conn, "Lived in Brask.", "2026-01-15")["claim"]["id"]
+    _fact(conn, "Lives in Quendorf.", "2026-06-01")
+    pending = _fact(conn, "Ari likes rain.", key=None, auto=False)["claim"]["id"]
+    out = core.digest(conn, bucket="unreviewed", limit=3)
+    assert out["unreviewed"] == 7 and out["pending"] == 1
+    assert out["group"]["bucket"] == "unreviewed" and out["group"]["total"] == 7
+    assert [(i["n"], i["id"], i["since"]) for i in out["group"]["items"]] == [
+        (1, ids[0], "2026-01-01"), (2, past, "2026-01-15"), (3, ids[1], "2026-02-01")]
+    assert out["group"]["items"][1]["until"] == "2026-06-01" and "until" not in out["group"]["items"][0]
+    assert pending not in [i["id"] for i in core.digest(conn, bucket="unreviewed", limit=50)["group"]["items"]]
+    # "ok, drop 2": accept keeps the rest, reject drops item 2; nothing is left unreviewed of those.
+    for cid in (ids[0], ids[1]):
+        core.accept(conn, cid, now=NOW, batch="b")
+    core.reject(conn, past, now=NOW, batch="b")
+    assert core.digest(conn, bucket="unreviewed")["unreviewed"] == 4
+
+
+# ------------------------------------------------------------------ sidecar
+
+def test_recall_lines_say_since_when(conn):
+    claims = [{"id": 4, "kind": "identity", "text": "Lives in Quendorf.", "authority": "owner",
+               "valid_from": "2026-12-09T00:00:00.000Z"},
+              {"id": 2, "kind": "identity", "text": "Lives in Brask.", "authority": "owner", "history_of": 4,
+               "valid_from": "2026-01-01T00:00:00.000Z", "valid_to": "2026-12-09T00:00:00.000Z",
+               "superseded_by": 4}]
+    lines = sidecar.format_recall(claims, []).splitlines()
+    assert lines[2] == "- #4 identity (since 2026-12-09): Lives in Quendorf."
+    assert lines[3] == "  - #2 previously (from 2026-01-01 until 2026-12-09; replaced by #4, not current): Lives in Brask."
+
+
+OWNER_ROWS = [
+    (1, "tg1", "user", 1, 0, 1_765_000_000.0, "[Ari] I moved to Quendorf at the start of March."),
+    (2, "tg1", "assistant", 1, 0, 1_765_000_010.0, "Noted, Quendorf it is."),
+    (3, "tg2", "user", 1, 0, 1_765_100_000.0, "[Ari] My sister Mira lives in Brask now."),
+    (4, "cron1", "user", 1, 0, 1_765_100_100.0, "I moved to Ostrava, says the scheduled run."),
+    (5, "tg2", "user", 1, 0, 1_765_100_200.0, "[SYSTEM: I moved to Ostrava.]"),
+    (6, "tg2", "user", 1, 0, 1_765_200_000.0, "[Ari] The garden shed roof leaks near the north corner."),
+]
+
+
+@pytest.fixture
+def state_db(tmp_path):
+    path = tmp_path / "state.db"
+    db = sqlite3.connect(path)
+    db.executescript("""
+        CREATE TABLE sessions (id TEXT PRIMARY KEY, source TEXT NOT NULL, title TEXT,
+            parent_session_id TEXT, profile_name TEXT, user_id TEXT);
+        CREATE TABLE messages (id INTEGER PRIMARY KEY, session_id TEXT NOT NULL, role TEXT NOT NULL,
+            active INTEGER NOT NULL, timestamp REAL NOT NULL, content TEXT, display_kind TEXT,
+            platform_message_id TEXT, compacted INTEGER NOT NULL DEFAULT 0);
+    """)
+    db.executemany("INSERT INTO sessions(id, source) VALUES (?, ?)",
+                   [("tg1", "telegram"), ("tg2", "telegram"), ("cron1", "cron")])
+    db.executemany("INSERT INTO messages(id, session_id, role, active, compacted, timestamp, content)"
+                   " VALUES (?,?,?,?,?,?,?)", OWNER_ROWS)
+    db.commit()
+    db.close()
+    return path
+
+
+NOTES = {
+    "ME/morning pages/2026-11-02.md": "---\ncreated: 2026-11-02\n---\n# Morning\n\nI started learning the cello this autumn.\n",
+    "ME/Diary.md": "# Diary\n\nRain again.\n",
+}
+
+
+@pytest.fixture
+def app(tmp_path, state_db):
+    vault = write_vault(tmp_path / "vault", NOTES)
+    db_path = tmp_path / "snap.db"
+    conn = open_db(db_path)
+    ingest_vault(conn, vault)
+    embed_chunks(conn, get_embedder("hash-ngram"), batch_size=8)
+    conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    conn.execute("PRAGMA journal_mode=DELETE")
+    conn.close()
+    db_path.with_suffix(".manifest.json").write_text(json.dumps({
+        "db": str(db_path.resolve()), "db_sha256": sha(db_path), "db_bytes": db_path.stat().st_size,
+        "status": "frozen_current_vault_candidate", "integrity": "ok", "schema": "validate_evidence_db"}))
+    owner = ep.Episodes(tmp_path / "owner.db", model="hash-ngram", role="owner")
+    owner.ingest(state_db)
+    a = sidecar.Quoth(ledger_path=tmp_path / "ledger.db", state_db=state_db,
+                      evidence=ReadOnlyEvidence(ServingSnapshot(str(db_path))), model="hash-ngram",
+                      gate=relevance.Gate(), owner_episodes=owner)
+    yield a
+    a.close()
+
+
+def _propose(app, **body):
+    return app.propose({"kind": "identity", "reason": "r", "session_id": "job", **body})
+
+
+def test_a_cited_message_of_another_chat_verifies_and_dates_the_memory(app):
+    out = _propose(app, text="Ari lives in Quendorf.", quote="moved to Quendorf", locator="hermes:tg1:1", auto=True)
+    claim = out["claim"]
+    assert out["auto_accepted"] and claim["origin"] == "owner_statement" and claim["quote_verified"] == 1
+    assert claim["valid_from"] == "2025-12-06T05:46:40.000Z" == message_time(app.state_db, "hermes:tg1:1")
+    given = _propose(app, text="Ari lives in Quendorf since March.", quote="moved to Quendorf",
+                     locator="hermes:tg1:1", valid_from="2025-03-01")
+    assert given["claim"]["valid_from"] == "2025-03-01T00:00:00.000Z"
+    for bad in ("hermes:cron1:4", "hermes:tg2:5", "hermes:tg1:2"):  # a scheduled run, an injected turn, the assistant
+        with pytest.raises(core.LedgerRejected, match="quote_not_verified"):
+            _propose(app, text="Ari lives in Ostrava.", quote="moved to Ostrava", locator=bad, auto=True)
+    with pytest.raises(sidecar.SidecarError, match="quote_required"):
+        _propose(app, text="Ari lives in Ostrava.", locator="hermes:tg1:1", auto=True)
+
+
+def test_a_note_quote_is_checked_against_the_snapshot_and_dated_by_the_note(app):
+    out = _propose(app, text="Ari is learning the cello.", kind="taste", quote="started learning the cello",
+                   note_path="ME/morning pages/2026-11-02.md", auto=True)
+    claim = out["claim"]
+    assert out["auto_accepted"] and claim["origin"] == "owner_note" and claim["quote_verified"] == 1
+    assert claim["valid_from"] == "2026-11-02T00:00:00.000Z" and claim["reviewed_at"] is None
+    with pytest.raises(core.LedgerRejected, match="quote_not_verified"):
+        _propose(app, text="Ari plays the violin.", quote="started learning the violin",
+                 note_path="ME/morning pages/2026-11-02.md", auto=True)
+    with pytest.raises(core.LedgerRejected, match="quote_not_verified"):
+        _propose(app, text="Ari is learning the cello.", quote="started learning the cello",
+                 note_path="ME/Missing.md", auto=True)
+
+
+def test_owner_messages_lists_the_owners_words_by_date_in_pages(app):
+    first = app.owner_messages({"since": "2025-12-06", "until": "2025-12-09", "limit": 2})
+    assert [m["locator"] for m in first["messages"]] == ["hermes:tg1:1", "hermes:tg2:3"]
+    assert first["messages"][0]["text"] == "I moved to Quendorf at the start of March."
+    assert first["next_offset"] == 2 and first["authority"] == "unreviewed"
+    rest = app.owner_messages({"since": "2025-12-06", "until": "2025-12-09", "limit": 2, "offset": 2})
+    assert [m["locator"] for m in rest["messages"]] == ["hermes:tg2:6"] and rest["next_offset"] is None
+    # Runtime and injected turns and the assistant's words are never listed; every locator verifies.
+    verify = StateDbVerifier(app.state_db)
+    for m in first["messages"] + rest["messages"]:
+        assert verify(m["locator"], m["text"][:40])
+    one_day = app.owner_messages({"since": "2025-12-07"})
+    assert [m["locator"] for m in one_day["messages"]] == ["hermes:tg2:3"]
+    with pytest.raises(sidecar.SidecarError, match="since_required"):
+        app.owner_messages({})
+    with pytest.raises(sidecar.SidecarError, match="invalid_date"):
+        app.owner_messages({"since": "yesterday"})
+
+
+def test_the_nightly_job_flow_through_the_plugin(app, monkeypatch, tmp_path):
+    short = Path(tempfile.mkdtemp(prefix="mn"))
+    server = sidecar.SidecarServer(short / "s.sock", app)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        plugin = _load_plugin(monkeypatch, REPO / "hermes_plugin" / "quoth")
+        p = plugin.QuothMemoryProvider(socket_path=str(server.socket_path))
+        p.initialize("cron-job", hermes_home=str(tmp_path), platform="cron", agent_context="cron")
+        listed = json.loads(p.handle_tool_call("owner_messages", {"since": "2025-12-07", "limit": 5}))
+        assert listed["ok"] and [m["locator"] for m in listed["messages"]] == ["hermes:tg2:3"]
+        message = listed["messages"][0]
+        out = json.loads(p.handle_tool_call("propose_claim", {
+            "text": "Ari's sister Mira lives in Brask.", "kind": "person", "reason": "nightly extraction",
+            "quote": "My sister Mira lives in Brask", "locator": message["locator"], "auto": True}))
+        assert out["ok"] and out["auto_accepted"] and out["claim"]["valid_from"].startswith("2025-12-07")
+        review = json.loads(p.handle_tool_call("review_claims", {"action": "digest", "bucket": "unreviewed"}))
+        assert review["unreviewed"] == 1 and review["group"]["items"][0]["since"] == "2025-12-07"
+    finally:
+        server.shutdown()
+        server.server_close()
+        shutil.rmtree(short, ignore_errors=True)

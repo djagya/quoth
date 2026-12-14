@@ -100,14 +100,24 @@ def test_without_a_core_dir_nothing_is_published(provider, served, state_db):
     assert "- Likes green tea. [inferred]" in app.core()["text"]  # /v1/core compiles live
 
 
-def test_an_auto_accept_republishes_the_core(provider, served, state_db, tmp_path):
+def test_auto_added_memory_enters_the_core_after_the_owners_review(provider, served, state_db, tmp_path):
     app, _ = served
     app.core_dir = tmp_path / "core"
+    with app.lock:
+        old = core.propose(app.conn, text="Alex lives in Brask.", kind="identity", origin="assistant_proposal",
+                           proposer="assistant", subject_key="city", now=T0)["claim"]["id"]
+        core.accept(app.conn, old, now=T0)
     say(state_db, "I moved to Quendorf last spring")
-    stated = _call(provider, "propose_claim", text="Alex lives in Quendorf.", kind="identity",
-                   reason="the owner said so", quote="moved to Quendorf", confidence=0.95)
-    assert stated["auto_accepted"] is True
-    assert stated["core"]["claims"] == 1 and "Quendorf" in _published(app)
+    stated = _call(provider, "propose_claim", text="Alex lives in Quendorf.", kind="identity", subject_key="city",
+                   reason="the owner said so", quote="moved to Quendorf", auto=True, valid_from="2026-11-01")
+    assert stated["auto_accepted"] is True and stated["claim"]["reviewed_at"] is None
+    # It replaced a core memory: the core is republished without either until the owner reviews it.
+    assert stated["core"]["claims"] == 0 and "Brask" not in _published(app) and "Quendorf" not in _published(app)
+    assert "Quendorf" in provider.prefetch("Where does Alex live, Quendorf?", session_id="tg1")
+    _turn(state_db, "ok")
+    out = _call(provider, "review_claims", action="accept", ids=[stated["claim"]["id"]], approval_quote="ok")
+    assert out["results"][0]["reviewed_at"] and out["core"]["claims"] == 1
+    assert "- Alex lives in Quendorf." in _published(app)
     pending = _call(provider, "propose_claim", text="Alex likes long walks.", kind="preference", reason="x")
     assert "core" not in pending  # nothing accepted: nothing published
 

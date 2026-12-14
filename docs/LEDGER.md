@@ -13,11 +13,12 @@ Every claim records its `origin`; recall and the core show the derived `authorit
 | `origin` | `authority` | Meaning |
 |---|---|---|
 | `owner_statement` | `owner` | the owner's own words in a chat message, quote-verified against Hermes `state.db` |
-| `owner_note` | `owner` | something a note of the owner's says (`evidence_locator` = the vault path) |
+| `owner_note` | `owner` | something a note of the owner's says (`evidence_locator` = the vault path; with `auto`, the quote is verified in that note of the serving snapshot) |
 | `assistant_proposal` | `assistant` | the assistant's inference; served only after the owner accepts it, and marked `[inferred]` in the core |
 | `imported` | `imported` | text imported from another memory (`quoth ledger seed`, or Hermes built-in MEMORY/USER writes) |
 
-The caller never chooses `owner_statement`: the sidecar sets it only when the quote is found.
+The caller never chooses `owner_statement`: the sidecar sets it only when the quote is found,
+in the calling session or in the message the proposal's `locator` names.
 
 **Quote verification** (`ledger/authored.py`) reads only `role='user'` rows of the calling
 session (Hermes source `telegram`), active or compaction originals, after stripping runtime
@@ -26,17 +27,58 @@ deliveries, notices, internal notifications) are never authored. The quote (8 to
 characters) must appear in the authored text after NFC and whitespace normalization. The
 claim's locator is `hermes:<session_id>:<message_id>`.
 
-## Kinds and auto-accept
+## Kinds
 
 `identity`, `preference`, `consent`, `correction`, `environment`, `person`, `taste`,
 `project_state`, `episode`, `pointer`. Imported text arrives as `unclassified` and must be
 given a kind before it can be accepted.
 
-A proposal is accepted without review only when all of these hold: origin
-`owner_statement` with a verified quote, kind `identity`, `environment`, `person`,
-`project_state` or `pointer`, and confidence ≥ 0.9. It stays undoable (`undo-auto`), which
-also restores the value it replaced. Preferences, consent, corrections, taste, episodes and
-every assistant inference always wait for the owner.
+## When a fact became true
+
+A claim's `valid_from` is the date it became true in the world. The proposer gives it
+(`valid_from`, a date or an ISO time, UTC unless it says otherwise; more than a day ahead is
+refused), else the sidecar takes the date of the cited source: when the owner's message was
+sent, or the cited note's validated writing date (filename date equal to its `created`).
+Without either, it is the time the claim is accepted. It is stored beside `recorded_at` (when
+memory recorded it) and `evidence_locator`, an edit keeps it, and recall shows it ("since
+2026-12-09").
+
+For the same slot (the current accepted claim with the same `subject_key`, or the one named
+by `supersedes`):
+
+- a claim dated **the same or later** replaces it on acceptance; the old claim's `valid_to` is
+  the new claim's `valid_from`;
+- a claim dated **earlier** never replaces it: on acceptance it is kept as that claim's history
+  (`valid_to` = the current claim's `valid_from`, `superseded_by` = the current claim; event
+  `recorded_as_history`), and the proposal's decision says `add_history`. So the order in
+  which facts arrive does not matter: a backfill of old notes after today's chat leaves today's
+  value current and files the old ones under it by date.
+
+An earlier-dated proposal never expires a later-dated pending one for the same slot.
+
+When the current claim leaves memory (the owner drops it, `undo-auto`, or `undo` of its
+accept), the claim it replaced comes back and the history kept under it moves with it: of
+those, the newest by `valid_from` is current and the others are its past, so nothing is
+hidden from "previously". A past value the owner dropped is passed over to the one before it.
+
+## Auto-add
+
+A proposal with `auto` is accepted at once, without review, when the owner's own words
+verify it: an `owner_statement` (the quote is in an owner-authored chat message) or an
+`owner_note` whose quote lies within one indexed passage of that note in the serving
+snapshot. Inferences and imports with `auto` are refused (`auto_needs_owner_words`); an
+unverified quote is refused (`quote_not_verified`). Any kind but `consent` may be auto-added: a
+`consent` claim stays pending whatever `auto` says (the result carries
+`auto_refused: consent_needs_review`). Duplicates
+go through the reconcile below first.
+
+An auto-added claim is **unreviewed** (`auto_accepted` = 1 and no `reviewed_at`): recall
+serves it at once, with its date, but the core block leaves it out until the owner reviews it.
+The owner's `accept` marks it reviewed (event `reviewed`; `undo` makes it unreviewed again);
+the owner's `reject` drops it (`rejected` with `was_auto`), and when it was current, the value
+it replaced comes back; an `edit` replaces it with the owner's wording, reviewed. `undo-auto`
+still returns it to pending. Claims auto-accepted by earlier releases carry `reviewed_at`
+and stay in the core. Health counts `unreviewed`.
 
 ## Write-time reconcile
 
@@ -44,9 +86,10 @@ every assistant inference always wait for the owner.
 
 | Decision | When |
 |---|---|
-| `noop_duplicate` | the same text (case, whitespace and final punctuation folded) is already current; counted as a re-proposal |
-| `replace_pending` | a pending claim with the same `subject_key` exists; it expires (latest wins) |
+| `noop_duplicate` | the same text (case, whitespace and final punctuation folded) is already current, or is already a past value dated the same day; counted as a re-proposal |
+| `replace_pending` | a pending claim with the same `subject_key` exists and is not dated later; it expires (latest wins) |
 | `supersede_proposed` | the claim targets an accepted one (explicit `supersedes`, or the same `subject_key`); on acceptance the old claim gets `valid_to` and `superseded_by` |
+| `add_history` | as `supersede_proposed`, but the claim is dated before its target: on acceptance it is kept as the target's history |
 | `add` | otherwise |
 
 The response lists up to 3 `closest` current claims (word overlap ≥ 0.35), so the proposer
@@ -155,7 +198,8 @@ decides at most 200 claims (`approval_cap_reached`), family re-rejects included.
 **Batches and undo.** Every decision records its batch, the locator of the approving
 message. `action=undo` reverts only the batch of the owner's message right before the
 "undo", so one reply that led to several calls is undone as a whole. Rejected and accepted
-claims return to pending (and what an accept retired is restored); a claim an edit created is
+claims return to pending (and what an accept retired is restored; an auto-added past value
+the owner dropped returns as an unreviewed past value, while what replaced it still stands); a claim an edit created is
 rejected and the claim it replaced returns to review. A batch holding a `forget` or
 `undo_auto` is refused (`not_undoable`); a claim changed since is left alone
 (`changed_since`); a second undo finds `nothing_to_undo`; an undone message cannot approve
@@ -170,41 +214,55 @@ with `core_stale`) ends with `publish_core` under the sidecar's ledger lock, at 
 decision stands either way. Rejects and reads publish nothing. Health shows the last attempt
 (`core_publish`). Without `--core-dir` the core is compiled live and nothing is published.
 
+### Unreviewed memories in bulk
+
+`digest bucket=unreviewed` lists the auto-added claims the owner has not reviewed, in the
+order they became true, numbered from 1, `limit` (up to 50) per message: `{n, id, text,
+kind, since}`, plus `until` and `replaced_by` for a past value. The top-level `unreviewed`
+counts them. The owner answers in the same grammar: "ok" is `accept` of every item shown
+(kept, reviewed, and from then on in the core), "drop 3 5" is `reject` of those (dropped), "3:
+new text" is `edit` (current items only; a past value is kept or dropped).
+
 ## Serving
 
-Recall returns accepted, current claims only; pending proposals are never served. The
+Recall returns accepted, current claims only (auto-added ones included); pending proposals
+are never served. The
 sidecar ranks accepted claims by meaning (`claim_index.py` keeps their BGE-M3 vectors in
 memory) and puts claims at cosine ≥ 0.5 first, then word matches.
 
 ### Past values ("what was it before")
 
 A claim that a newer fact replaced is a **past value**: it was accepted and later superseded
-(by `supersedes` or the same `subject_key`), so it has a `valid_to` and a `superseded_by`.
+(by `supersedes` or the same `subject_key`), or recorded later as history of a newer value,
+so it has a `valid_to` and a `superseded_by`.
 Recall serves past values only on a turn that asks about the past, and only under the
 current claim that replaced them (`ledger.core.history`, `quoth.history`):
 
 - **What counts.** Only accepted values that a newer accepted fact superseded. An owner's
   edit (`proposer = review_edit`) rewords the same value, so the old wording is never a past
   value of its own: the walk follows it as the same value (shown in its latest wording,
-  valid from its first wording's acceptance). Forgotten claims (the owner wanted them gone),
-  rejected, expired and pending ones are never past values; the walk stops at them.
+  valid from its first wording's date). Forgotten, expired and pending claims are never past
+  values; the walk stops at them. An auto-added value the owner dropped is skipped and the
+  walk goes on to the values before it.
 - **When.** A small lexical detector of past intent (English, Russian, German: "before",
   "used to", "previously", "earlier", "back then", "what was", "раньше", "прежде", "до
   этого", "früher", "vorher", "damals", a past year such as "in 2019", a past ISO date).
   Weak words ("before", "earlier", "раньше", "früher", "vorher") count only next to a
   past-tense verb in the same sentence, so "Before I go, where do I live?" is not a past
   question. Callers override it with `include_history` (true forces, false turns it off).
-- **How.** One recursive SQL query over the `supersedes` links of the turn's pool claims,
-  run only on a past turn; other turns run no extra query. A past value shares its current
+- **How.** One recursive SQL query back over the `superseded_by` links of the turn's pool
+  claims, run only on a past turn; other turns run no extra query. Past values are ordered
+  by `valid_from`, and each one's end is when the next newer value began. A past value shares its current
   claim's gate verdict and counts toward the same claims cap (6), right after its current
   claim, newest first, at most 3 per claim.
 - **Shown as past.** An indented `previously (from 2026-03-01 until 2026-10-01; replaced by
-  #15, not current): …` line under the current claim. The dates are ledger dates (when
-  memory held the value), not when it was true in the world.
+  #15, not current): …` line under the current claim. The dates are when the value held
+  ([When a fact became true](#when-a-fact-became-true)).
 
 The owner's `/quoth item N` still shows any claim's whole trail, past values or not.
 
-`compile-core` renders accepted claims of the core kinds (episodes excluded) by section,
+`compile-core` renders accepted claims of the core kinds (episodes and unreviewed
+auto-added claims excluded) by section,
 most used first, up to `budget × (1 − headroom)` characters (default 4000 × 0.8).
 `--publish DIR` writes immutable `core-<sha12>.md` and `.json` (mode 0444), atomically
 repoints `core.md` and `core.json`, and records the version in `core_versions`. The sidecar
@@ -214,7 +272,8 @@ serves `core.md` from `--core-dir` and republishes it after a review changes acc
 
 `quoth ledger health` is red (exit 1) when more than 40 claims are pending or the oldest is
 older than 14 days (`--max-pending`, `--max-age-days`). It also reports pending by kind, the
-pending copies of dropped memories (`dropped_copies`), and 7-day counts of proposed,
+pending copies of dropped memories (`dropped_copies`), the unreviewed auto-added claims
+(`unreviewed`, never red), and 7-day counts of proposed,
 re-proposed, accepted, auto-accepted, rejected, superseded, expired, forgotten and undone
 claims. The sidecar's `/v1/health` uses the same rule.
 
@@ -275,7 +334,7 @@ Claim records and reports print as JSON.
 
 | Action | What it does |
 |---|---|
-| `propose --text T --kind K --origin O [--quote Q --locator hermes:S:M] [--subject-key K] [--supersedes ID] [--confidence X] [--reason R] [--proposer P] [--state-db PATH]` | record a pending claim (an `owner_statement` quote is verified against `--state-db`, default `$HERMES_HOME/state.db`) |
+| `propose --text T --kind K --origin O [--quote Q --locator hermes:S:M] [--subject-key K] [--supersedes ID] [--valid-from DATE] [--auto] [--confidence X] [--reason R] [--proposer P] [--state-db PATH]` | record a pending claim (an `owner_statement` quote is verified against `--state-db`, default `$HERMES_HOME/state.db`); `--valid-from` dates the fact, `--auto` adds it unreviewed (owner statements only: the CLI has no note snapshot) |
 | `queue [--limit 20]` | oldest pending claims |
 | `accept ID [--note N]`, `reject ID [--note N]` | decide one claim |
 | `edit ID [--text T] [--kind K] [--note N]` | replace a claim with new wording (accepted) |

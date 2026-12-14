@@ -41,7 +41,7 @@ def ledger_path(tmp_path):
     c3 = _assistant(conn, "Owner prefers short answers delta", "preference", "2026-09-01T09:02:00.000Z")
     core.propose(conn, text="Owner is called Zarqon", kind="identity", origin="owner_statement",
                  proposer="assistant", evidence_quote="I am called Zarqon", evidence_locator="hermes:s0:1",
-                 confidence=0.95, verifier=lambda loc, quote: True, now="2026-09-01T09:03:00.000Z")
+                 confidence=0.95, verifier=lambda loc, quote: True, auto=True, now="2026-09-01T09:03:00.000Z")
     c14a = _assistant(conn, "Owner eats yankee", "preference", "2026-09-01T09:04:00.000Z", subject_key="diet")
     for cid, action in ((c1, "reject"), (c2, "stale"), (c3, "accept")):
         core.suggest(conn, cid, action=action, by="assistant", now="2026-09-01T10:00:00.000Z")
