@@ -42,9 +42,9 @@ def conn(tmp_path):
 
 def _fact(conn, text, valid_from=None, *, key="city", auto=True, now=NOW, kind="identity", accept=False,
           loc=None, supersedes=None):
-    # Each fact comes from its own message unless `loc` names the one it shares.
+    # Each fact comes from its own message unless `loc` names the one it shares, and quotes its own words.
     out = core.propose(conn, text=text, kind=kind, origin="owner_statement", proposer="job",
-                       evidence_quote="quoted words", evidence_locator=loc or f"hermes:tg1:{text}",
+                       evidence_quote=text, evidence_locator=loc or f"hermes:tg1:{text}",
                        verifier=lambda loc, q: True, subject_key=key, valid_from=valid_from,
                        auto=auto, now=now, supersedes=supersedes)
     if accept:
@@ -481,7 +481,7 @@ def test_a_cited_message_of_another_chat_verifies_and_dates_the_memory(app):
     claim = out["claim"]
     assert out["auto_accepted"] and claim["origin"] == "owner_statement" and claim["quote_verified"] == 1
     assert claim["valid_from"] == "2025-12-06T05:46:40.000Z" == message_time(app.state_db, "hermes:tg1:1")
-    given = _propose(app, text="Ari lives in Quendorf since March.", quote="moved to Quendorf",
+    given = _propose(app, text="Ari lives in Quendorf since March.", quote="Quendorf at the start of March",
                      locator="hermes:tg1:1", valid_from="2025-03-01")
     assert given["claim"]["valid_from"] == "2025-03-01T00:00:00.000Z"
     for bad in ("hermes:cron1:4", "hermes:tg2:5", "hermes:tg1:2"):  # a scheduled run, an injected turn, the assistant
@@ -512,7 +512,7 @@ def test_a_note_without_a_checked_date_needs_valid_from_to_auto_add(app):
         _propose(app, **body, auto=True)  # never "since today", which could replace a newer memory
     dated = _propose(app, **body, auto=True, valid_from="2026-10-02")
     assert dated["auto_accepted"] and dated["claim"]["valid_from"] == "2026-10-02T00:00:00.000Z"
-    waits = _propose(app, **body | {"text": "The shed roof leaks again."})
+    waits = _propose(app, **body | {"text": "The shed roof leaks again.", "quote": "Rain again, and the shed roof leaks"})
     assert waits["claim"]["review_status"] == "pending" and waits["claim"]["valid_from"] is None
 
 
@@ -1016,11 +1016,11 @@ def test_an_older_dated_proposal_does_not_expire_an_undated_pending_claim(conn):
 def test_a_value_dated_earlier_than_the_current_one_says_it_landed_as_history(app, monkeypatch):
     _propose(app, text="Ari lives in Zanzibar.", quote="moved to Quendorf", locator="hermes:tg1:1", auto=True,
              valid_from="2026-09-01", subject_key="city")
-    late = _propose(app, text="Ari lived in Brask.", quote="moved to Quendorf", locator="hermes:tg1:1", auto=True,
+    late = _propose(app, text="Ari lived in Brask.", quote="I moved to Quendorf", locator="hermes:tg1:1", auto=True,
                     valid_from="2026-02-01", subject_key="city")
     assert late["decision"] == "supersede_proposed" and late["claim"]["review_status"] == "accepted"
     assert late["claim"]["current"] is False
-    newer = _propose(app, text="Ari lives in Ostrava.", quote="moved to Quendorf", locator="hermes:tg1:1", auto=True,
+    newer = _propose(app, text="Ari lives in Ostrava.", quote="Quendorf at the start", locator="hermes:tg1:1", auto=True,
                      valid_from="2026-11-01", subject_key="city")
     assert newer["claim"]["current"] is True
     plugin = _load_plugin(monkeypatch, REPO / "hermes_plugin" / "quoth")
@@ -1702,6 +1702,6 @@ def test_words_the_owner_dropped_never_restate_a_date(conn):
 def test_a_restatement_counts_as_a_re_proposal_in_health(conn):
     _quendorf_since_september(conn)
     _fact(conn, "Lives in Quendorf.", "2026-05-01")
-    _fact(conn, "Lives in Brask.", "2026-03-01")  # Brask is a past value: no match, a pending claim (has_history)
+    _fact(conn, "Lives in Brask.", "2026-03-01", loc="hermes:page:2026-03-01")  # a past value of another day: added
     _fact(conn, "Lives in Quendorf.", "2026-10-01")
     assert core.health(conn, now=NOW)["last_7d"]["re_proposed"] == 2

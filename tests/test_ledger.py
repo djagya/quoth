@@ -52,9 +52,9 @@ def state_db(tmp_path):
 
 
 def _owner(conn, verifier, text="Ari lives in Quendorf.", kind="identity", confidence=0.95,
-           locator="hermes:tg1:1", **kw):
+           locator="hermes:tg1:1", quote="moved to Quendorf", **kw):
     return core.propose(conn, text=text, kind=kind, origin="owner_statement", proposer="foreground",
-                        evidence_quote="moved to Quendorf", evidence_locator=locator,
+                        evidence_quote=quote, evidence_locator=locator,
                         confidence=confidence, verifier=verifier, **kw)
 
 
@@ -126,7 +126,8 @@ def test_auto_add_only_for_owners_verified_words(ledger, state_db):
     verify = StateDbVerifier(state_db)
     # Without auto, even the owner's verified words wait for review, whatever the kind.
     assert _owner(ledger, verify, confidence=1.0)["claim"]["review_status"] == "pending"
-    fact = _owner(ledger, verify, text="Ari prefers living in Quendorf.", kind="preference", auto=True)
+    fact = _owner(ledger, verify, text="Ari prefers living in Quendorf.", kind="preference", auto=True,
+                  quote="I moved to Quendorf last spring")
     assert fact["auto_accepted"] and fact["claim"]["review_status"] == "accepted"
     assert fact["claim"]["authority"] == "owner" and fact["claim"]["reviewed_at"] is None
     with pytest.raises(core.LedgerRejected, match="auto_needs_owner_words"):
@@ -294,23 +295,24 @@ def test_cli_propose_takes_valid_from_and_auto(tmp_path, state_db, capsys):
     from quoth.ledger.cli import main
     db = str(tmp_path / "l.db")
     base = ["--ledger", db, "propose", "--kind", "identity", "--origin", "owner_statement",
-            "--quote", "moved to Quendorf last spring", "--locator", "hermes:tg1:1",
-            "--state-db", str(state_db), "--subject-key", "city"]
-    assert main([*base, "--text", "Lives in Quendorf.", "--valid-from", "2026-03-01", "--auto"]) == 0
+            "--locator", "hermes:tg1:1", "--state-db", str(state_db), "--subject-key", "city"]
+    assert main([*base, "--quote", "moved to Quendorf last spring", "--text", "Lives in Quendorf.",
+                 "--valid-from", "2026-03-01", "--auto"]) == 0
     out = json.loads(capsys.readouterr().out)
     assert out["auto_accepted"] is True and out["claim"]["valid_from"] == "2026-03-01T00:00:00.000Z"
     assert out["claim"]["review_status"] == "accepted" and out["claim"]["reviewed_at"] is None
     # An earlier date arriving later is history; without --auto the claim waits.
-    assert main([*base, "--text", "Lived in Brask.", "--valid-from", "2025-01-01", "--auto"]) == 0
+    assert main([*base, "--quote", "I moved to Quendorf", "--text", "Lived in Brask.", "--valid-from", "2025-01-01",
+                 "--auto"]) == 0
     late = json.loads(capsys.readouterr().out)["claim"]
     assert late["review_status"] == "accepted" and late["current"] is False and late["superseded_by"] == 1
-    assert main([*base, "--text", "Lives in Ostrava.", "--valid-from", "2026-05-01"]) == 0
+    assert main([*base, "--quote", "Quendorf last spring", "--text", "Lives in Ostrava.", "--valid-from", "2026-05-01"]) == 0
     assert json.loads(capsys.readouterr().out)["claim"]["review_status"] == "pending"
     # --auto without the owner's verified words is refused, and a bad date too.
     assert main(["--ledger", db, "propose", "--text", "x is y", "--kind", "taste",
                  "--origin", "assistant_proposal", "--auto"]) == 3
     assert json.loads(capsys.readouterr().err) == {"error": "auto_needs_owner_words"}
-    assert main([*base, "--text", "Has a boat.", "--valid-from", "last spring"]) == 3
+    assert main([*base, "--quote", "last spring", "--text", "Has a boat.", "--valid-from", "last spring"]) == 3
     assert json.loads(capsys.readouterr().err) == {"error": "valid_from_invalid"}
 
 
