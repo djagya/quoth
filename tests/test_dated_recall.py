@@ -16,6 +16,8 @@ from quoth.db import open_db
 from quoth.embed.backends import get_embedder
 from quoth.embed.store import embed_chunks
 from quoth.evals import InProcessTarget, load_set, run_set
+from quoth.evals.format import EvalSet
+from quoth.evals.gate import SnapshotScorer, gate_rows
 from quoth.evals.format import write_set
 from quoth.evidence_service import ReadOnlyEvidence
 from quoth.ingest import ingest_vault
@@ -233,7 +235,7 @@ def test_an_eval_row_resolves_its_dates_against_its_asked_at(snap, tmp_path, mon
     rows = [{"id": rid, "question": "what did I write yesterday?", "lang": "en", "kind": "fact",
              "origin": "synthetic", "expect": {"abstain": False, "sources": gold}, **extra}
             for rid, extra in (("asked", {"asked_at": "2026-12-12"}), ("clock", {}),
-                               ("asked-time", {"asked_at": "2026-12-12T08:00:00+01:00"}))]
+                               ("asked-time", {"asked_at": "2026-12-12T12:00:00+00:00"}))]
     write_set(rows, tmp_path / "s.jsonl", privacy="public", fixture="t")
     target = InProcessTarget.build(db=snap, ledger=tmp_path / "l.db", model="hash-ngram", gate=Gate(),
                                    retrieval="dense")
@@ -247,11 +249,35 @@ def test_an_eval_row_resolves_its_dates_against_its_asked_at(snap, tmp_path, mon
     assert all("dated" not in v for v in via["clock"].values())
 
 
+def test_the_nightly_scorer_resolves_dates_against_asked_at(snap, monkeypatch):
+    # The nightly gate and daily quality scorer must score a dated row the same whatever day
+    # they run: the clock is stubbed to a day when "yesterday" is no morning page.
+    class March(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2027, 3, 2, 9, 0, tzinfo=timezone.utc)
+    monkeypatch.setattr(retrieval, "datetime", March)
+    rows = gate_rows(EvalSet(manifest={}, sha256="", rows=[
+        {"id": "q", "question": "what did I write yesterday?", "kind": "fact", "origin": "synthetic",
+         "asked_at": "2026-12-12", "expect": {"abstain": False, "sources": []}}]))
+    with SnapshotScorer(snap, model="hash-ngram") as scorer:
+        asked, _ = scorer.bundle(rows[0]["question"], rows[0]["asked_at"])
+        clock, _ = scorer.bundle(rows[0]["question"])
+    assert asked[0]["path"] == PAGE("2026-12-11")
+    assert clock[0]["path"] != PAGE("2026-12-11")
+
+
+def test_the_date_bonus_never_exceeds_the_gap():
+    # The bonus can push the turn's best hit out of the pool only for hits within DATE_BONUS
+    # of it; while that is inside the gap, no hit's gate verdict can change.
+    assert recall_defaults.DATE_BONUS <= recall_defaults.GATE["vault_max_gap"]
+
+
 def test_now_in_a_request_counts_only_in_a_dry_run_and_must_be_iso():
     assert sidecar._now({"now": "2026-12-12"}) is None  # a live request: the clock decides
     assert sidecar._now({"dry_run": True}) is None
     assert sidecar._now({"dry_run": True, "now": "2026-12-12"}) == datetime(2026, 12, 12)
-    assert sidecar._now({"dry_run": True, "now": "2026-12-12T08:00:00+01:00"}).date().day == 12
+    assert sidecar._now({"dry_run": True, "now": "2026-12-12T12:00:00+00:00"}).date().day == 12
     for bad in ("yesterday", "", 5):
         with pytest.raises(sidecar.SidecarError, match="invalid_now"):
             sidecar._now({"dry_run": True, "now": bad})

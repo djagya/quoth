@@ -260,9 +260,9 @@ query names. `--retrieval dense` ranks by cosine alone (the 0.16 behaviour), for
   prefetch injects it only when it clears the floor and gap. Relative dates use the process's
   local clock and timezone, so export `TZ` (e.g. `Europe/Berlin`) for the sidecar. A day and
   month without a year is the upcoming one if it is at most 31 days ahead, otherwise the latest
-  past one. Numbers that only look like dates are not dates ("Ubuntu 22.04", "12.05 EUR", "3 may
-  be enough"): a bare `dd.mm` is never read (write the month or the year: "11 December",
-  "11.12.2025"); four digits after a day and month are its year, and one outside 1990..2100
+  past one. A bare `dd.mm` ("11.12") is a day and month, so some numbers that only look like
+  dates are read as dates ("Ubuntu 22.04", "12.05 EUR", "в 10.05"): a misread only nudges;
+  one-digit parts ("3.12", "1.5") and three-part versions ("0.19.2") are not read; four digits after a day and month are its year, and one outside 1990..2100
   makes it no date ("born 12 May 1985"); "may" is the month only as "May" or after "on"/"in".
   A query that names two different dates, or a span of days ("from 1 to 5 December"), gets no
   date bonus. A misread only nudges. A query without a date phrase ranks exactly as before.
