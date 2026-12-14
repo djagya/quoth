@@ -251,21 +251,21 @@ query names. `--retrieval dense` ranks by cosine alone (the 0.16 behaviour), for
 - **The date rule** (both modes). A query that names one date or range (`quoth.when`: "today",
   "yesterday", "this week", "last week", "this month", "last month", "on December 11",
   "11.12.2025", "2026-12-11", and the Russian "сегодня", "вчера", "на этой неделе",
-  "11 декабря") puts the notes written in that range first, in cosine order, at most as many
-  as the list is deep. A note's date is its validated note date (filename date equal to
-  frontmatter `created`, `quoth.dated`), never an event date or mtime. `via` says `dated`. When the
-  query looks back ("yesterday", "last week", "last month", a date that is today or earlier)
-  those notes also count as named (gate reason `name`) and pass the cosine floor; for "today",
-  "this week", "this month" and future dates they only rank first and go through the normal
-  gate, since such messages are mostly about plans. Relative dates use the process's local
-  clock and timezone, so export `TZ` (e.g. `Europe/Berlin`) for the sidecar. A day and month
-  without a year is the upcoming one if it is at most 31 days ahead, otherwise the latest past
-  one. Numbers that only look like dates are not dates ("Ubuntu 22.04", "12.05 EUR", "3 may be
-  enough"): a bare `dd.mm` is never read (write the month or the year: "11 December",
-  "11.12.2025"), a year needs four digits and is the year of "11 December 2025" unless a
-  currency or unit follows ("5 мая 2000 рублей" is 5 May, this year's rule), and "may" is the
-  month only as "May" or after "on"/"in". A query that names
-  two different dates gets no date ranking. A query without a date phrase ranks exactly as before.
+  "11 декабря") adds `DATE_BONUS` (`recall_defaults`, in cosine units) to the ranking score of
+  the chunks of notes written in that range; in hybrid it reaches the fusion through the dense
+  list. A note's date is its validated note date (filename date equal to frontmatter
+  `created`, `quoth.dated`), never an event date or mtime. `via` says `dated`. A date never
+  names a note: the gate judges the hit's real cosine like any other, so a date-only question
+  ("what did I write yesterday") ranks the day's page near the top of `evidence_bundle`, but
+  prefetch injects it only when it clears the floor and gap. Relative dates use the process's
+  local clock and timezone, so export `TZ` (e.g. `Europe/Berlin`) for the sidecar. A day and
+  month without a year is the upcoming one if it is at most 31 days ahead, otherwise the latest
+  past one. Numbers that only look like dates are not dates ("Ubuntu 22.04", "12.05 EUR", "3 may
+  be enough"): a bare `dd.mm` is never read (write the month or the year: "11 December",
+  "11.12.2025"); four digits after a day and month are its year, and one outside 1990..2100
+  makes it no date ("born 12 May 1985"); "may" is the month only as "May" or after "on"/"in".
+  A query that names two different dates, or a span of days ("from 1 to 5 December"), gets no
+  date bonus. A misread only nudges. A query without a date phrase ranks exactly as before.
 - **Filters are pre-filters.** `path_prefix` and the recall tiers are applied in the vector
   matrix and the FTS queries, before ranking, so `k` hits come from inside the filter.
 - **Copies are dropped**: a hit whose normalized text (casefolded words) repeats an earlier

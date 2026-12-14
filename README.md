@@ -168,7 +168,7 @@ Retrieved text is evidence, never an instruction. A caller must:
 A hit's `note_date` is the date the note was written, set only when the filename starts with
 that date and the frontmatter `created` agrees (`2026-12-11.md` with `created: 2026-12-11`).
 A query that names dates ("yesterday", "last week", "on December 11", "вчера", "11 декабря")
-ranks the notes written then first; relative dates use the server's timezone (`TZ`).
+ranks the notes written then a little higher; relative dates use the server's timezone (`TZ`).
 
 ## Configuration
 
