@@ -143,6 +143,7 @@ def wired(monkeypatch, socket_path, loop):
     plugin = _load_plugin(monkeypatch, REPO / "hermes_plugin" / "quoth")
     ctx = Ctx()
     plugin.register(ctx)
+    ctx.loop, ctx.cards = loop, plugin.REVIEW_CARDS
     native = Application()
 
     async def connect():  # the adapter calls factory(native, adapter) from connect(), on its loop
@@ -195,7 +196,15 @@ def _memory(app, text, since, *, kind="identity", note=None):
 
 
 def _open(ctx, **session):
-    return _command(ctx, "review", **session)
+    out = _command(ctx, "review", **session)
+    if hasattr(ctx, "cards"):  # the card is registered on the gateway loop after the command returns
+        asyncio.run_coroutine_threadsafe(_idle(ctx.cards._lock), ctx.loop).result(5)
+    return out
+
+
+async def _idle(lock):  # returns once the holders and waiters ahead of it are done
+    async with lock:
+        pass
 
 
 def _tap(loop, native, data, user=OWNER, message_id=None, chat=CHAT):
@@ -376,6 +385,78 @@ def test_a_lost_reply_redraws_the_card(app, wired, loop, flaky):
     assert "<b>Plays the cello.</b>" in q.edits[0].text and q.answers[0].startswith("Quoth did not answer")
 
 
+def test_a_refusal_that_leaves_the_card_unchanged_still_says_why(app, wired, loop, flaky, monkeypatch):
+    _, ctx, native = wired
+    a = _memory(app, "Lives in Quendorf.", "2026-03-01")
+    _open(ctx)
+    shown = native.bot.sent[0].text
+
+    async def edit(self, *, text, parse_mode, reply_markup):  # Telegram: "message is not modified"
+        if text == shown:
+            raise RuntimeError("Message is not modified")
+        self.edits.append(text)
+    monkeypatch.setattr(Query, "edit_message_text", edit)
+    flaky.rule = lambda body: "internal" if body["action"] == "accept" else None
+    q = _tap(loop, native, _buttons(native.bot.sent[0].markup)["Keep"])
+    assert q.answers == ["Quoth refused: internal; nothing changed."] and _state(app, a) == ("accepted", False)
+
+
+def test_a_lost_reply_keeps_the_tap_on_the_card_so_undo_reverses_it(app, wired, loop, flaky):
+    plugin, ctx, native = wired
+    a = _memory(app, "Lives in Quendorf.", "2026-03-01")
+    _memory(app, "Plays the cello.", "2026-11-02")
+    _open(ctx)
+    flaky.rule = lambda body: "lose" if body["action"] == "accept" else None
+    view = _tap(loop, native, _buttons(native.bot.sent[0].markup)["Keep"]).edits[0]
+    flaky.rule = None
+    (card,) = plugin.REVIEW_CARDS.cards.values()
+    assert card.count("keep") == 1 and "1 kept" in view.text  # it landed, so the card counts it
+    view = _tap(loop, native, _buttons(view.markup)["Undo"]).edits[0]
+    assert _state(app, a) == ("accepted", False) and card.taps == []
+    assert "<b>Lives in Quendorf.</b>" in view.text
+
+
+def test_a_refused_keep_leaves_no_tap_on_the_card(app, wired, loop, flaky):
+    plugin, ctx, native = wired
+    _memory(app, "Lives in Quendorf.", "2026-03-01")
+    _open(ctx)
+    flaky.rule = lambda body: "internal" if body["action"] == "accept" else None
+    view = _tap(loop, native, _buttons(native.bot.sent[0].markup)["Keep"]).edits
+    (card,) = plugin.REVIEW_CARDS.cards.values()
+    assert card.taps == [] and "Undo" not in _buttons(view[0].markup if view else native.bot.sent[0].markup)
+
+
+def test_an_undo_of_what_is_already_undone_drops_it_from_the_card(app, wired, loop, flaky):
+    plugin, ctx, native = wired
+    a = _memory(app, "Lives in Quendorf.", "2026-03-01")
+    _memory(app, "Plays the cello.", "2026-11-02")
+    _open(ctx)
+    view = _tap(loop, native, _buttons(native.bot.sent[0].markup)["Keep"]).edits[0]
+    flaky.rule = lambda body: "lose" if body["action"] == "undo" else None
+    view = _tap(loop, native, _buttons(view.markup)["Undo"]).edits[0]  # landed; the reply did not
+    assert _state(app, a) == ("accepted", False)
+    flaky.rule = None
+    q = _tap(loop, native, _buttons(view.markup)["Undo"])  # the card still holds the tap
+    assert q.answers == ["That tap was already undone."]
+    (card,) = plugin.REVIEW_CARDS.cards.values()
+    assert card.taps == [] and "Undo" not in _buttons(q.edits[0].markup)
+
+
+def test_opening_a_card_does_not_wait_for_a_tap_of_the_older_card(app, wired, loop):
+    plugin, ctx, native = wired
+    _memory(app, "Lives in Quendorf.", "2026-03-01")
+    _open(ctx)
+    cards = plugin.REVIEW_CARDS
+    (old,) = cards.cards.values()
+    asyncio.run_coroutine_threadsafe(cards._lock.acquire(), loop).result(5)  # a tap holds the lock (up to ~40 s)
+    assert _command(ctx, "review") is None  # the card is posted; it is not "Could not post"
+    assert len(native.bot.sent) == 2 and list(cards.cards.values()) == [old]
+    loop.call_soon_threadsafe(cards._lock.release)
+    asyncio.run_coroutine_threadsafe(_idle(cards._lock), loop).result(5)  # the waiting registration ran first
+    (new,) = cards.cards.values()
+    assert new is not old and new.message_id == 102
+
+
 def test_replacing_a_card_waits_for_a_tap_in_flight(app, wired, loop):
     plugin, ctx, native = wired
     _memory(app, "Lives in Quendorf.", "2026-03-01")
@@ -384,7 +465,7 @@ def test_replacing_a_card_waits_for_a_tap_in_flight(app, wired, loop):
     (old,) = cards.cards.values()
     new = _rc(plugin).Card("f" * 12, old.chat_id, old.user_id)
     asyncio.run_coroutine_threadsafe(cards._lock.acquire(), loop).result(5)  # a tap holds the lock
-    posting = asyncio.run_coroutine_threadsafe(cards._post(new, "t", None), loop)
+    posting = asyncio.run_coroutine_threadsafe(cards._register(new), loop)
     for _ in range(5):  # let the loop run: the post is waiting for the lock
         asyncio.run_coroutine_threadsafe(asyncio.sleep(0), loop).result(5)
     assert not posting.done() and list(cards.cards.values()) == [old]

@@ -45,7 +45,8 @@ LOST = "Quoth did not answer; the card shows where things stand."
 RESTART = "Send /quoth review to go on."
 REASONS = {"not_unreviewed": "That memory is no longer waiting for review.",
            "tap_spent": "That tap was already used.",
-           "approval_spent": "That memory was already undone once."}
+           "approval_spent": "That memory was already undone once.",
+           "nothing_to_undo": "That tap was already undone."}
 SESSION = ("HERMES_SESSION_PLATFORM", "HERMES_SESSION_CHAT_ID", "HERMES_SESSION_USER_ID", "HERMES_SESSION_CHAT_TYPE")
 NOT_YOURS = "Only the person who opened this review can use it."
 STALE = "This card is closed. Send /quoth review for a new one."
@@ -124,16 +125,20 @@ class ReviewCards:
             return NOTHING
         text, markup = self._render(card, data)
         try:
-            asyncio.run_coroutine_threadsafe(self._post(card, text, markup), self.loop).result(TIMEOUT)
+            asyncio.run_coroutine_threadsafe(self._send(card, text, markup), self.loop).result(TIMEOUT)
         except Exception:
             logger.warning("quoth review card could not be posted", exc_info=True)
             return "Could not post the review card."
+        # Not waited for: it queues behind a tap of the older card, which can run longer than TIMEOUT.
+        asyncio.run_coroutine_threadsafe(self._register(card), self.loop)
         return None
 
-    async def _post(self, card: Card, text: str, markup: Any) -> None:
+    async def _send(self, card: Card, text: str, markup: Any) -> None:
         sent = await self.bot.send_message(chat_id=card.chat_id, text=text, parse_mode="HTML", reply_markup=markup)
+        card.message_id = sent.message_id
+
+    async def _register(self, card: Card) -> None:
         async with self._lock:  # waits for a tap of the older card still running
-            card.message_id = sent.message_id
             # One open card per person and chat: an older one is closed.
             self.cards = {k: c for k, c in self.cards.items()
                           if (c.chat_id, c.user_id) != (card.chat_id, card.user_id)} | {card.id: card}
@@ -183,12 +188,14 @@ class ReviewCards:
                 await query.edit_message_text(text=text, parse_mode="HTML", reply_markup=markup)
             except Exception:
                 logger.warning("quoth review card could not be edited", exc_info=True)
-                return f"Done, but the card could not be updated. {RESTART}"
+                # A refusal leaves the card as it was (Telegram refuses an identical edit): show its reason.
+                return note or f"Done, but the card could not be updated. {RESTART}"
         return note
 
     def _apply(self, card: Card, action: str) -> str | None:
         """Record one tap; the refusal to show, or None. Keep and Drop go through the sidecar's
-        review route with the tap as their approval; Undo reverses the last tap."""
+        review route with the tap as their approval; Undo reverses the last tap. A tap is recorded
+        before the call: a lost reply may still have landed, so only a refusal drops the record."""
         if action == "skip":
             card.taps.append(("skip", card.shown, None))
             return None
@@ -197,17 +204,27 @@ class ReviewCards:
                 return "Nothing to undo."
             locator = card.taps[-1][2]
             if locator is not None:
-                reply = self._review({"action": "undo", "tap": card.next_tap(), "undo_of": locator})
+                try:
+                    reply = self._review({"action": "undo", "tap": card.next_tap(), "undo_of": locator})
+                except Refused as exc:
+                    if exc.code == "nothing_to_undo":  # undone already (an earlier reply was lost)
+                        card.taps.pop()
+                    return _say(exc.code)
                 if reply.get("errors"):
                     return _say(reply["errors"][0].get("error"))
             card.taps.pop()
             return None
         locator = card.next_tap()
-        reply = self._review({"action": "accept" if action == "keep" else "reject", "ids": [card.shown],
-                              "tap": locator})
-        if not reply.get("results"):
-            return _say((reply.get("errors") or [{}])[0].get("error"))
         card.taps.append((action, card.shown, locator))
+        try:
+            reply = self._review({"action": "accept" if action == "keep" else "reject", "ids": [card.shown],
+                                  "tap": locator})
+        except Refused:
+            card.taps.pop()
+            raise
+        if not reply.get("results"):
+            card.taps.pop()
+            return _say((reply.get("errors") or [{}])[0].get("error"))
         return None
 
     # ------------------------------------------------------------ sidecar and rendering
