@@ -5,6 +5,17 @@ the `v*` tags.
 
 ## Unreleased — hybrid retrieval reweighted (still opt-in)
 
+### Plugin
+
+- **Review card on Telegram.** `/quoth review` posts one message that walks through the
+  memories quoth added without review, oldest first: a header with the count left, kept and
+  dropped, and a breakdown by kind, source and date, then the memory with the quoted words that
+  back it. Keep, Drop, Skip and Undo edit the same message in place; each tap goes through the
+  usual review path with a recorded approval that names it. Only the Telegram user who opened
+  the card, on that card, can act, and consent memories still need the text review. It needs a
+  Hermes with `register_telegram_handler`; without it the plugin loads and the text review
+  works as before. Reinstall the plugin and reload the gateway.
+
 ### Serving
 
 - **`quoth mcp` ranks dense by default**, like the sidecar (`recall_defaults.RETRIEVAL`). It
