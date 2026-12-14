@@ -1054,6 +1054,54 @@ def test_two_values_dated_one_day_never_replace_each_other_by_arrival(conn, orde
     assert core.history(conn, [first["claim"]["id"]]) == {}
 
 
+@pytest.mark.parametrize("resolve", ["accept", "edit then accept"])
+@pytest.mark.parametrize("order", ["fennel then ember", "ember then fennel"])
+def test_accepting_a_waiting_tie_keeps_the_standing_value_current(conn, order, resolve):
+    # The owner reviews the waiting value of a same-day tie ("ok", or "3: new text"): the value that
+    # stands stays current, whichever of the two arrived first; the accepted one is history from that day.
+    words = ["Works at Fennel.", "Works at Ember."]
+    if order == "ember then fennel":
+        words.reverse()
+    standing = _fact(conn, words[0], "2026-12-07", key="job")["claim"]["id"]
+    core.accept(conn, standing, now=NOW)  # reviewed
+    waiting = _fact(conn, words[1], "2026-12-07", key="job")
+    assert waiting["auto_refused"] == "same_date"
+    waiting = waiting["claim"]["id"]
+    if resolve == "accept":
+        core.accept(conn, waiting, now=NOW)
+    else:
+        waiting = core.edit(conn, waiting, text="Worked at the other place until Monday.", now=NOW)["id"]
+    assert _accepted_now(conn) == [words[0]] and core.get(conn, standing)["current"]
+    past = core.get(conn, waiting)
+    assert past["valid_from"] == core.get(conn, standing)["valid_from"] == past["valid_to"]
+    assert past["superseded_by"] == standing and not past["current"]
+    assert [h["id"] for h in core.history(conn, [standing])[standing]] == [waiting]
+    assert standing in compile_core(conn, budget_chars=100000)["claim_ids"]
+    assert waiting not in compile_core(conn, budget_chars=100000)["claim_ids"]
+
+
+def test_a_value_with_no_stated_date_recorded_in_the_same_instant_is_the_newer(conn):
+    # No date was given, so the clock dates it; two claims in one millisecond are not a stated tie.
+    old = _fact(conn, "Lives in Brask.", None, auto=False)["claim"]["id"]
+    core.accept(conn, old, now=NOW)
+    new = _fact(conn, "Lives in Quendorf.", None, auto=False)["claim"]["id"]
+    core.accept(conn, new, now=NOW)
+    assert _accepted_now(conn) == ["Lives in Quendorf."] and core.get(conn, old)["superseded_by"] == new
+
+
+@pytest.mark.parametrize("resolve", ["accept", "edit then accept"])
+def test_accepting_a_waiting_tie_that_names_the_standing_value_replaces_it(conn, resolve):
+    standing = _fact(conn, "Works at Ember.", "2026-12-07", key="job")["claim"]["id"]
+    core.accept(conn, standing, now=NOW)
+    waiting = _fact(conn, "Works at Fennel.", "2026-12-07", key="job", auto=False, supersedes=standing)["claim"]["id"]
+    if resolve == "accept":
+        core.accept(conn, waiting, now=NOW)
+    else:
+        waiting = core.edit(conn, waiting, text="Works at Fennel now.", now=NOW)["id"]
+    assert _accepted_now(conn) == [core.get(conn, waiting)["text"]] and core.get(conn, waiting)["current"]
+    assert core.get(conn, standing)["superseded_by"] == waiting
+
+
 def test_an_explicit_replacement_on_the_same_day_is_not_a_tie(conn):
     a = _fact(conn, "Works at Ember.", "2026-12-07", key="job")["claim"]["id"]
     b = _fact(conn, "Works at Fennel.", "2026-12-07", key="job", supersedes=a)

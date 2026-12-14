@@ -44,7 +44,9 @@ Without either, it is the time the claim was proposed (`recorded_at`). It is sto
 shows it ("since 2026-12-09"). Earlier releases dated a claim by its acceptance; opening
 such a ledger dates those claims once by when they were proposed (an edit by its original),
 then settling each subject it touched by those dates (only `valid_from` and the current and past
-values change); SQLite's `user_version` marks that it ran (older releases ignore it).
+values change); SQLite's `user_version` marks that it ran (older releases ignore it). Joined
+subjects keep one current value: that settle can retire values 0.19 kept current side by side
+where links join them.
 
 A claim belongs to a **subject**: the claims sharing its `subject_key`, plus any linked by
 `supersedes` (an explicit replacement joins its target's subject, and keeps its own
@@ -93,7 +95,10 @@ final punctuation folded) or the same source (`evidence_locator`), whatever thei
   ("2026-12-09" and "2026-12-09T14:32" are one instant).
 - **Another value of the subject dated the same day as its current value** (any source), and the
   proposal names no `supersedes` for it: stored, pending (`same_date`). Which of two values on one
-  day is later is not in the dates, so arrival order never settles it: the owner decides.
+  day is later is not in the dates, so arrival order never settles it: the owner decides. When
+  the owner accepts it (or edits it, then accepts), the value that stands stays current and the
+  accepted one is kept as history from that day, unless it names the current value in
+  `supersedes` (then it replaces it).
 - Otherwise it is a new claim (the decisions under "Write-time reconcile").
 
 ## Auto-add

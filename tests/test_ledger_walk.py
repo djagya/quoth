@@ -60,7 +60,7 @@ class Walk:
         self.rnd, self.path = random.Random(seed), path
         self.conn = core.open_ledger(path)
         self.clock = datetime(2026, 12, 14)
-        self.batches, self.key, self.removed, self.said = [], {}, set(), {}
+        self.batches, self.key, self.removed, self.said, self.held = [], {}, set(), {}, set()
         # What the job and the owner gave: links (`supersedes`), the edits among them, each claim's date
         # (the day given, else when proposed; an edit keeps its original's) and what the owner forgot.
         self.sup, self.edit_of, self.date, self.forgotten = {}, {}, {}, set()
@@ -137,6 +137,7 @@ class Walk:
     def step(self):
         rnd, conn = self.rnd, self.conn
         rows = _rows(conn)
+        self.held = {r["id"] for r in rows if r["review_status"] == "accepted" and _cur(r)}  # current before the step
         op = rnd.choice(OPS)
         if op in ("prop", "propsup"):
             current = [r["id"] for r in rows if _cur(r)]
@@ -210,12 +211,32 @@ class Walk:
             if values:
                 newest = max(self.date[r["id"]] for r in values)
                 top = [r["id"] for r in values if self.date[r["id"]] == newest]
-                if len(top) == 1:  # one instant, two values: the claim order decides (not modelled)
+                if len(top) == 1:
                     assert current == ([] if top[0] in self.forgotten else top), \
                         ("the newest value of a subject is not the current one", top, current)
+                else:  # one instant, several values: what stood current stays, unless the newcomer replaces it
+                    held = [i for i in top if i in self.held and i not in self.forgotten]
+                    replaced = {c for i in top for c in self.replaces(i)}
+                    if len(held) == 1 and not replaced & set(self.wordings(held[0])):
+                        assert current == held, ("a tie was settled by arrival", top, held, current)
         unreviewed = {r["id"] for r in rows if r["auto_accepted"] and r["reviewed_at"] is None}
         in_core = set(compile_core(self.conn, budget_chars=100000)["claim_ids"])
         assert not in_core & (unreviewed | self.removed), ("unreviewed or removed in the core", in_core)
+
+    def wordings(self, cid):
+        """`cid` and the wordings it reworded: naming any of them names the value."""
+        yield cid
+        while cid in self.edit_of:
+            cid = self.edit_of[cid]
+            yield cid
+
+    def replaces(self, cid):
+        """What the job named as replaced by `cid`, or by the pending claim an edit of `cid` reworded."""
+        while self.sup[cid] is not None:
+            yield self.sup[cid]
+            cid = self.sup[cid] if cid in self.edit_of else None
+            if cid is None:
+                return
 
     def stands(self, by_id, reworded, cid):
         """Accepted and not forgotten, or a wording the owner's accepted edit replaced."""

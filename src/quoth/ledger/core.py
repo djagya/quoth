@@ -367,29 +367,52 @@ def subject(conn, claim_id: int) -> list[dict]:
     return [_view(r) for r in _subject(conn, claim_id)]
 
 
-def _values(rows) -> tuple[list[tuple[str, int, sqlite3.Row]], dict[int, sqlite3.Row]]:
+def _values(rows, new: int | None = None) -> tuple[list[tuple[str, int, sqlite3.Row]], dict[int, sqlite3.Row]]:
     """(values, rewordings) of a subject's claims `rows`.
 
     A value is an accepted claim no accepted edit rewords: (start, first wording's id, the
     claim), oldest first; `start` is when its first wording became true. `rewordings` maps
     each reworded claim to the edit that rewords it.
+
+    Values that start at the same instant are ordered by what stands, never by arrival: the one
+    that is current now stays current, and `new` (the claim just accepted) files as history at that
+    instant, unless it names a value of the tie in `supersedes` (then it is the newest) or was dated
+    by when it was recorded (no date stated: the clock says it is the newest).
     """
     accepted = {r["id"]: r for r in rows if r["review_status"] == "accepted"}
     rewordings = {r["supersedes"]: r for r in accepted.values()
                   if r["proposer"] == "review_edit" and r["supersedes"] in accepted}
-    values = []
+    firsts = {}  # every accepted wording -> the id of the value it belongs to
     for row in accepted.values():
-        if row["id"] in rewordings:
-            continue
         first = row
         while first["proposer"] == "review_edit" and first["supersedes"] in accepted:
             first = accepted[first["supersedes"]]
-        values.append((first["valid_from"] or "", first["id"], row))
-    values.sort(key=lambda v: (v[0], v[1]))
-    return values, rewordings
+        firsts[row["id"]] = first["id"]
+    values = [(accepted[firsts[i]]["valid_from"] or "", firsts[i], row) for i, row in accepted.items()
+              if i not in rewordings]
+
+    by_id = {r["id"]: r for r in rows}
+
+    def names(first: int) -> set[int]:
+        """What the value's first wording replaces, through a pending wording an edit reworded."""
+        row, out = by_id[first], set()
+        while row is not None and row["supersedes"] is not None:
+            out.add(row["supersedes"])
+            row = by_id.get(row["supersedes"]) if row["proposer"] == "review_edit" else None
+        return out
+
+    def rank(value) -> int:
+        start, first, row = value
+        if first == new:
+            mates = {v[1] for v in values if v[0] == start}
+            recorded = accepted[first]["valid_from"] == accepted[first]["recorded_at"]  # no date was stated
+            return 3 if recorded or {firsts.get(n) for n in names(first)} & mates else 1
+        return 2 if row["superseded_by"] is None and not row["forgotten"] else 0
+
+    return sorted(values, key=lambda v: (v[0], rank(v), v[1])), rewordings
 
 
-def _settle(conn, claim_id, actor, now, **detail) -> list[int]:
+def _settle(conn, claim_id, actor, now, new=False, **detail) -> list[int]:
     """Rewrite the current and past values of `claim_id`'s subject from its accepted claims.
 
     The one place that decides them, after every change: the newest value (`_values`) is
@@ -404,7 +427,7 @@ def _settle(conn, claim_id, actor, now, **detail) -> list[int]:
             continue
         rows = _subject(conn, start)
         done.update(r["id"] for r in rows)
-        values, rewordings = _values(rows)
+        values, rewordings = _values(rows, claim_id if new else None)
         want = {old: (edit["id"], edit["valid_from"]) for old, edit in rewordings.items()}
         for (_, _, row), newer in zip(values, [*values[1:], None]):
             if not row["forgotten"]:
@@ -491,7 +514,7 @@ def _accept(conn, claim_id, actor, now, note, *, auto=False, batch=None):
                         (now, claim_id, row["supersedes"])).rowcount:
             _event(conn, row["supersedes"], "superseded", actor, now, by=claim_id)
     _event(conn, claim_id, "auto_accepted" if auto else "accepted", actor, now, **_batch(batch))
-    _settle(conn, claim_id, actor, now)
+    _settle(conn, claim_id, actor, now, new=True)
 
 
 def accept(conn, claim_id: int, actor: str = "owner", note: str | None = None, now: str | None = None,
