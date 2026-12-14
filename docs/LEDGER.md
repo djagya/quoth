@@ -67,11 +67,11 @@ only when it names the first in `supersedes`; otherwise it waits for review (bel
 `propose` looks a proposal up once, among all claims with the same words (case, whitespace and
 final punctuation folded) or the same source (`evidence_locator`), whatever their status:
 
-- **The same words as a live value** (a pending current claim, or an accepted value the owner
-  has not forgotten, followed through the owner's edits to its last wording) that is current or
-  dated the same day: `noop_duplicate`, and nothing is stored. A re-run of a day, or the owner
-  saying it again, adds nothing, and re-proposing the words an owner's edit replaced leaves the
-  edit standing.
+- **The same words as a current claim, or as a live value dated the same day** (live: a pending
+  current claim, or an accepted value the owner has not forgotten, followed through the owner's
+  edits to its last wording): `noop_duplicate`, and nothing is stored. A re-run of a day, or the
+  owner saying it again, adds nothing, and a re-run of the words an owner's edit replaced leaves
+  the edit standing.
 - **A claim the owner removed cites the same source** (dropped, forgotten, or reworded by an
   edit), in any words and for any subject: the proposal is stored but stays pending
   (`auto_refused` = `dropped_by_owner`). A re-run never brings back what the owner removed; the
@@ -112,7 +112,7 @@ and stay in the core. Health counts `unreviewed`.
 
 | Decision | When |
 |---|---|
-| `noop_duplicate` | the same words as a live value that is current or dated the same day ("The same fact again"); counted as a re-proposal |
+| `noop_duplicate` | the same words as a current claim, or as a live value dated the same day ("The same fact again"); counted as a re-proposal |
 | `replace_pending` | a pending claim with the same `subject_key` exists and is not dated later; it expires (latest wins) |
 | `supersede_proposed` | its subject has a current accepted claim (the same `subject_key`, or explicit `supersedes`); on acceptance the dates decide which is current |
 | `add` | otherwise |

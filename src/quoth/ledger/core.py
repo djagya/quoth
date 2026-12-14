@@ -369,18 +369,18 @@ def _settle(conn, claim_id, actor, now, **detail) -> list[int]:
 
 
 def _identity(conn, key, locator, valid_from, subject_key, supersedes) -> tuple[sqlite3.Row | None, str | None]:
-    """One lookup, over all claims, of what a proposal (normalized words `key`, source `locator`)
-    restates: (live claim, None) for a no-op, (None, reason) to keep it pending, else (None, None).
-    The rules are in docs/LEDGER.md, "The same fact again"."""
+    """What a proposal (normalized words `key`, source `locator`) restates, in one lookup over all claims:
+    (live claim, None) is a no-op, (None, reason) stays pending (docs/LEDGER.md, "The same fact again")."""
     rows = conn.execute(f"SELECT *, {_CURRENT} AS cur, review_status = 'rejected' OR review_status = 'accepted'"
                         f" AND {_CHANGED} AS removed, review_status = 'accepted' AND NOT {_FORGOTTEN}"
                         f" OR review_status = 'pending' AND {_CURRENT} AS live FROM claims").fetchall()
     by_id, cited = {r["id"]: r for r in rows}, [r for r in rows if locator and r["evidence_locator"] == locator]
-    for row in (r for r in rows if normalize(r["text"]) == key):
+    for match in (r for r in rows if normalize(r["text"]) == key):
+        row = match
         while (edit := by_id.get(row["superseded_by"])) and edit["supersedes"] == row["id"] \
                 and edit["proposer"] == "review_edit" and edit["review_status"] == "accepted":
             row = edit  # the owner's edit words the same value anew
-        if row["live"] and (row["cur"] or (row["valid_from"] or "")[:10] == (valid_from or "-")[:10]):
+        if row["live"] and (match["cur"] or (row["valid_from"] or "")[:10] == (valid_from or "-")[:10]):
             return row, None
     if any(r["removed"] for r in cited):
         return None, "dropped_by_owner"  # a re-run never brings back what the owner removed
