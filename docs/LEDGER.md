@@ -65,11 +65,13 @@ rewritten from it after every change (accept, drop, edit, undo):
 - an owner's edit rewords a value: the old wording is not a value of its own;
 - a value the owner forgot keeps its place: nothing older comes back, and it is never shown;
 - a value's place among its day's values is filed once, when it is accepted (`day_place`), and
-  kept by each of its wordings: last (the newest of the day) when it names one of them in
-  `supersedes`, states no date (the clock dates it, so it is the newest) or the day's last value
-  was forgotten; otherwise first, under the value that stands. Nothing later re-decides it, so
-  dropping or undoing a later value, or forgetting the one that stood, never lets arrival order
-  pick between two values of one day.
+  kept by each of its wordings (the pending one an edit reworded too): last (the newest of the
+  day) when it names one of them in `supersedes`, its first wording states no date (the clock
+  dates it, so it is the newest) or the day's last value was forgotten; otherwise first, under
+  the value that stands. Nothing later re-decides it: dropping or undoing a later value,
+  forgetting the one that stood, or accepting a value again after an undo never lets arrival
+  order pick between two values of one day. Opening a ledger also files accepted rows a
+  rolled-back release wrote without a place (the current value last).
 
 So for facts with their own dates, the order in which they arrive, are accepted, dropped or
 undone does not matter: a backfill of old notes after today's chat leaves today's value current
