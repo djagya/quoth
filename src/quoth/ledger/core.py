@@ -241,7 +241,8 @@ def propose(conn: sqlite3.Connection, *, text: str, kind: str, origin: str, prop
     a claim dated after it ("dated_before_named": the owner confirms such a correction).
 
     Returns {decision, claim, closest, auto_accepted}. decision is one of
-    add | noop_duplicate | replace_pending | supersede_proposed.
+    add | noop_duplicate | replace_pending | supersede_proposed. A `noop_duplicate` of an accepted value
+    carries `restated` (`_restate`): moved_earlier (with `moved_from`), later_or_same_date or crosses_value.
     """
     now = now or _now()
     text = (text or "").strip()
@@ -270,8 +271,9 @@ def propose(conn: sqlite3.Connection, *, text: str, kind: str, origin: str, prop
     with _tx(conn):
         same, refused = _identity(conn, normalize(text), evidence_locator, valid_from, subject_key, supersedes)
         if same is not None:
-            _event(conn, same["id"], "re_proposed", proposer, now, origin=origin)
-            return {"decision": "noop_duplicate", "claim": _view(same), "closest": [], "auto_accepted": False}
+            restated = _restate(conn, same, valid_from or now, evidence_locator, proposer, now, origin)
+            return {"decision": "noop_duplicate", "claim": get(conn, same["id"]), "closest": [],
+                    "auto_accepted": False, **restated}
         current = _current(conn)
         if supersedes is not None:
             target = conn.execute(f"SELECT * FROM claims WHERE id = ? AND {_CURRENT}", (supersedes,)).fetchone()
@@ -546,6 +548,35 @@ def _identity(conn, key, locator, valid_from, subject_key, supersedes) -> tuple[
     return None, None
 
 
+def _restate(conn, row, at, locator, actor, now, origin) -> dict:
+    """`row`, a live claim (`_identity`), said again as true since `at`. An accepted value (unreviewed too) said to
+    hold since earlier than its start moves its start there, every wording of it, unless another claim holding a
+    place in its subject's order (`_place`: an accepted value, or one an undo returned to review) starts between
+    the two, either end included: then nothing changes (`crosses_value`), as for a later or equal date. The move
+    lands where no value is filed, so the subject's order stands and its place needs no refiling. Returns the
+    reply's `restated` (and `moved_from`); a pending claim waits for review as it is."""
+    if row["review_status"] != "accepted":
+        _event(conn, row["id"], "re_proposed", actor, now, origin=origin)
+        return {}
+    start, reason = row["valid_from"], "later_or_same_date"
+    if at < start:
+        rows, words = _subject(conn, row["id"]), {row["id"]}
+        while more := ({r["supersedes"] for r in rows if r["id"] in words and r["proposer"] == "review_edit"}
+                       | {r["id"] for r in rows if r["proposer"] == "review_edit" and r["supersedes"] in words}) - words:
+            words |= more  # the value's wordings, through the owner's edits both ways (an undone edit too)
+        reason = "crosses_value" if any(
+            r["id"] not in words and (r["review_status"] == "accepted" or r["review_status"] == "pending"
+                                      and r["day_place"] is not None)
+            and at <= (r["valid_from"] or r["recorded_at"]) <= start for r in rows) else None
+    if reason:
+        _event(conn, row["id"], "re_proposed", actor, now, origin=origin, restated=reason)
+        return {"restated": reason}
+    conn.executemany("UPDATE claims SET valid_from = ? WHERE id = ?", [(at, w) for w in sorted(words)])
+    _event(conn, row["id"], "moved_earlier", actor, now, origin=origin, locator=locator, **{"from": start, "to": at})
+    _settle(conn, row["id"], actor, now)
+    return {"restated": "moved_earlier", "moved_from": start}
+
+
 def _changed(conn, claim_id) -> bool:
     return conn.execute(f"SELECT 1 FROM claims WHERE id = ? AND {_CHANGED}", (claim_id,)).fetchone() is not None
 
@@ -640,8 +671,8 @@ def _reject(conn, claim_id, actor, now, note, batch, duplicate_of) -> dict:
     return _drop_family(conn, claim_id, actor, now, note, batch)
 
 
-# Events that record no decision: presort suggestions and re-proposals of the same text.
-_NO_DECISION = ("suggested", "re_proposed")
+# Events that record no decision: presort suggestions and re-proposals of the same text (one may move a date).
+_NO_DECISION = ("suggested", "re_proposed", "moved_earlier")
 
 
 def _last_decision(conn, claim_id) -> tuple[str | None, dict]:

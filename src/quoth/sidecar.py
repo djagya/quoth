@@ -1145,7 +1145,8 @@ class Quoth:
         refused = result.get("auto_refused", refused)
         out = {"decision": result["decision"], "auto_accepted": result["auto_accepted"],
                "claim": _claim_view(result["claim"]), "closest": result["closest"],
-               **({"auto_refused": refused} if refused else {})}
+               **({"auto_refused": refused} if refused else {}),
+               **{k: result[k] for k in ("restated", "moved_from") if k in result}}
         if result["auto_accepted"]:
             # Accepted memory changed without a review: publish the core like a review would.
             core = self._republish_core()
