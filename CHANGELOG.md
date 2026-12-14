@@ -3,7 +3,10 @@
 Notable changes, newest first. Versions follow `version` in `pyproject.toml`; releases are
 the `v*` tags.
 
-## Unreleased
+## 0.20.1 — an earlier restatement by the owner dates a memory's shown since
+
+No ledger migration and no index-contract file changed: the ledger and the serving snapshot
+carry over from 0.20.0. Reinstall the plugin and reload the gateway; restart the sidecar.
 
 ### Memory
 
