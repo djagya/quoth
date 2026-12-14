@@ -111,7 +111,7 @@ Quote checks and both lanes currently read only sessions whose Hermes source is 
 | `review_claims` tool | `POST /v1/review` | reads the queue, presorts, applies the owner's decisions |
 | `evidence_bundle` tool | `POST /v1/evidence` | the same evidence as the MCP tool, byte for byte (plus `memory_history` when `include_history` is set) |
 | `episode_search` tool | `POST /v1/episodes` | searches earlier chats: the assistant's words or the owner's |
-| `owner_messages` tool | `POST /v1/owner-messages` | lists what the owner wrote in a date range, oldest first |
+| `owner_messages` tool | `POST /v1/owner-messages` | lists what the owner wrote in a date range, oldest first, or reads one message whole by its locator |
 | `on_memory_write` | `POST /v1/mirror` | Hermes built-in MEMORY/USER `add`/`replace` become pending `imported` claims; `remove` is ignored |
 | `/quoth` command | `POST /v1/view` | read-only text views (below) |
 | `/quoth review` | `POST /v1/review` | the [review card](#review-card-quoth-review): buttons on one Telegram message |
@@ -134,13 +134,15 @@ sent, or the cited note's validated writing date), `auto` (add at once, unreview
 the owner's verified words, refused for inferences with `auto_needs_owner_words`; the claim
 stays pending and the result says `auto_refused` for consent (`consent_needs_review`), words or a source
 with a claim that is not a live value (dropped, expired, forgotten or corrected: `has_history`), another value the same source gave the
-same subject at the same instant (compared by day) without `supersedes` (`same_source`), another value of the subject dated at the same instant as its current one, or on the same day when either is only a date (a date is its midnight), without `supersedes` (`same_date`), a `supersedes` naming a claim dated after it (`dated_before_named`) or a note of the explicit recall tier
+same subject at the same instant (compared by day) without `supersedes`, or the quote and source of a live claim of another kind (`same_source`), another value of the subject dated at the same instant as its current one, or on the same day when either is only a date (a date is its midnight), without `supersedes` (`same_date`), a `supersedes` naming a claim dated after it (`dated_before_named`) or a note of the explicit recall tier
 (`private_note`); a note without a checked date needs `valid_from`, `valid_from_required`),
 `subject_key` (a stable slot such as `home_city`), `supersedes` (claim id), `confidence`
-(0–1). Returns the reconcile `decision` (`add`, `noop_duplicate`, `replace_pending`,
+(0–1). The same quote from the same message or note as a live claim of the same kind is a `noop_duplicate` of
+that claim, whatever the text or its language (Sera's in-chat proposal and the nightly job's rewording of one
+message are one memory). Returns the reconcile `decision` (`add`, `noop_duplicate`, `replace_pending`,
 `supersede_proposed`), `auto_accepted`, the claim (with `valid_from`; `current` is false when it was added as history, dated earlier
 than the memory that holds now) and up
-to 3 `closest` claims. Kinds: `identity`, `preference`,
+to 3 `closest` claims (on a `noop_duplicate`, the claim it repeats). Kinds: `identity`, `preference`,
 `consent`, `correction`, `environment`, `person`, `taste`, `project_state`, `episode`,
 `pointer`. See [LEDGER.md](LEDGER.md).
 
@@ -196,7 +198,11 @@ written in that range, oldest first, read from Hermes `state.db` with the quote 
 `{since, until, messages, next_offset}`, each message `{locator, timestamp, text}` (the
 authored text, cut at 4,000 characters, `truncated` when cut). Runtime, injected and
 synthetic turns never appear; short and repeated messages do, at once. A quote copied from a
-message's text with its `locator` passes `propose_claim`'s check. Needs `state.db`
+message's text with its `locator` passes `propose_claim`'s check. With `locator` alone
+(`hermes:<session>:<message>`) it returns that one owner's message whole, never cut:
+`{messages: [{locator, timestamp, text, truncated: false}]}`, redacted as the list is
+(`404 message_not_found` when the locator is not an owner's message the list would show).
+A long message (a voice-note transcript) is read in full this way. Needs `state.db`
 (`503 state_db_unconfigured` without it); read-only. This is how a nightly job in
 the assistant's runtime reads the day's chats and writes memories with `auto`.
 
@@ -532,7 +538,7 @@ query string.
 | POST | `/v1/mirror` | `{action, target, content}` | `{decision, claim_id}` or `{decision: "ignored"}` |
 | POST | `/v1/view` | `{args}` | `{text}` for `/quoth` |
 | POST | `/v1/episodes` | `{query, k?, who?, session_id?}` | `{origin, answer_use, model, hits}` |
-| POST | `/v1/owner-messages` | `{since, until?, limit?, offset?}` | `{since, until, messages, next_offset}` |
+| POST | `/v1/owner-messages` | `{since, until?, limit?, offset?}` or `{locator}` | `{since, until, messages, next_offset}`, or `{messages}` with the one message whole |
 | POST | `/v1/ledger-view` | `{view, ...}` | `{view}`: `claims`, `claim`, `queue`, `core` or `core_version`, over a separate read-only connection |
 
 Every success is `{"ok": true, ...}`. Every error is `{"ok": false, "error": "<code>"}` with

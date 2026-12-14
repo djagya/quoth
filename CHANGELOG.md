@@ -3,6 +3,23 @@
 Notable changes, newest first. Versions follow `version` in `pyproject.toml`; releases are
 the `v*` tags.
 
+## Unreleased
+
+No ledger migration and no index-contract file changed.
+
+### Memory
+
+- **The same quote of the same source is one memory.** A proposal whose quote (folded like the
+  words) and source (`evidence_locator`) equal a live claim's is a `noop_duplicate` of it when the
+  kind is the same, whatever the text or its language: Sera's in-chat proposal and the nightly job's
+  Russian rewording of the same message no longer store the fact twice. Of another kind it waits for
+  review (`auto_refused: same_source`). Another quote from the same page or message still adds. A
+  `noop_duplicate` lists the claim it repeats in `closest`.
+- **`owner_messages` reads one message whole.** With `{locator}` the tool and
+  `POST /v1/owner-messages` return that owner's message uncut (`truncated: false`), redacted as the
+  list is; `message_not_found` when it is not one. A voice-note transcript over the list's 4,000
+  characters is read in full this way.
+
 ## 0.20.1 — an earlier restatement by the owner dates a memory's shown since
 
 No ledger migration and no index-contract file changed: the ledger and the serving snapshot

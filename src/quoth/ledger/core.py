@@ -242,8 +242,9 @@ def propose(conn: sqlite3.Connection, *, text: str, kind: str, origin: str, prop
     a claim dated after it ("dated_before_named": the owner confirms such a correction).
 
     Returns {decision, claim, closest, auto_accepted}. decision is one of
-    add | noop_duplicate | replace_pending | supersede_proposed. A `noop_duplicate` the owner's verified
-    words date earlier than the claim it repeats carries `restated`, that date (`_restate`).
+    add | noop_duplicate | replace_pending | supersede_proposed. A `noop_duplicate` repeats a live claim: its
+    words, or its quote of the same source with its kind in any words (`_identity`); `closest` names it. One the
+    owner's verified words date earlier than the claim it repeats carries `restated`, that date (`_restate`).
     """
     now = now or _now()
     text = (text or "").strip()
