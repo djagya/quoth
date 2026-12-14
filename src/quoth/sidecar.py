@@ -1481,7 +1481,7 @@ class Quoth:
         times, UTC; `until` defaults to a day after `since`), oldest first, a page at a time, read
         from state.db with the quote check's rules (`authored.owner_messages`): each locator with
         a quote from its text passes `propose_claim`'s quote check. With `locator`, that one message, whole.
-        Each message lists the live claims already taken from it (`cited_by`)."""
+        Each message lists the claims already taken from it that still stand (`cited_by`)."""
         if self.state_db is None:
             raise SidecarError("state_db_unconfigured", 503)
         if locator := _opt_str(body, "locator"):  # an empty one is no locator: the date range
@@ -1499,7 +1499,7 @@ class Quoth:
                 **result, "messages": self._cited(result["messages"])}
 
     def _cited(self, messages: list[dict]) -> list[dict]:
-        """Each message with `cited_by`: the live claims that cite it (one ledger query for the page)."""
+        """Each message with `cited_by`: the claims taken from it that still stand: pending, or accepted current or past (one ledger query for the page)."""
         with self.lock:
             cited = ledger.cited_by(self.conn, [m["locator"] for m in messages])
         return [m | {"cited_by": cited[m["locator"]]} for m in messages]

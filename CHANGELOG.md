@@ -10,7 +10,7 @@ No ledger migration and no index-contract file changed.
 ### Memory
 
 - **`owner_messages` lists what was already taken from each message.** Every message, listed or read
-  by locator, has `cited_by`: the live claims (current or pending) that cite it, each
+  by locator, has `cited_by`: the claims taken from it that still stand (pending, or accepted current or past), each
   `{id, text, kind, review_status}`, from one ledger query per page. The nightly job skips what
   Sera already proposed from a message instead of storing the fact twice.
 - **`owner_messages` reads one message whole.** With `{locator}` the tool and

@@ -205,7 +205,7 @@ message (a voice-note transcript) is read in full this way. Each message, listed
 and still stand: pending, or accepted as the current value or a past one (`{id, text, kind,
 review_status}`; none rejected, expired, forgotten or reworded away). Propose only facts not there; never
 reword a listed fact (into another language either); use `supersedes` only when the owner's words correct or
-update a listed fact. Needs `state.db`
+update a listed fact (`supersedes` needs a current one). Needs `state.db`
 (`503 state_db_unconfigured` without it); read-only. This is how a nightly job in
 the assistant's runtime reads the day's chats and writes memories with `auto`.
 
