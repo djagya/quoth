@@ -449,14 +449,14 @@ def _place(conn, claim_id) -> None:
     forgotten; else first, under the value that stands. A rewording takes its value's place: each
     wording keeps it, so the value keeps it whichever wording a subject still holds."""
     rows = _subject(conn, claim_id)
-    values, rewordings = _values(rows)
+    values = _values(rows)[0]
     by_id = {r["id"]: r for r in rows}
     me = by_id[claim_id]
-    if me["proposer"] == "review_edit" and me["supersedes"] in rewordings:
-        conn.execute("UPDATE claims SET day_place = ? WHERE id = ?", (by_id[me["supersedes"]]["day_place"], claim_id))
-        return
     if me["day_place"] is not None:
-        return  # accepted before (an undo returned it to review): it keeps the place it was filed in
+        return  # filed before (accepted again after an undo): the value keeps its place
+    if me["proposer"] == "review_edit" and by_id[me["supersedes"]]["day_place"] is not None:
+        conn.execute("UPDATE claims SET day_place = ? WHERE id = ?", (by_id[me["supersedes"]]["day_place"], claim_id))
+        return  # a rewording takes its value's place, even one an undo returned to review
 
     def wordings(row):
         """A value's wordings, back through the owner's edits to the words first proposed."""
@@ -472,8 +472,9 @@ def _place(conn, claim_id) -> None:
             or any(w["id"] in named for m in mates for w in wordings(m)))
     places = [r["day_place"] for r in rows if r["id"] != claim_id and r["day_place"] is not None
               and _day(r["valid_from"]) == day]
-    conn.execute("UPDATE claims SET day_place = ? WHERE id = ?",
-                 (max(places, default=-1) + 1 if last else min(places, default=1) - 1, claim_id))
+    place = max(places, default=-1) + 1 if last else min(places, default=1) - 1
+    for w in wordings(me):  # every wording keeps it, the pending one an edit reworded too: an undo of the edit
+        conn.execute("UPDATE claims SET day_place = ? WHERE id = ?", (place, w["id"]))  # returns it to review
 
 
 def _settle(conn, claim_id, actor, now, **detail) -> list[int]:

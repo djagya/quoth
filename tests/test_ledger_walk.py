@@ -63,9 +63,10 @@ class Walk:
         self.batches, self.key, self.removed, self.said = [], {}, set(), {}
         # What the job and the owner gave: links (`supersedes`), the edits among them, each claim's date
         # (the day given, else when proposed; an edit keeps its original's), the claims proposed with no
-        # date, what the owner forgot, and each value's place among its day's values, filed once when it
-        # was accepted (`file`).
-        self.sup, self.edit_of, self.date, self.undated, self.forgotten, self.place = {}, {}, {}, set(), set(), {}
+        # date, what the owner forgot, and the owner's filing of a day's values: `over` holds (a, b) when
+        # value a was filed over value b of its day (`file`, once, when its first wording was accepted).
+        self.sup, self.edit_of, self.date, self.undated, self.forgotten = {}, {}, {}, set(), set()
+        self.over, self.filed = set(), set()
 
     def now(self):
         self.clock += timedelta(hours=1)
@@ -108,13 +109,14 @@ class Walk:
         """Open the ledger 0.19 left: each day's values are filed in the order they stood, the current one last."""
         by_id = {r["id"]: r for r in self.reopen()}
         reworded = {old for e, old in self.edit_of.items() if by_id[e]["review_status"] == "accepted"}
-        stood = sorted((_cur(r), self.date[c], self.first(by_id, c, by_id), c) for c, r in by_id.items()
-                       if r["review_status"] == "accepted" and c not in reworded)
-        self.place = {}
-        for n, (_, _, _, c) in enumerate(stood):
-            for wording in self.wordings(c):  # each accepted wording of the value
-                if by_id[wording]["review_status"] == "accepted":
-                    self.place[wording] = n
+        for members in self.subjects(by_id, reworded):
+            values = [c for c in members if by_id[c]["review_status"] == "accepted" and c not in reworded]
+            stood = sorted(values, key=lambda c: (_cur(by_id[c]), self.date[c][:10], self.date[c], self.root(c)))
+            for i, lo in enumerate(stood):
+                for hi in stood[i + 1:]:
+                    if self.date[lo][:10] == self.date[hi][:10]:
+                        self.over.add((self.root(hi), self.root(lo)))
+                self.filed.add(self.root(lo))
 
     # ------------------------------------------------------------ the job
     def propose(self, rows, sup, day=False, key=False):
@@ -240,51 +242,73 @@ class Walk:
             rep = min(c for c in members if self.stands(by_id, reworded, c))
             assert {r["id"] for r in core.subject(self.conn, rep)} == members, \
                 ("a subject joins through a claim that does not stand, or misses one that does", rep, members)
-            values = self.values(by_id, reworded, members)
+            values = [c for c in members if by_id[c]["review_status"] == "accepted" and c not in reworded]
             current = [c for c in values if _cur(by_id[c])]
             assert len(current) <= 1, ("two current values in one subject", current)
-            if values:  # the newest by day, then by the owner's filing of the day: never by arrival
-                assert current == ([] if values[-1] in self.forgotten else values[-1:]), \
-                    ("the newest value of a subject is not the current one", values, current)
-            if current:
-                past = [c for c in reversed(values[:-1]) if c not in self.forgotten][:core.MAX_HISTORY_STEPS]
-                listed = [h["id"] for h in core.history(self.conn, current).get(current[0], [])]
-                assert listed == past, ("past values are not listed newest first", past, listed)
+            if values:
+                self.check_order(by_id, values, current)
         unreviewed = {r["id"] for r in rows if r["auto_accepted"] and r["reviewed_at"] is None}
         in_core = set(compile_core(self.conn, budget_chars=100000)["claim_ids"])
         assert not in_core & (unreviewed | self.removed), ("unreviewed or removed in the core", in_core)
 
-    def first(self, by_id, cid, members):
-        """The first wording of the value `cid` words: back through the owner's edits of accepted `members`."""
-        while self.edit_of.get(cid) in members and by_id[self.edit_of[cid]]["review_status"] == "accepted":
-            cid = self.edit_of[cid]
-        return cid
+    def check_order(self, by_id, values, current):
+        """The newest day's value that no other value of its day was filed over is current (unless the owner
+        forgot it), and the past ones are listed newest first: by day, and no value before one it was filed
+        over. Judged from the owner's filing (`over`), never from arrival or from how the ledger numbers it."""
+        day = max(self.date[c][:10] for c in values)
+        top = [c for c in values if self.date[c][:10] == day]
+        tops = [c for c in top if not any(self.beats(o, self.root(c)) for o in map(self.root, top))]
+        want = [c for c in tops if c not in self.forgotten]
+        assert set(current) <= set(want) and (len(tops) > 1 or len(current) == len(want)), \
+            ("the newest value of a subject is not the current one", values, tops, current)
+        if current:
+            expected = {c for c in values if c not in self.forgotten and c != current[0]}
+            listed = [h["id"] for h in core.history(self.conn, current).get(current[0], [])]
+            assert len(set(listed)) == len(listed) and set(listed) <= expected and (
+                set(listed) == expected if len(expected) <= core.MAX_HISTORY_STEPS
+                else len(listed) == core.MAX_HISTORY_STEPS), ("past values listed are not the subject's", expected, listed)
+            for i, newer in enumerate(listed):
+                for older in listed[i + 1:]:
+                    assert self.date[newer][:10] >= self.date[older][:10] and \
+                        not self.beats(self.root(older), self.root(newer)), \
+                        ("past values are not listed newest first", listed)
 
-    def values(self, by_id, reworded, members):
-        """A subject's values (their last wordings), oldest first: by their day (an edit keeps its
-        original's), then by their place in that day, then by the first wording's id."""
-        return [c for _, c in sorted(((self.date[c][:10], self.place.get(c) or 0, self.first(by_id, c, members)), c)
-                                     for c in members if by_id[c]["review_status"] == "accepted" and c not in reworded)]
+    def beats(self, high, low):
+        """`high` was filed over `low`, directly or through other values (some may have left since)."""
+        seen, todo = set(), [high]
+        while todo:
+            v = todo.pop()
+            if (v, low) in self.over:
+                return True
+            if v not in seen:
+                seen.add(v)
+                todo += [lo for hi, lo in self.over if hi == v]
+        return False
+
+    def root(self, cid):
+        """The value `cid` words, by its first wording's id (an edit's original, back through the edits)."""
+        return list(self.wordings(cid))[-1]
 
     def file(self, cid):
-        """The owner's (or auto's) accept of `cid` files a new value once among its day's values: last when
-        it was proposed with no date, names one of them (`replaces`, through any wording), or the day's
-        last value was forgotten; else first, under the value that stands. A rewording keeps its place."""
+        """The owner's (or auto's) accept of `cid` files its value once among its day's values: over all of
+        them when it was proposed with no date (any wording), names one of them (`replaces`, through any
+        wording), or the day's top value was forgotten; else under all of them. Never filed again."""
         by_id = {r["id"]: r for r in _rows(self.conn)}
         reworded = {old for e, old in self.edit_of.items() if by_id[e]["review_status"] == "accepted"}
         members = next(m for m in self.subjects(by_id, reworded) if cid in m)
-        if by_id[cid]["review_status"] != "accepted":
+        value = self.root(cid)
+        if by_id[cid]["review_status"] != "accepted" or value in self.filed:
             return
-        if self.first(by_id, cid, members) != cid:  # a rewording: the new words keep the value's place
-            self.place[cid] = self.place.get(self.edit_of[cid])
-            return
+        self.filed.add(value)
         day = self.date[cid][:10]
-        mates = [c for c in self.values(by_id, reworded, members) if self.date[c][:10] == day and c != cid]
+        mates = [c for c in members if by_id[c]["review_status"] == "accepted" and c not in reworded
+                 and self.date[c][:10] == day and self.root(c) != value]
         named = set(self.replaces(cid))
-        last = (cid in self.undated or not mates or mates[-1] in self.forgotten
-                or any(w in named for m in mates for w in self.wordings(m)))
-        places = [self.place[c] for c in members if c != cid and self.place.get(c) is not None and self.date[c][:10] == day]
-        self.place[cid] = max(places, default=-1) + 1 if last else min(places, default=1) - 1
+        mate_roots = {self.root(m) for m in mates}
+        above = (any(w in self.undated for w in self.wordings(cid)) or not mates
+                 or any(m in self.forgotten and not any(self.beats(o, self.root(m)) for o in mate_roots) for m in mates)
+                 or any(w in named for m in mates for w in self.wordings(m)))
+        self.over |= {(value, m) if above else (m, value) for m in mate_roots}
 
     def wordings(self, cid):
         """`cid` and the wordings it reworded: naming any of them names the value."""
