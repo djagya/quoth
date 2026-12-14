@@ -6,12 +6,13 @@ here, behind JSON over HTTP on a Unix socket. One process serves:
 - ``GET  /v1/health``      sidecar, snapshot and ledger-queue status (503 when the snapshot is unavailable)
 - ``GET  /v1/core``        the compiled core block (published ``core.md`` when present)
 - ``POST /v1/prefetch``    accepted claims (and, on a past-intent turn, the values they replaced) + top vault evidence for a turn, pre-formatted
-- ``POST /v1/propose``     ``propose_claim``: always pending unless the auto-accept rule holds
+- ``POST /v1/propose``     ``propose_claim``: pending, or with ``auto`` and the owner's verified words, added unreviewed
 - ``POST /v1/review``      ``review_claims``: reading is free; decisions need the owner's words
 - ``POST /v1/evidence``    ``evidence_bundle``, identical to the read-only MCP tool (``include_history`` adds past values)
 - ``POST /v1/mirror``      Hermes built-in MEMORY/USER writes, kept as pending ``imported`` claims
 - ``POST /v1/view``        read-only text views for the ``/quoth`` chat command
 - ``POST /v1/episodes``    earlier chat messages: what the assistant said, or what the owner wrote
+- ``POST /v1/owner-messages`` what the owner wrote in a date range, oldest first, paged
 - ``POST /v1/ledger-view`` read-only ledger/core views for the WebUI control process, on a
   separate ``mode=ro`` connection (that process never opens the ledger file itself)
 
@@ -21,7 +22,9 @@ mode 0660 by default) can read memory and propose claims. Keep the socket's dire
 group limited to the Hermes gateway and the operator.
 
 Authorship is never taken from the caller. A claim is ``owner_statement`` only when its
-quote is found in an owner-authored message of the calling session in Hermes ``state.db``;
+quote is found in an owner-authored message in Hermes ``state.db`` (of the calling session, or
+the message its ``locator`` cites), and ``owner_note`` with ``auto`` only when its quote is in
+that note of the serving snapshot;
 review decisions likewise need an ``approval_quote`` from that session, and a review request
 must say which conversation it comes from (``context``): decisions run only in ``primary``.
 
@@ -32,6 +35,7 @@ request, 404 unknown path, 405 wrong method (with ``Allow``), 409 ``assist_busy`
 from __future__ import annotations
 
 import argparse
+from datetime import datetime, timedelta, timezone
 from concurrent.futures import Future, ThreadPoolExecutor, TimeoutError as FutureTimeout
 from http.server import BaseHTTPRequestHandler
 import json
@@ -51,8 +55,8 @@ import numpy as np
 
 from . import __version__, paths
 from .ledger import core as ledger
-from .ledger.authored import (StateDbVerifier, approval, find_authored, is_assent, is_undo,
-                              previous_authored)
+from .ledger.authored import (LOCATOR_RE, StateDbVerifier, approval, find_authored, is_assent, is_undo,
+                              message_time, previous_authored)
 from .claim_index import ClaimIndex
 from .ledger.compile import compile_core, core_freshness, publish_core, published_core
 from . import history
@@ -175,6 +179,17 @@ def _opt_bool(body: dict, key: str) -> bool | None:
     return value
 
 
+def _when(value: str | None) -> datetime | None:
+    """A date or an ISO time (UTC unless it says otherwise) from a request field."""
+    if value is None:
+        return None
+    try:
+        moment = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+    except ValueError:
+        raise SidecarError("invalid_date") from None
+    return moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
+
+
 def _ids(body: dict, *, single: bool = True) -> list[int]:
     """`ids` (a list), else a single `id` when `single`; empty when neither is given."""
     raw = body.get("ids")
@@ -188,7 +203,8 @@ def _ids(body: dict, *, single: bool = True) -> list[int]:
 
 MEMORY_HISTORY_NOTE = ("Each item is an accepted current claim (`current`) and the values it replaced"
                        " (`previous`, newest first): past values, not current facts. `valid_from` and"
-                       " `valid_to` are when memory held each one, not when it was true in the world.")
+                       " `valid_to` are when each one held: when it became true as stated by the owner's"
+                       " message or note, else when memory recorded it.")
 
 
 def _memory_item(c: dict) -> dict:
@@ -202,8 +218,9 @@ def _memory_item(c: dict) -> dict:
 
 def _claim_view(c: dict) -> dict:
     return {k: c[k] for k in ("id", "text", "kind", "origin", "authority", "review_status",
-                              "auto_accepted", "recorded_at", "reason", "supersedes",
-                              "evidence_locator", "quote_verified", "confidence") if k in c}
+                              "auto_accepted", "reviewed_at", "recorded_at", "valid_from", "valid_to",
+                              "reason", "supersedes", "superseded_by", "evidence_locator",
+                              "quote_verified", "confidence") if k in c}
 
 
 class Quoth:
@@ -267,6 +284,29 @@ class Quoth:
         if locator is None:
             raise SidecarError(f"{field}_not_found")
         return locator
+
+    def _verify(self, locator: str, quote: str) -> bool:
+        """The owner's words: a chat message in state.db (`hermes:…`), else a note in the snapshot."""
+        if LOCATOR_RE.fullmatch(locator or ""):
+            return self.state_db is not None and StateDbVerifier(self.state_db)(locator, quote)
+        return self._note_quote(locator, quote) is not None
+
+    def _note_quote(self, path: str, quote: str) -> dict | None:
+        if self.evidence is None or not hasattr(self.evidence, "quote_in_note"):
+            return None
+        from .serving import SnapshotUnavailable
+        try:
+            return self.evidence.quote_in_note(path, quote)
+        except SnapshotUnavailable as exc:
+            raise SidecarError("evidence_unavailable", 503) from exc
+
+    def _source_date(self, locator: str | None, quote: str | None) -> str | None:
+        """When the cited message was sent, or the cited note's validated writing date."""
+        if not locator:
+            return None
+        if LOCATOR_RE.fullmatch(locator):
+            return message_time(self.state_db, locator) if self.state_db else None
+        return (self._note_quote(locator, quote or "") or {}).get("note_date")
 
     def _approval(self, session_id: str, quote: str | None, action: str, n_ids: int) -> str:
         """Locator of the owner's message approving `action` in this turn (`turn_approval` rules)."""
@@ -657,7 +697,6 @@ class Quoth:
     def _log_wait(self, turn: dict, wait_started: float, budget: float) -> None:
         """Budget-wait-started event: when the turn began waiting and its effective deadline."""
         try:
-            from datetime import datetime, timedelta, timezone
             from .prefetch_log import now_iso
             deadline = datetime.now(tz=timezone.utc) + timedelta(seconds=budget)
             wait_ms = round((wait_started - turn["t0"]) * 1000, 2)
@@ -1008,14 +1047,26 @@ class Quoth:
         quote = _opt_str(body, "quote")
         agreement = _opt_str(body, "agreement_quote")
         reason = _opt_str(body, "reason")
+        cited, note_path = _opt_str(body, "locator"), _opt_str(body, "note_path")
         fields = {"text": _opt_str(body, "text") or "", "kind": _opt_str(body, "kind") or "",
                   "proposer": _opt_str(body, "proposer") or "assistant",
                   "subject_key": _opt_str(body, "subject_key") or None,
                   "supersedes": _opt_int(body, "supersedes"),
-                  "confidence": _opt_float(body, "confidence")}
+                  "confidence": _opt_float(body, "confidence"),
+                  "auto": bool(_opt_bool(body, "auto"))}
         if quote and agreement:
             raise SidecarError("quote_or_agreement")
-        if quote:
+        if (cited or note_path) and not quote:
+            raise SidecarError("quote_required")
+        if cited and note_path:
+            raise SidecarError("locator_or_note_path")
+        if note_path:
+            # The owner's notes: the quote is checked against the note in the serving snapshot.
+            locator, origin = note_path, "owner_note"
+        elif cited:
+            # A message of any of the owner's chats (from owner_messages); the ledger verifies it.
+            locator, origin = cited, "owner_statement"
+        elif quote:
             locator = self._owner_locator(session_id, quote, "quote")
             origin = "owner_statement"
         elif agreement:
@@ -1027,14 +1078,15 @@ class Quoth:
             reason = f"The owner agreed ({locator}): {reason or ''}".rstrip(": ")
         else:
             locator, origin = None, "assistant_proposal"
-        verifier = StateDbVerifier(self.state_db) if self.state_db else None
+        # When the fact became true: as given, else when the cited message or note was written.
+        valid_from = _opt_str(body, "valid_from") or self._source_date(locator, quote)
         with self.lock:
             result = ledger.propose(
                 self.conn, origin=origin, reason=reason, evidence_quote=quote or None,
-                evidence_locator=locator, verifier=verifier, **fields)
+                evidence_locator=locator, verifier=self._verify, valid_from=valid_from, **fields)
         out = {"decision": result["decision"], "auto_accepted": result["auto_accepted"],
                "claim": _claim_view(result["claim"]),
-               "closest": result["closest"]}
+               "closest": result["closest"], **({"auto_refused": result["auto_refused"]} if "auto_refused" in result else {})}
         if result["auto_accepted"]:
             # Accepted memory changed without a review: publish the core like a review would.
             core = self._republish_core()
@@ -1177,8 +1229,10 @@ class Quoth:
             except ledger.LedgerRejected as exc:
                 errors.append({"id": claim_id, "error": exc.code})
         out = {"action": action, "approval_locator": locator, "results": results, "errors": errors}
-        # Accept, edit, forget and undo_auto change accepted memory; a reject never does.
-        return self._with_core(out, bool(results) and action != "reject")
+        # Accept, edit, forget and undo_auto change accepted memory; a reject only when it drops
+        # an auto-added claim (which may bring back the value it replaced).
+        return self._with_core(out, bool(results) and (action != "reject"
+                                                       or any(r["auto_accepted"] for r in results)))
 
     def _with_core(self, reply: dict, changed: bool) -> dict:
         """The review reply, plus `core` (the republished core or its error) when memory changed."""
@@ -1342,6 +1396,25 @@ class Quoth:
             raise SidecarError("invalid_episodes_request") from exc
         self._log_tool("episode_search", body, result)
         return result
+
+    def owner_messages(self, body: dict) -> dict:
+        """`owner_messages`: what the owner wrote from `since` until before `until` (dates or ISO
+        times, UTC; `until` defaults to a day after `since`), oldest first, a page at a time. The
+        owner lane holds only owner-authored text (runtime and injected turns are never stored),
+        so each locator with a quote from its text passes `propose_claim`'s quote check."""
+        if self.owner_lane is None:
+            raise SidecarError("episodes_unconfigured", 503)
+        since = _when(_opt_str(body, "since"))
+        if since is None:
+            raise SidecarError("since_required")
+        until = _when(_opt_str(body, "until")) or since + timedelta(days=1)
+        try:
+            result = self.owner_lane.episodes.messages(
+                since.timestamp(), until.timestamp(), limit=_int(body, "limit", 20, 1, 50),
+                offset=_int(body, "offset", 0, 0, sys.maxsize))
+        except ValueError as exc:
+            raise SidecarError("invalid_episodes_request") from exc
+        return {"since": since.isoformat(), "until": until.isoformat(), **result}
 
     def _submit_lanes(self, query: str, session_id: str, k_candidates: int = 0) -> list:
         return [(lane, lane.submit(query, session_id, k_candidates)) for lane in self._lanes()]
@@ -1740,7 +1813,6 @@ def render_view(app: "Quoth", raw: str) -> str:
 
 def indexed_label(built_at: str | None) -> str | None:
     """"2026-10-28 03:12 UTC" from the manifest's UTC ISO-8601 `built_at`; None if unusable."""
-    from datetime import datetime, timezone
     if not built_at:
         return None
     try:
@@ -1767,7 +1839,7 @@ def links_fragment(hit: dict) -> str:
 CLAIMS_HEADER = "Accepted memory (current; [inferred] = your reviewed inference):"
 CLAIMS_HEADER_PAST = ("Accepted memory (current; [inferred] = your reviewed inference; an indented"
                       " \"previously\" line is a past value that a newer claim replaced, not a current fact;"
-                      " its dates are when memory held it):")
+                      " its dates are when it held):")
 
 
 def format_recall(claims: list[dict], hits: list[dict], vault_note: str | None = None,
@@ -1789,7 +1861,8 @@ def format_recall(claims: list[dict], hits: list[dict], vault_note: str | None =
                 lines.append(f"  - #{c['id']} previously ({history.span(c)}; replaced by #{c['superseded_by']},"
                              f" not current): {c['text']}{tag}")
             else:
-                lines.append(f"- #{c['id']} {c['kind']}: {c['text']}{tag}")
+                since = f" (since {c['valid_from'][:10]})" if c.get("valid_from") else ""
+                lines.append(f"- #{c['id']} {c['kind']}{since}: {c['text']}{tag}")
     if hits:
         label = indexed_label(indexed_at)
         if label is not None:
@@ -1854,7 +1927,8 @@ ROUTES = {("GET", "/v1/health"): "health", ("GET", "/v1/core"): "core",
           ("POST", "/v1/prefetch"): "prefetch", ("POST", "/v1/propose"): "propose",
           ("POST", "/v1/review"): "review", ("POST", "/v1/evidence"): "evidence_bundle",
           ("POST", "/v1/mirror"): "mirror", ("POST", "/v1/view"): "view",
-          ("POST", "/v1/episodes"): "episodes_search", ("POST", "/v1/ledger-view"): "ledger_view"}
+          ("POST", "/v1/episodes"): "episodes_search", ("POST", "/v1/owner-messages"): "owner_messages",
+          ("POST", "/v1/ledger-view"): "ledger_view"}
 ALLOWED = {path: [m for m, p in ROUTES if p == path] for _, path in ROUTES}
 # Error codes for what the HTTP parser refuses before a route runs.
 _HTTP_ERRORS = {400: "bad_request", 404: "not_found", 405: "method_not_allowed", 408: "timeout",
