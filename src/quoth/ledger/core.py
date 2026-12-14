@@ -242,9 +242,8 @@ def propose(conn: sqlite3.Connection, *, text: str, kind: str, origin: str, prop
     a claim dated after it ("dated_before_named": the owner confirms such a correction).
 
     Returns {decision, claim, closest, auto_accepted}. decision is one of
-    add | noop_duplicate | replace_pending | supersede_proposed. A `noop_duplicate` repeats a live claim: its
-    words, or its quote of the same source with its kind in any words (`_identity`); `closest` names it. One the
-    owner's verified words date earlier than the claim it repeats carries `restated`, that date (`_restate`).
+    add | noop_duplicate | replace_pending | supersede_proposed. A `noop_duplicate` the owner's verified
+    words date earlier than the claim it repeats carries `restated`, that date (`_restate`).
     """
     now = now or _now()
     text = (text or "").strip()
@@ -271,13 +270,12 @@ def propose(conn: sqlite3.Connection, *, text: str, kind: str, origin: str, prop
     elif auto:
         raise LedgerRejected("auto_needs_owner_words")  # inferences and imports always wait
     with _tx(conn):
-        same, refused = _identity(conn, normalize(text), evidence_locator, valid_from, subject_key, supersedes,
-                                  evidence_quote if verified else None, kind)
+        same, refused = _identity(conn, normalize(text), evidence_locator, valid_from, subject_key, supersedes)
         if same is not None:  # a restatement takes what an auto-add takes: verified words without a history
             restated = _restate(conn, same, valid_from or now, evidence_locator, proposer, now, origin,
                                 restate and verified and refused is None)
-            return {"decision": "noop_duplicate", "claim": _view(same), "closest": [_near(same, text)],
-                    "auto_accepted": False, **restated}
+            return {"decision": "noop_duplicate", "claim": _view(same), "closest": [], "auto_accepted": False,
+                    **restated}
         current = _current(conn)
         if supersedes is not None:
             target = conn.execute(f"SELECT * FROM claims WHERE id = ? AND {_CURRENT}", (supersedes,)).fetchone()
@@ -317,19 +315,16 @@ def propose(conn: sqlite3.Connection, *, text: str, kind: str, origin: str, prop
             _event(conn, old, "expired_latest_wins", proposer, now, by=claim_id)
             # Not the owner's decision: copies dropped in its favour return to review.
             _restore_duplicates_of(conn, old, proposer, now, None)
-        closest = sorted((_near(r, text) for r in current if r["id"] not in replaced_pending),
-                         key=lambda c: (-c["similarity"], c["id"]))
+        closest = sorted(
+            ({"id": r["id"], "text": r["text"], "kind": r["kind"], "review_status": r["review_status"],
+              "authority": AUTHORITY[r["origin"]], "similarity": round(similarity(text, r["text"]), 3)}
+             for r in current if r["id"] not in replaced_pending),
+            key=lambda c: (-c["similarity"], c["id"]))
         closest = [c for c in closest if c["similarity"] >= SIMILAR_MIN][:3]
         if auto:
             _accept(conn, claim_id, "auto", now, None, auto=True)
     return {"decision": decision, "claim": get(conn, claim_id), "closest": closest,
             "auto_accepted": bool(auto), **({"auto_refused": refused} if refused else {})}
-
-
-def _near(row, text) -> dict:
-    """A claim as a proposal's reply lists it among the `closest`."""
-    return {"id": row["id"], "text": row["text"], "kind": row["kind"], "review_status": row["review_status"],
-            "authority": AUTHORITY[row["origin"]], "similarity": round(similarity(text, row["text"]), 3)}
 
 
 def parse_time(value: str) -> datetime:
@@ -531,42 +526,27 @@ def _settle(conn, claim_id, actor, now, **detail) -> list[int]:
     return restored
 
 
-def _identity(conn, key, locator, valid_from, subject_key, supersedes, quote, kind) -> tuple[sqlite3.Row | None, str | None]:
-    """What a proposal (normalized words `key`, source `locator`, `kind`, and `quote` when it is the owner's verified
-    words from that source) restates, in one lookup over all claims: (live claim, None) is a no-op that may restate
-    its date, (live claim, "has_history") one that may not: these words or this source have a history; (None, reason)
-    stays pending (docs/LEDGER.md, "The same fact again"). A live claim whose verified quote of the same source
-    is the same in any words is the same fact; of another kind it waits ("same_source"), and a correction naming
-    that claim (through the owner's edits) is no repeat."""
+def _identity(conn, key, locator, valid_from, subject_key, supersedes) -> tuple[sqlite3.Row | None, str | None]:
+    """What a proposal (normalized words `key`, source `locator`) restates, in one lookup over all claims:
+    (live claim, None) is a no-op that may restate its date, (live claim, "has_history") one that may not: these
+    words or this source have a history; (None, reason) stays pending (docs/LEDGER.md, "The same fact again")."""
     rows = conn.execute(f"SELECT *, {_CURRENT} AS cur, review_status = 'accepted' AND NOT {_FORGOTTEN}"
                         f" OR review_status = 'pending' AND {_CURRENT} AS live FROM claims").fetchall()
     by_id, cited = {r["id"]: r for r in rows}, [r for r in rows if locator and r["evidence_locator"] == locator]
-    quoted = normalize(quote) if quote else None
-    removed, same, sourced = False, None, None
-
-    def worded(row):  # the claim the owner's edits word this value as now
+    removed, same = False, None
+    for match in (r for r in rows if normalize(r["text"]) == key or locator and r["evidence_locator"] == locator):
+        row = match
         while (edit := by_id.get(row["superseded_by"])) and edit["supersedes"] == row["id"] \
                 and edit["proposer"] == "review_edit" and edit["review_status"] == "accepted":
-            row = edit
-        return row
-    target = worded(by_id[supersedes]) if supersedes in by_id else None
-    for match in (r for r in rows if normalize(r["text"]) == key or locator and r["evidence_locator"] == locator):
-        row = worded(match)
+            row = edit  # the owner's edit words the same value anew
         if same is None and row["live"] and normalize(match["text"]) == key \
                 and (match["cur"] or valid_from and _day(row["valid_from"]) == _day(valid_from)):
             same = row
-        if row["live"] and quoted and match["evidence_locator"] == locator and match["quote_verified"] and (target is None or row["id"] != target["id"]) \
-                and (sourced is None or sourced["kind"] != kind) and normalize(match["evidence_quote"] or "") == quoted:
-            sourced = row  # the same quote of the same source: one of that kind first
         removed = removed or row is not match or not match["live"]  # anything but a live value
     if same is not None:
         return same, "has_history" if removed else None
-    if sourced is not None and sourced["kind"] == kind:  # the same fact in other words or another language: never a second memory
-        return sourced, "has_history" if removed else None
     if removed:
         return None, "has_history"  # these words or this source have a history: the owner decides
-    if sourced is not None:
-        return None, "same_source"  # the same quote as another kind: the owner tells which
     if supersedes is None and subject_key and valid_from and any(
             r["live"] and r["subject_key"] == subject_key and _day(r["valid_from"]) == _day(valid_from) for r in cited):
         return None, "same_source"  # a second value or a rewording: the owner tells which
@@ -1428,6 +1408,19 @@ def accepted_current(conn) -> list[tuple[int, str]]:
     """(id, text) of every claim that recall may serve."""
     return [(r[0], r[1]) for r in conn.execute(
         f"SELECT id, text FROM claims WHERE review_status = 'accepted' AND {_CURRENT} ORDER BY id")]
+
+
+def cited_by(conn, locators: Iterable[str]) -> dict[str, list[dict]]:
+    """Per locator, the live claims (current or pending: not rejected, expired, forgotten, replaced or
+    reworded away) whose `evidence_locator` it is: [{id, text, kind, review_status}], oldest first."""
+    locators = list(dict.fromkeys(locators))
+    out: dict[str, list[dict]] = {loc: [] for loc in locators}
+    rows = conn.execute(
+        f"SELECT id, text, kind, review_status, evidence_locator FROM claims WHERE {_CURRENT}"
+        f" AND evidence_locator IN ({','.join('?' * len(locators))}) ORDER BY id", locators)
+    for r in rows:
+        out[r["evidence_locator"]].append({k: r[k] for k in ("id", "text", "kind", "review_status")})
+    return out
 
 
 def servable(conn, claim_ids: Iterable[int]) -> list[dict]:

@@ -1480,21 +1480,29 @@ class Quoth:
         """`owner_messages`: what the owner wrote from `since` until before `until` (dates or ISO
         times, UTC; `until` defaults to a day after `since`), oldest first, a page at a time, read
         from state.db with the quote check's rules (`authored.owner_messages`): each locator with
-        a quote from its text passes `propose_claim`'s quote check. With `locator`, that one message, whole."""
+        a quote from its text passes `propose_claim`'s quote check. With `locator`, that one message, whole.
+        Each message lists the live claims already taken from it (`cited_by`)."""
         if self.state_db is None:
             raise SidecarError("state_db_unconfigured", 503)
         if locator := _opt_str(body, "locator"):  # an empty one is no locator: the date range
             message = owner_message(self.state_db, locator)
             if message is None:
                 raise SidecarError("message_not_found", 404)
-            return {"messages": [message]}
+            return {"messages": self._cited([message])}
         since = _when(_opt_str(body, "since"))
         if since is None:
             raise SidecarError("since_required")
         until = _when(_opt_str(body, "until")) or since + timedelta(days=1)
         result = owner_messages(self.state_db, since.timestamp(), until.timestamp(),
                                 limit=_int(body, "limit", 20, 1, 50), offset=_int(body, "offset", 0, 0, sys.maxsize))
-        return {"since": since.isoformat(), "until": until.isoformat(), **result}
+        return {"since": since.isoformat(), "until": until.isoformat(),
+                **result, "messages": self._cited(result["messages"])}
+
+    def _cited(self, messages: list[dict]) -> list[dict]:
+        """Each message with `cited_by`: the live claims that cite it (one ledger query for the page)."""
+        with self.lock:
+            cited = ledger.cited_by(self.conn, [m["locator"] for m in messages])
+        return [m | {"cited_by": cited[m["locator"]]} for m in messages]
 
     def _submit_lanes(self, query: str, session_id: str, k_candidates: int = 0) -> list:
         return [(lane, lane.submit(query, session_id, k_candidates)) for lane in self._lanes()]

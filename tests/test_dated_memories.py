@@ -42,9 +42,9 @@ def conn(tmp_path):
 
 def _fact(conn, text, valid_from=None, *, key="city", auto=True, now=NOW, kind="identity", accept=False,
           loc=None, supersedes=None):
-    # Each fact comes from its own message unless `loc` names the one it shares, and quotes its own words.
+    # Each fact comes from its own message unless `loc` names the one it shares.
     out = core.propose(conn, text=text, kind=kind, origin="owner_statement", proposer="job",
-                       evidence_quote=text, evidence_locator=loc or f"hermes:tg1:{text}",
+                       evidence_quote="quoted words", evidence_locator=loc or f"hermes:tg1:{text}",
                        verifier=lambda loc, q: True, subject_key=key, valid_from=valid_from,
                        auto=auto, now=now, supersedes=supersedes)
     if accept:
@@ -481,7 +481,7 @@ def test_a_cited_message_of_another_chat_verifies_and_dates_the_memory(app):
     claim = out["claim"]
     assert out["auto_accepted"] and claim["origin"] == "owner_statement" and claim["quote_verified"] == 1
     assert claim["valid_from"] == "2025-12-06T05:46:40.000Z" == message_time(app.state_db, "hermes:tg1:1")
-    given = _propose(app, text="Ari lives in Quendorf since March.", quote="Quendorf at the start of March",
+    given = _propose(app, text="Ari lives in Quendorf since March.", quote="moved to Quendorf",
                      locator="hermes:tg1:1", valid_from="2025-03-01")
     assert given["claim"]["valid_from"] == "2025-03-01T00:00:00.000Z"
     for bad in ("hermes:cron1:4", "hermes:tg2:5", "hermes:tg1:2"):  # a scheduled run, an injected turn, the assistant
@@ -512,7 +512,7 @@ def test_a_note_without_a_checked_date_needs_valid_from_to_auto_add(app):
         _propose(app, **body, auto=True)  # never "since today", which could replace a newer memory
     dated = _propose(app, **body, auto=True, valid_from="2026-10-02")
     assert dated["auto_accepted"] and dated["claim"]["valid_from"] == "2026-10-02T00:00:00.000Z"
-    waits = _propose(app, **body | {"text": "The shed roof leaks again.", "quote": "Rain again, and the shed roof leaks"})
+    waits = _propose(app, **body | {"text": "The shed roof leaks again."})
     assert waits["claim"]["review_status"] == "pending" and waits["claim"]["valid_from"] is None
 
 
@@ -596,7 +596,10 @@ def test_the_nightly_job_flow_through_the_plugin(app, monkeypatch, tmp_path):
         review = json.loads(p.handle_tool_call("review_claims", {"action": "digest", "bucket": "unreviewed"}))
         assert review["unreviewed"] == 1 and review["group"]["items"][0]["since"] == "2025-12-07"
         whole = json.loads(p.handle_tool_call("owner_messages", {"locator": message["locator"]}))
-        assert whole["ok"] and whole["messages"] == [message | {"truncated": False}]
+        assert message["cited_by"] == []  # listed before the proposal
+        assert whole["ok"] and whole["messages"] == [message | {"truncated": False, "cited_by": [
+            {"id": out["claim"]["id"], "text": "Ari's sister Mira lives in Brask.", "kind": "person",
+             "review_status": "accepted"}]}]
     finally:
         server.shutdown()
         server.server_close()
@@ -1018,11 +1021,11 @@ def test_an_older_dated_proposal_does_not_expire_an_undated_pending_claim(conn):
 def test_a_value_dated_earlier_than_the_current_one_says_it_landed_as_history(app, monkeypatch):
     _propose(app, text="Ari lives in Zanzibar.", quote="moved to Quendorf", locator="hermes:tg1:1", auto=True,
              valid_from="2026-09-01", subject_key="city")
-    late = _propose(app, text="Ari lived in Brask.", quote="I moved to Quendorf", locator="hermes:tg1:1", auto=True,
+    late = _propose(app, text="Ari lived in Brask.", quote="moved to Quendorf", locator="hermes:tg1:1", auto=True,
                     valid_from="2026-02-01", subject_key="city")
     assert late["decision"] == "supersede_proposed" and late["claim"]["review_status"] == "accepted"
     assert late["claim"]["current"] is False
-    newer = _propose(app, text="Ari lives in Ostrava.", quote="Quendorf at the start", locator="hermes:tg1:1", auto=True,
+    newer = _propose(app, text="Ari lives in Ostrava.", quote="moved to Quendorf", locator="hermes:tg1:1", auto=True,
                      valid_from="2026-11-01", subject_key="city")
     assert newer["claim"]["current"] is True
     plugin = _load_plugin(monkeypatch, REPO / "hermes_plugin" / "quoth")
@@ -1397,7 +1400,6 @@ def test_owner_messages_redacts_credentials_and_a_quote_of_the_redacted_text_is_
     assert ok["auto_accepted"]
 
 
-
 def _owner_says(app, message_id, text, ts=1_765_600_000.0):
     db = sqlite3.connect(app.state_db)
     db.execute("INSERT INTO messages(id, session_id, role, active, compacted, timestamp, content) VALUES (?,?,?,?,?,?,?)",
@@ -1407,37 +1409,36 @@ def _owner_says(app, message_id, text, ts=1_765_600_000.0):
     return f"hermes:tg1:{message_id}"
 
 
-def test_the_nightly_rewording_of_a_quote_sera_cited_in_chat_is_a_no_op(app):
-    # Sera proposes in the chat, in English; the nightly job re-reads the message and proposes it again in Russian.
-    locator = _owner_says(app, 20, "Я переехал в Квендорф в марте.")
-    sera = _propose(app, text="Ari moved to Quendorf in March.", quote="переехал в Квендорф в марте.", session_id="tg1",
-                    auto=True, subject_key="city")
-    assert sera["auto_accepted"] and sera["claim"]["evidence_locator"] == locator
-    rows = app.conn.execute("SELECT count(*) FROM claims").fetchone()[0]
-    nightly = _propose(app, text="Ари живёт в Квендорфе с марта.", quote="переехал в  Квендорф в марте", locator=locator,
-                       auto=True, subject_key="home")
-    assert nightly["decision"] == "noop_duplicate" and nightly["claim"]["id"] == sera["claim"]["id"]
-    assert [c["id"] for c in nightly["closest"]] == [sera["claim"]["id"]] and "restated" not in nightly
-    assert app.conn.execute("SELECT count(*) FROM claims").fetchone()[0] == rows
+def _day(app):
+    return app.owner_messages({"since": "2025-12-06", "until": "2025-12-09"})["messages"]
 
 
-def test_the_same_quote_as_another_kind_waits_for_review(app):
-    locator = _owner_says(app, 20, "Я переехал в Квендорф в марте.")
-    first = _propose(app, text="Ari moved to Quendorf in March.", quote="переехал в Квендорф", locator=locator,
-                     auto=True)
-    other = _propose(app, text="Ари нравится Квендорф.", kind="preference", quote="переехал в Квендорф",
-                     locator=locator, auto=True)
-    assert other["decision"] != "noop_duplicate" and other["claim"]["id"] != first["claim"]["id"]
-    assert not other["auto_accepted"] and other["auto_refused"] == "same_source"
-    assert other["claim"]["review_status"] == "pending" and core.get(app.conn, first["claim"]["id"])["current"]
+def test_a_message_lists_the_live_claims_that_cite_it(app):
+    # Sera took a fact from the message in chat; the nightly job reading it sees that claim and nothing else.
+    sera = _propose(app, text="Ari moved to Quendorf.", quote="moved to Quendorf", locator="hermes:tg1:1", auto=True)
+    by_locator = {m["locator"]: m["cited_by"] for m in _day(app)}
+    taken = {"id": sera["claim"]["id"], "text": "Ari moved to Quendorf.", "kind": "identity",
+             "review_status": "accepted"}
+    assert by_locator["hermes:tg1:1"] == [taken]
+    assert by_locator["hermes:tg2:3"] == by_locator["hermes:tg2:6"] == []  # nobody cited these
+    assert app.owner_messages({"locator": "hermes:tg1:1"})["messages"][0]["cited_by"] == [taken]
+    pending = _propose(app, text="Ari likes Quendorf.", kind="preference", quote="at the start of March",
+                       locator="hermes:tg1:1")
+    assert [(c["id"], c["review_status"]) for c in _day(app)[0]["cited_by"]] == [
+        (sera["claim"]["id"], "accepted"), (pending["claim"]["id"], "pending")]
 
 
-def test_a_second_quote_from_one_page_still_auto_adds(conn):
-    page = "Morning Pages/2026-12-13.md"
-    cello = _fact(conn, "Plays the cello.", "2026-12-13", key="hobby", loc=page)
-    rye = _fact(conn, "Likes rye bread.", "2026-12-13", key=None, loc=page)
-    assert cello["auto_accepted"] and rye["auto_accepted"] and "auto_refused" not in rye
-    assert rye["claim"]["id"] != cello["claim"]["id"]
+def test_a_rejected_forgotten_or_reworded_claim_is_not_cited_by(app):
+    first = _propose(app, text="Ari moved to Quendorf.", quote="moved to Quendorf", locator="hermes:tg1:1", auto=True)
+    other = _propose(app, text="Ari likes Quendorf.", kind="preference", quote="at the start of March",
+                     locator="hermes:tg1:1")
+    core.reject(app.conn, other["claim"]["id"])
+    assert [c["id"] for c in _day(app)[0]["cited_by"]] == [first["claim"]["id"]]
+    worded = core.edit(app.conn, first["claim"]["id"], text="Ari lives in Quendorf.")
+    assert [c["id"] for c in _day(app)[0]["cited_by"]] == [worded["id"]]  # the old wording is gone
+    core.forget(app.conn, worded["id"], "wrong")
+    assert _day(app)[0]["cited_by"] == []
+    assert app.owner_messages({"locator": "hermes:tg1:1"})["messages"][0]["cited_by"] == []
 
 
 def test_a_long_message_is_read_whole_by_its_locator(app):
@@ -1454,53 +1455,6 @@ def test_a_long_message_is_read_whole_by_its_locator(app):
     for bad in ("hermes:tg1:2", "hermes:tg2:5", "hermes:cron1:4", "hermes:tg1:99", "not-a-locator"):
         with pytest.raises(sidecar.SidecarError, match="message_not_found"):
             app.owner_messages({"locator": bad})
-
-
-def test_the_nightly_rewording_restates_the_date_the_owner_gave(app):
-    # Sera stores "since 2019" at the message time (no date); the nightly job words it again with the year.
-    locator = _owner_says(app, 22, "I have lived in Berlin since 2019.")
-    sera = _propose(app, text="Ari lives in Berlin.", quote="lived in Berlin since 2019", session_id="tg1", auto=True)
-    assert sera["auto_accepted"]
-    night = _propose(app, text="Ари живёт в Берлине с 2019 года.", quote="lived in  Berlin since 2019", locator=locator,
-                     valid_from="2019-01-01")
-    assert night["decision"] == "noop_duplicate" and night["claim"]["id"] == sera["claim"]["id"]
-    assert night["restated"] == "2019-01-01T00:00:00.000Z"
-    assert [c["id"] for c in night["closest"]] == [sera["claim"]["id"]]
-
-
-def test_the_nightly_rewording_restates_nothing_when_the_source_has_a_history(app):
-    locator = _owner_says(app, 22, "I have lived in Berlin since 2019. I like tea.")
-    sera = _propose(app, text="Ari lives in Berlin.", quote="lived in Berlin since 2019", session_id="tg1", auto=True)
-    tea = _propose(app, text="Ari likes tea.", quote="I like tea", session_id="tg1", auto=True, subject_key="drink")
-    core.reject(app.conn, tea["claim"]["id"])  # the owner removed something from this message
-    night = _propose(app, text="Ари живёт в Берлине.", quote="lived in Berlin since 2019", locator=locator,
-                     valid_from="2019-01-01")
-    assert night["decision"] == "noop_duplicate" and night["claim"]["id"] == sera["claim"]["id"]
-    assert "restated" not in night
-
-
-def test_a_correction_citing_the_quote_of_the_claim_it_replaces_is_no_repeat(app):
-    # "My daughter turns 6 next week": Sera stored "is 5"; the correction cites the same words and names that claim.
-    locator = _owner_says(app, 23, "My daughter turns 6 next week.")
-    old = _propose(app, text="Owner's daughter is 5.", quote="daughter turns 6 next week", session_id="tg1",
-                   auto=True, subject_key="daughter_age")
-    fix = _propose(app, text="Owner's daughter turns 6 next week.", quote="daughter turns 6 next week", locator=locator,
-                   supersedes=old["claim"]["id"], subject_key="daughter_age", valid_from="2025-12-20")
-    assert fix["decision"] == "supersede_proposed" and fix["claim"]["supersedes"] == old["claim"]["id"]
-    assert fix["claim"]["id"] != old["claim"]["id"]
-
-
-def test_two_commitments_under_one_agreement_are_two_proposals(app):
-    _owner_says(app, 24, "yes, do both of those")
-    first = _propose(app, text="Sera will book the dentist.", kind="project_state", agreement_quote="do both of those",
-                     session_id="tg1")
-    second = _propose(app, text="Sera will renew the passport.", kind="project_state", agreement_quote="do both of those",
-                      session_id="tg1")
-    assert second["decision"] != "noop_duplicate" and second["claim"]["id"] != first["claim"]["id"]
-    assert first["claim"]["review_status"] == second["claim"]["review_status"] == "pending"
-    # The owner's own words of that quote are not a repeat of the assistant's pending proposals.
-    own = _propose(app, text="Ari wants both done.", kind="project_state", quote="do both of those", session_id="tg1")
-    assert own["decision"] != "noop_duplicate" and own["claim"]["origin"] == "owner_statement"
 
 
 def test_an_empty_locator_is_no_locator_for_owner_messages(app):
@@ -1818,6 +1772,6 @@ def test_words_the_owner_dropped_never_restate_a_date(conn):
 def test_a_restatement_counts_as_a_re_proposal_in_health(conn):
     _quendorf_since_september(conn)
     _fact(conn, "Lives in Quendorf.", "2026-05-01")
-    _fact(conn, "Lives in Brask.", "2026-03-01", loc="hermes:page:2026-03-01")  # a past value of another day: added
+    _fact(conn, "Lives in Brask.", "2026-03-01")  # Brask is a past value: no match, a pending claim (has_history)
     _fact(conn, "Lives in Quendorf.", "2026-10-01")
     assert core.health(conn, now=NOW)["last_7d"]["re_proposed"] == 2
