@@ -1441,6 +1441,18 @@ def test_a_rejected_forgotten_or_reworded_claim_is_not_cited_by(app):
     assert app.owner_messages({"locator": "hermes:tg1:1"})["messages"][0]["cited_by"] == []
 
 
+def test_a_value_a_later_one_replaced_is_still_cited_by_its_message(app):
+    # A backfilled or older fact becomes a past value; a re-read of its message must still see it taken.
+    first = _propose(app, text="Ari lives in Quendorf.", quote="moved to Quendorf", locator="hermes:tg1:1",
+                     subject_key="home", auto=True)
+    later = core.propose(app.conn, text="Ari lives in Ostrava.", kind="identity", origin="owner_statement",
+                         proposer="t", evidence_quote="moved to Ostrava", evidence_locator="hermes:tg9:1",
+                         verifier=lambda *_: True, subject_key="home",
+                         supersedes=first["claim"]["id"], valid_from="2026-12-01", auto=True)
+    assert later["auto_accepted"] and core.get(app.conn, first["claim"]["id"])["superseded_by"] == later["claim"]["id"]
+    assert [c["id"] for c in _day(app)[0]["cited_by"]] == [first["claim"]["id"]]
+
+
 def test_a_long_message_is_read_whole_by_its_locator(app):
     # A voice-note transcript runs past the list's 4,000 characters; by its locator it comes whole, redacted.
     long = "Я переехал в Квендорф. " * 300 + "password: hunter2xyz99 and the end."
