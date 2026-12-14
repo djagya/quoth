@@ -321,12 +321,24 @@ _FORGOTTEN = "(forget_reason IS NOT NULL OR (valid_to IS NOT NULL AND superseded
 # An accepted claim the owner changed since: forgot it, or reworded it (an accepted edit).
 _CHANGED = (f"({_FORGOTTEN} OR EXISTS (SELECT 1 FROM claims e WHERE e.supersedes = claims.id"
             " AND e.proposer = 'review_edit' AND e.review_status = 'accepted'))")
-# The claims of one subject: linked by `supersedes` (an edit, an explicit replacement) or
-# sharing a `subject_key`, transitively.
-_SUBJECT = ("WITH RECURSIVE subject(id) AS (SELECT ? UNION SELECT c.id FROM subject"
-            " JOIN claims s ON s.id = subject.id JOIN claims c ON c.id = s.supersedes"
-            f" OR c.supersedes = s.id OR c.subject_key = s.subject_key)"
+# The claims that join others into a subject: accepted and not forgotten (past values and old
+# wordings too), or a pending wording the owner's accepted edit replaced. A pending claim waits for
+# the owner, and a rejected, expired or forgotten one joins nothing: its link has no effect.
+_STANDING = (f"SELECT id FROM claims WHERE review_status = 'accepted' AND NOT {_FORGOTTEN}"
+             " OR EXISTS (SELECT 1 FROM claims e WHERE e.supersedes = claims.id"
+             " AND e.proposer = 'review_edit' AND e.review_status = 'accepted')")
+# The claims of one subject: linked by `supersedes` (an edit, an explicit replacement) or sharing
+# a `subject_key`, through claims that stand. The claim asked about always follows its own links
+# (a proposal finds the subject it would join).
+_SUBJECT = (f"WITH RECURSIVE standing(id) AS ({_STANDING}), subject(id) AS (SELECT ?1 UNION SELECT c.id"
+            " FROM subject JOIN claims s ON s.id = subject.id AND (s.id = ?1 OR s.id IN standing)"
+            " JOIN claims c ON c.id = s.supersedes OR c.supersedes = s.id OR c.subject_key = s.subject_key)"
             f" SELECT claims.*, {_FORGOTTEN} AS forgotten FROM claims JOIN subject USING (id)")
+# Where `_settle` starts: the claim if it stands, and each standing claim it links to directly
+# (a claim that left memory joins nothing now: each subject it joined settles on its own).
+_SETTLE_FROM = (f"WITH standing(id) AS ({_STANDING}) SELECT c.id FROM claims s JOIN claims c ON c.id = s.id"
+                " OR c.id = s.supersedes OR c.supersedes = s.id OR c.subject_key = s.subject_key"
+                " WHERE s.id = ? AND c.id IN standing ORDER BY c.id <> s.id, c.id")
 
 
 def _subject(conn, claim_id) -> list[sqlite3.Row]:
@@ -366,26 +378,31 @@ def _settle(conn, claim_id, actor, now, **detail) -> list[int]:
     The one place that decides them, after every change: the newest value (`_values`) is
     current, unless the owner forgot it; each older one ends where the next begins
     (`superseded_by` = the next value's first wording); an edited wording points at its edit.
-    Forgotten claims are left as they are. Returns the claims that became current again.
+    Forgotten claims are left as they are. A claim that no longer stands (`_STANDING`) joins
+    nothing: each subject it linked settles on its own. Returns the claims that became current again.
     """
-    rows = _subject(conn, claim_id)
-    values, rewordings = _values(rows)
-    want = {old: (edit["id"], edit["valid_from"]) for old, edit in rewordings.items()}
-    for (_, _, row), newer in zip(values, [*values[1:], None]):
-        if not row["forgotten"]:
-            want[row["id"]] = (newer[1], newer[0]) if newer else (None, None)
-    restored = []
-    for row in rows:
-        if row["id"] not in want or (row["superseded_by"], row["valid_to"]) == want[row["id"]]:
+    restored, done = [], set()
+    for (start,) in conn.execute(_SETTLE_FROM, (claim_id,)).fetchall():
+        if start in done:
             continue
-        by, until = want[row["id"]]
-        conn.execute("UPDATE claims SET superseded_by = ?, valid_to = ?, superseded_at = ? WHERE id = ?",
-                     (by, until, now if by else None, row["id"]))
-        if by is None:
-            _event(conn, row["id"], "restored", actor, now, **detail)
-            restored.append(row["id"])
-        else:
-            _event(conn, row["id"], "superseded", actor, now, by=by)
+        rows = _subject(conn, start)
+        done.update(r["id"] for r in rows)
+        values, rewordings = _values(rows)
+        want = {old: (edit["id"], edit["valid_from"]) for old, edit in rewordings.items()}
+        for (_, _, row), newer in zip(values, [*values[1:], None]):
+            if not row["forgotten"]:
+                want[row["id"]] = (newer[1], newer[0]) if newer else (None, None)
+        for row in rows:
+            if row["id"] not in want or (row["superseded_by"], row["valid_to"]) == want[row["id"]]:
+                continue
+            by, until = want[row["id"]]
+            conn.execute("UPDATE claims SET superseded_by = ?, valid_to = ?, superseded_at = ? WHERE id = ?",
+                         (by, until, now if by else None, row["id"]))
+            if by is None:
+                _event(conn, row["id"], "restored", actor, now, **detail)
+                restored.append(row["id"])
+            else:
+                _event(conn, row["id"], "superseded", actor, now, by=by)
     return restored
 
 
@@ -754,7 +771,8 @@ def _reopen(conn, claim_id, actor, now, **detail) -> list[int]:
                      " WHERE id = ?", (target,))
         _event(conn, target, "restored", actor, now, **detail)
         restored.append(target)
-    return restored + _settle(conn, claim_id, actor, now, **detail)
+    # A pending claim an undone edit had reworded joins nothing again: the subjects it linked settle too.
+    return restored + [r for cid in (claim_id, *restored) for r in _settle(conn, cid, actor, now, **detail)]
 
 
 def expirable(conn, max_age_days: float = 30, now: str | None = None) -> list[int]:

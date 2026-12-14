@@ -887,6 +887,49 @@ def test_an_explicit_replacement_keeps_its_own_subject_key(conn, target_key):
     assert standing == ["Lives in Paris."]
 
 
+def _bridge(conn, *, auto):
+    """An older keyless memory, the job subject's value, and a job value that names the keyless one as
+    the claim it replaces: while it stands, the three are one subject."""
+    brask = _fact(conn, "Lives in Brask.", "2026-12-01", key=None)["claim"]["id"]
+    _fact(conn, "Works at Ember.", "2026-12-02", key="job")
+    return brask, _fact(conn, "Works at Fennel.", "2026-12-03", key="job", supersedes=brask, auto=auto)["claim"]["id"]
+
+
+def _accepted_now(conn):
+    return sorted(r["text"] for r in core._current(conn) if r["review_status"] == "accepted")
+
+
+@pytest.mark.parametrize("remove", [_drop, _undo_auto], ids=["drop", "undo_auto"])
+def test_a_removed_replacement_joins_its_two_subjects_no_more(conn, remove):
+    _, fennel = _bridge(conn, auto=True)
+    assert _accepted_now(conn) == ["Works at Fennel."]
+    remove(conn, fennel)
+    assert _accepted_now(conn) == ["Lives in Brask.", "Works at Ember."]
+    _fact(conn, "Works at Grove.", "2026-12-05", key="job")  # the job subject's next value
+    assert _accepted_now(conn) == ["Lives in Brask.", "Works at Grove."]
+
+
+@pytest.mark.parametrize("leave", ["waits", "expires", "dropped"])
+def test_a_pending_replacement_joins_nothing(conn, leave):
+    _, fennel = _bridge(conn, auto=False)
+    if leave == "expires":
+        assert core.expire_pending(conn, now="2027-01-20T09:00:00.000Z") == [fennel]
+    elif leave == "dropped":
+        _drop(conn, fennel)
+    _fact(conn, "Works at Grove.", "2026-12-05", key="job")
+    assert _accepted_now(conn) == ["Lives in Brask.", "Works at Grove."]
+
+
+def test_the_owners_edit_of_a_pending_replacement_joins_until_it_is_undone(conn):
+    _, fennel = _bridge(conn, auto=False)
+    core.edit(conn, fennel, text="Works at Fennel Ltd.", now=NOW, batch="hermes:tg1:88")
+    assert _accepted_now(conn) == ["Works at Fennel Ltd."]  # the owner's edit accepts the link
+    core.undo_batch(conn, "hermes:tg1:88", now=NOW)
+    assert _accepted_now(conn) == ["Lives in Brask.", "Works at Ember."]
+    _fact(conn, "Works at Grove.", "2026-12-05", key="job")
+    assert _accepted_now(conn) == ["Lives in Brask.", "Works at Grove."]
+
+
 def _accepted_by_0_19(conn, text, said, accepted, *, edit_of=None):
     """A claim as quoth 0.19 left it: no date given, so its `_accept` dated it by the accept event's instant."""
     cid = conn.execute(
