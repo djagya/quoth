@@ -162,12 +162,69 @@ def test_fusion_adds_word_bonuses_to_cosine_falling_off_with_rank(monkeypatch):
     assert lists == {1: ["dense"], 2: ["dense", "bm25"], 3: ["dense", "bm25"], 5: ["trigram"], 4: ["named"]}
 
 
-def test_one_word_never_names_a_note():
-    assert not retrieval.is_name("plan") and not retrieval.is_name("garden") and not retrieval.is_name("2026")
-    assert retrieval.is_name("voice guide") and retrieval.is_name("2026 01 01") and retrieval.is_name("rtx 5090")
-    names = {"voice guide": frozenset({"V.md"}), "garden plan": frozenset({"G.md"})}
+def test_only_a_phrase_or_a_letters_and_digits_token_names_a_note():
+    for name in ("plan", "garden", "2026"):  # a plain word or a year
+        assert not retrieval.is_name(name)
+    for name in ("voice guide", "2026 01 01", "rtx 5090", "rtx5090", "h100", "qwen3"):
+        assert retrieval.is_name(name)
+    names = {"voice guide": frozenset({"V.md"}), "garden plan": frozenset({"G.md"}), "h100": frozenset({"H.md"})}
     assert retrieval.named_paths(names, "Where is the Voice-guide?") == {"V.md"}
     assert retrieval.named_paths(names, "gardener plans") == set()  # whole words only
+    assert retrieval.named_paths(names, "what did the H100 cost") == {"H.md"}
+
+
+# Model-number titles (one token, letters and digits) in a question whose other words fill
+# dense's top hits with look-alikes: the 0.19.2 class again, with the one-word-title case.
+MODEL_NAMES = {
+    "HARDWARE/RTX5090.md": "# RTX5090\n\nBought in March; 32 GB, 575 W, needs the bigger case.\n",
+    "HARDWARE/H100.md": "# H100\n\nRented by the hour for the training run; 80 GB.\n",
+    "MONEY/Purchases.md": "# Purchases\n\nHow much did the monitor cost? The desk cost less than the chair.\n",
+    "MONEY/Receipts.md": "# Receipts\n\nThe keyboard cost little. How much did the cable cost?\n",
+    "MONEY/Budget.md": "# Budget\n\nThe whole setup cost more than planned; how much was left?\n",
+}
+
+
+@pytest.mark.parametrize("query, note", [("how much did the RTX5090 cost", "HARDWARE/RTX5090.md"),
+                                         ("how much did the H100 cost", "HARDWARE/H100.md")])
+def test_a_one_token_model_title_is_found_where_dense_misses_it(tmp_path, query, note):
+    snap = _snapshot(write_vault(tmp_path / "vault", {**NOTES, **EXTRA, **MODEL_NAMES}), tmp_path / "snap.db")
+    found = {}
+    for mode in D.RETRIEVAL_MODES:
+        ev = ReadOnlyEvidence(ServingSnapshot(str(snap)), retrieval=mode)
+        try:
+            found[mode] = _paths(ev.bundle(query, 2, "hash-ngram", purpose="prefetch", with_scores=True))
+        finally:
+            ev.snapshot.close()
+    assert note not in found["dense"]  # the miss is real
+    assert found["hybrid"][0] == note
+
+
+# Two notes that hold the question's words next to a short note whose cosine is clearly
+# lower: equal-weight RRF lets the word lists lift the weak ones over a strong match.
+WORD_MATCHES = {
+    "FOOD/Starter notes.md": "# Starter notes\n\nFeed the starter twice a day; the starter doubles in about"
+                             " six hours before baking.\n",
+    "FOOD/Bread log.md": "# Bread log\n\nHow long does the sourdough starter need before baking?"
+                         " Usually six hours after feeding.\n",
+    "FOOD/Pantry.md": "# Pantry\n\nFlour, salt, yeast, sourdough jar on the shelf.\n",
+    "FOOD/Soup.md": "# Soup\n\nStarter course: soup. Baking tray not needed.\n",
+}
+
+
+def test_a_word_match_never_lifts_a_weak_cosine_hit_over_a_strong_one(tmp_path):
+    """Fails on equal-weight RRF fusion (main before this change), which ranks Pantry (cosine
+    0.26) and Soup (0.36) above Starter notes (0.51) because the word lists put them first."""
+    snap = _snapshot(write_vault(tmp_path / "vault", {"PROJECTS/Voice/Overview.md": EXTRA["PROJECTS/Voice/Overview.md"],
+                                                      **WORD_MATCHES}), tmp_path / "snap.db")
+    ev = ReadOnlyEvidence(ServingSnapshot(str(snap)), retrieval="hybrid")
+    try:
+        out = ev.bundle("how long does the sourdough starter need before baking", 3, "hash-ngram",
+                        purpose="prefetch", with_scores=True)
+    finally:
+        ev.snapshot.close()
+    assert _paths(out) == ["FOOD/Bread log.md", "FOOD/Starter notes.md", "FOOD/Soup.md"]
+    cosines = [h["cosine"] for h in out["hits"]]
+    assert cosines == sorted(cosines, reverse=True)
 
 
 def test_dense_mode_ranks_by_cosine_alone(snap):

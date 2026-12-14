@@ -117,9 +117,12 @@ def fold(text: str) -> str:
 
 def is_name(folded: str) -> bool:
     """A name specific enough to count as the query naming a note: two or more words
-    ("voice guide", "rtx 5090", "2026 01 01"). One word never names a note: on the golden
-    sets every one-word match ("garden", a year) named a note other than the answer."""
-    return len(folded.split()) >= 2
+    ("voice guide", "rtx 5090", "2026 01 01"), or one word mixing letters and digits
+    ("rtx5090", "h100", "qwen3"). A plain word or a bare number ("garden", "2026") never
+    names a note: on the golden sets those one-word matches named a note other than the answer."""
+    words = folded.split()
+    return len(words) >= 2 or (len(words) == 1 and words[0].isalnum()
+                               and any(c.isdigit() for c in words[0]) and not words[0].isdigit())
 
 
 def note_names(conn) -> dict[str, frozenset[str]]:
@@ -191,7 +194,7 @@ def retrieve(st, model: str, qvec: np.ndarray, query: str, k: int, *, mode: str 
         ranked = {"dense": [cid for cid, _ in dense],
                   **lexical_lists(st.conn, query, D.HYBRID_DEPTH, where=where, params=params),
                   "named": sorted(named_ids, key=lambda c: (-_cosine_or_floor(ids, sims, c), c))[:D.HYBRID_DEPTH]}
-        order, lists = fuse(ranked, lambda c: _cosine_or_floor(ids, sims, c))
+        order, lists = fuse(ranked, lambda c: _cosine_or_floor(ids, by, c))
     # Same excerpt at another path (a copy, a template): keep the first only.
     order = _distinct(st.conn, order)
     if per_note is not None:

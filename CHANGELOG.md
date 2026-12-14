@@ -8,14 +8,19 @@ the `v*` tags.
 ### Serving
 
 - **Hybrid retrieval ranks by cosine plus bonuses** (`--retrieval hybrid`, `retrieval.fuse`)
-  instead of equal-weight reciprocal-rank fusion. A hit scores its BGE-M3 cosine plus 0.03
-  for a top BM25 or trigram match and 0.3 for a note the query names, each falling to half
-  at rank 10 (`HYBRID_BONUS`, `HYBRID_FALLOFF`). Word matches now reorder near-ties instead
-  of outvoting the dense list. Dense stays the default: hybrid finds more answers in the top
-  10 and injects more of them, but it moves some answers down within the top 10.
-- **One word never names a note.** A title, alias or path names a note only as a phrase of
-  two or more words ("voice guide", "rtx 5090"); one-word matches ("garden", a year) named
-  the wrong note on every golden-set question that had one.
+  instead of equal-weight reciprocal-rank fusion. A hit scores its BGE-M3 cosine (with the
+  0.19.3 date bonus) plus 0.03 for a top BM25 or trigram match and 0.3 for a note the query
+  names, each falling to half at rank 10 (`HYBRID_BONUS`, `HYBRID_FALLOFF`). Word matches now
+  reorder near-ties instead of outvoting the dense list.
+- **Hybrid stays opt-in; dense stays the default.** Hybrid finds more answers in the top 10,
+  injects a few more of them and finds notes the query names by title far more often, but on
+  the 25 real questions of the owner's vault set its MRR is a few points below dense's, past
+  the nightly 0.02 tolerance. That set is too small to separate the gap from noise, so the
+  default is decided again once more real questions are labelled.
+- **A plain word never names a note.** A title, alias or path names a note as a phrase of
+  two or more words ("voice guide", "rtx 5090") or as one token mixing letters and digits
+  ("RTX5090", "H100", "qwen3"). A plain word or a bare number ("garden", a year) named the
+  wrong note on every golden-set question that had one.
 
 ## 0.19.3 — date phrases in a question, clean sidecar shutdown
 
