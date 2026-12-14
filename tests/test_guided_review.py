@@ -100,7 +100,7 @@ def test_migration_0003_keeps_suggestions_and_allows_covered(tmp_path):
     conn.close()
 
     conn = core.open_ledger(path)
-    assert [r[0] for r in conn.execute("SELECT version FROM ledger_migrations ORDER BY 1")] == [1, 2, 3, 4]
+    assert [r[0] for r in conn.execute("SELECT version FROM ledger_migrations ORDER BY 1")] == [1, 2, 3, 4, 5]
     rows = [tuple(r) for r in conn.execute("SELECT id, claim_id, action, duplicate_of, replaced_by, topic"
                                            " FROM claim_suggestions ORDER BY id")]
     assert rows == [(1, 1, "stale", None, 2, None), (2, 1, "reject", None, None, None),

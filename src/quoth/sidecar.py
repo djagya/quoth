@@ -383,7 +383,7 @@ class Quoth:
                "status": "red" if queue["status"] == "red" or (snapshot or {}).get("status")
                not in (None, "ok") else "green",
                "ledger": {k: queue[k] for k in ("status", "reasons", "pending", "accepted_current",
-                                                "oldest_pending_age_days", "dropped_copies")},
+                                                "oldest_pending_age_days", "dropped_copies", "unreviewed")},
                "evidence": snapshot or {"status": "disabled"},
                "quote_verification": self.state_db is not None,
                "episodes": self._lane_health(self.assistant_lane),

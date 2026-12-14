@@ -39,26 +39,56 @@ A claim's `valid_from` is the date it became true in the world. The proposer giv
 (`valid_from`, a date or an ISO time, UTC unless it says otherwise; more than a day ahead is
 refused), else the sidecar takes the date of the cited source: when the owner's message was
 sent, or the cited note's validated writing date (filename date equal to its `created`).
-Without either, it is the time the claim is accepted. It is stored beside `recorded_at` (when
-memory recorded it) and `evidence_locator`, an edit keeps it, and recall shows it ("since
-2026-12-09").
+Without either, it is the time the claim was proposed (`recorded_at`). It is stored beside
+`recorded_at` (when memory recorded it) and `evidence_locator`, an edit keeps it, and recall
+shows it ("since 2026-12-09"). Earlier releases dated a claim by its acceptance; opening
+such a ledger dates those claims once by when they were proposed (an edit by its original),
+files the values of each instant in the order they stood (the current one last, in `day_place`, a
+column migration 5 adds), then settles each subject it touched by those dates (only
+`valid_from`, `day_place` and the current and past values change); SQLite's `user_version` marks
+that it ran. The upgrade is one way: back up the ledger first, because 0.19 does not open it again.
+Joined subjects keep one current value: that settle can retire values 0.19 kept current side by
+side where links join them.
 
 A claim belongs to a **subject**: the claims sharing its `subject_key`, plus any linked by
-`supersedes` (an explicit replacement joins its target's subject; an edit rewords a value of
-its subject). A subject's current value and past values follow from one source, its accepted
-claims ordered by `valid_from`, and are rewritten from it after every change (accept, drop,
-edit, undo):
+`supersedes` (an explicit replacement joins its target's subject, and keeps its own
+`subject_key` when it has one; an edit rewords a value of
+its subject). Only claims that stand join subjects together: accepted ones the owner has not
+forgotten, and a pending claim the owner's accepted edit rewords. A pending claim's link waits
+for the owner, and a dropped, expired or forgotten claim joins nothing, so removing a
+replacement that linked two subjects leaves each settled on its own. A subject's current value and past values follow from one source, its accepted
+claims ordered by `valid_from` (a date is its midnight, UTC: "2026-12-09" comes before
+"2026-12-09T14:32", and two values dated "2026-12-09" are one instant, a tie), then by their place
+among that instant's values, and are rewritten from it after every change (accept, drop, edit, undo):
 
-- the newest value is current; each older one is a past value whose `valid_to` is the next
-  newer value's `valid_from` and whose `superseded_by` is that value's first wording;
+- the newest value is current; each older one is a past value whose `valid_to` is the start of
+  the next value dated at or after it and whose `superseded_by` is the next value's first wording;
 - an owner's edit rewords a value: the old wording is not a value of its own;
-- a value the owner forgot keeps its place: nothing older comes back, and it is never shown.
+- a value that a standing value (accepted, not forgotten) names in `supersedes` (any wording of it) is
+  placed just before it when that one is placed at or before the named value's date: a correction
+  ("I moved to Berlin in March", dated before a value 0.19 left) replaces what it names, and ends it
+  when the correction was made (never before the value began). A correction dated after what it names
+  places nothing: both sort by date, so a backfilled value dated between them lands between them
+  (0.19 linked each value of a key to the one before it). An older date with no link is history. A
+  correction dated before what it names is never added unreviewed (`dated_before_named`): the owner
+  confirms it. Drop or forget a correction dated before what it replaced and that value stands
+  again; a newer correction forgotten leaves nothing current, like any forgotten value;
+- a value the owner forgot keeps its place: nothing older comes back, and it is never shown;
+- a value's place among the values of its instant is filed once, when it is accepted (`day_place`),
+  and kept by each of its wordings (the pending one an edit reworded too): last (the newest of the
+  instant) when it names one of them in `supersedes`, its first wording states no date (the clock
+  dates it, so it is the newest) or the instant's last value was forgotten; otherwise first, under
+  the value that stands. The values it is filed against include ones an undo returned to
+  review (they hold their place). Nothing later re-decides it: dropping or undoing a later value,
+  forgetting the one that stood, or accepting a value again after an undo never lets arrival
+  order pick between two values of one instant.
 
 So for facts with their own dates, the order in which they arrive, are accepted, dropped or
 undone does not matter: a backfill of old notes after today's chat leaves today's value current
 and files the old ones under it by date, and when the current value leaves memory, the newest
 remaining one stands. An earlier-dated proposal never expires a later-dated pending one with
-the same key (a pending claim without a date counts as dated when it was recorded). Two values
+the same key (a pending claim without a date counts as dated when it was recorded, and a proposal without
+one as dated when it is proposed: it never expires a later-dated pending claim). Two values
 one source gives a subject at one instant are the exception: the second is the current value
 only when it names the first in `supersedes`; otherwise it waits for review (below).
 
@@ -78,10 +108,21 @@ final punctuation folded) or the same source (`evidence_locator`), whatever thei
   but stays pending (`auto_refused` = `has_history`). Auto adds only when nothing about these
   words or this source has a history other than a live value; anything else waits for review,
   from a re-run, another message or a backfill. An owner's correction counts as a removal.
-- **The same source gave the same subject another live value at the same instant**, in other
-  words, and the proposal names no `supersedes`: stored, pending (`same_source`). Quoth cannot
+- **The same source gave another live value of the same subject key at the same instant** (the
+  same day), in other words, and the proposal names no `supersedes`: stored, pending
+  (`same_source`); it expires no pending proposal of that key. Quoth cannot
   tell a rewording from a second value, so the owner decides; nothing is dropped. With an
-  explicit `supersedes` it is a new value like any other.
+  explicit `supersedes` it is a new value like any other. The instant is compared by day
+  ("2026-12-09" and "2026-12-09T14:32" are one instant).
+- **Another value of the subject dated at the same instant as its current value, or on the same
+  UTC day when either is only a date** (any source: a morning page's date and a chat message of
+  that day, for one), and the proposal names no `supersedes` for it: stored, pending
+  (`same_date`). Which of the two is later is not in the dates (a date is its midnight, so a
+  message at 00:30 would otherwise beat the page by a rounding), so arrival order never
+  settles it: the owner decides. Two timed values of one day follow the clock. When
+  the owner accepts it (or edits it, then accepts), it is filed under the value that stands,
+  which stays current, and kept as history from that day, unless it names the current value in
+  `supersedes` (then it is filed last and replaces it).
 - Otherwise it is a new claim (the decisions under "Write-time reconcile").
 
 ## Auto-add
@@ -93,8 +134,10 @@ snapshot. Inferences and imports with `auto` are refused (`auto_needs_owner_word
 unverified quote is refused (`quote_not_verified`); an `owner_note` with a quote is verified
 even without `auto`. The claim stays pending whatever `auto` says, and the result carries
 `auto_refused`, when it is a `consent` claim or its subject's current value is one
-(`consent_needs_review`: a consent memory grants permission to act), for `has_history`
-and `same_source` (see "The same fact again"), or, in the sidecar, when the
+(`consent_needs_review`: a consent memory grants permission to act), for `has_history`,
+`same_source` and `same_date` (see "The same fact again"), for `dated_before_named` (it names
+in `supersedes` a claim dated after it: the owner confirms the correction), for `date_differs` (the same words
+as a live claim, said true since an earlier day: the owner picks the date), or, in the sidecar, when the
 note is of the explicit recall tier (`private_note`). The sidecar refuses `auto` for a cited
 note without a checked date unless `valid_from` is given (`valid_from_required`). Duplicates
 go through the reconcile below first.
@@ -116,7 +159,7 @@ and stay in the core. Health counts `unreviewed`.
 |---|---|
 | `noop_duplicate` | the same words as a current claim, or as a live value dated the same day ("The same fact again"); counted as a re-proposal |
 | `replace_pending` | a pending claim with the same `subject_key` exists and is not dated later; it expires (latest wins) |
-| `supersede_proposed` | its subject has a current accepted claim (the same `subject_key`, or explicit `supersedes`); on acceptance the dates decide which is current |
+| `supersede_proposed` | its subject has a current accepted claim (the same `subject_key`, or explicit `supersedes`); on acceptance the dates decide which is current, except that one named in `supersedes` is always replaced |
 | `add` | otherwise |
 
 The response lists up to 3 `closest` current claims (word overlap ≥ 0.35), so the proposer
