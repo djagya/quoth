@@ -3,7 +3,7 @@
 Notable changes, newest first. Versions follow `version` in `pyproject.toml`; releases are
 the `v*` tags.
 
-## Unreleased — dated memories, auto-add from the owner's words; hybrid retrieval reweighted (still opt-in)
+## 0.20.0 — dated memories, auto-add from the owner's words, a Telegram review card; hybrid retrieval reweighted (still opt-in)
 
 The ledger upgrade is one-way: back up `ledger.db` before the first start (0.19 does not read
 the upgraded ledger). Reinstall the plugin and reload the gateway; restart the sidecar.
