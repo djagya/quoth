@@ -31,7 +31,7 @@ WORDS = ["Lives in Brask.", "Lives in Quendorf.", "Lives in Ostrava.", "lives in
 LOCS = ["hermes:tg1:1", "hermes:tg1:2", "hermes:tg1:3", "hermes:tg1:4"]
 DAYS = ["2026-12-0%d" % d for d in range(1, 6)] + [None]  # None: undated, true since proposed
 KEYS = ["city", "city", "home", None]
-OPS = ["prop"] * 5 + ["propsup", "propsup", "accept", "reject", "edit", "forget", "undo", "undo_auto",
+OPS = ["prop"] * 5 + ["propsup", "propsup", "tie", "accept", "reject", "edit", "forget", "undo", "undo_auto",
                       "expire", "reopen"]
 
 
@@ -60,10 +60,12 @@ class Walk:
         self.rnd, self.path = random.Random(seed), path
         self.conn = core.open_ledger(path)
         self.clock = datetime(2026, 12, 14)
-        self.batches, self.key, self.removed, self.said, self.held = [], {}, set(), {}, set()
+        self.batches, self.key, self.removed, self.said = [], {}, set(), {}
         # What the job and the owner gave: links (`supersedes`), the edits among them, each claim's date
-        # (the day given, else when proposed; an edit keeps its original's) and what the owner forgot.
-        self.sup, self.edit_of, self.date, self.forgotten = {}, {}, {}, set()
+        # (the day given, else when proposed; an edit keeps its original's), the claims proposed with no
+        # date, what the owner forgot, and each value's place among its day's values, filed once when it
+        # was accepted (`file`).
+        self.sup, self.edit_of, self.date, self.undated, self.forgotten, self.place = {}, {}, {}, set(), set(), {}
 
     def now(self):
         self.clock += timedelta(hours=1)
@@ -102,10 +104,24 @@ class Walk:
         self.conn = core.open_ledger(self.path)
         return before
 
+    def upgrade(self):
+        """Open the ledger 0.19 left: each day's values are filed in the order they stood, the current one last."""
+        by_id = {r["id"]: r for r in self.reopen()}
+        reworded = {old for e, old in self.edit_of.items() if by_id[e]["review_status"] == "accepted"}
+        stood = sorted((_cur(r), self.date[c], self.first(by_id, c, by_id), c) for c, r in by_id.items()
+                       if r["review_status"] == "accepted" and c not in reworded)
+        self.place = {}
+        for n, (_, _, _, c) in enumerate(stood):
+            for wording in self.wordings(c):  # each accepted wording of the value
+                if by_id[wording]["review_status"] == "accepted":
+                    self.place[wording] = n
+
     # ------------------------------------------------------------ the job
-    def propose(self, rows, sup):
+    def propose(self, rows, sup, day=False, key=False):
+        """The job proposes; `day` and `key` default to random ones. Returns the stored claim's id."""
         rnd = self.rnd
-        text, loc, day, key = rnd.choice(WORDS), rnd.choice(LOCS), rnd.choice(DAYS), rnd.choice(KEYS)
+        text, loc = rnd.choice(WORDS), rnd.choice(LOCS)
+        day, key = rnd.choice(DAYS) if day is False else day, rnd.choice(KEYS) if key is False else key
         now = self.now()
         out = core.propose(self.conn, text=text, kind="identity", origin="owner_statement", proposer="job",
                            evidence_quote="q", evidence_locator=loc, verifier=lambda l, q: True,
@@ -116,7 +132,7 @@ class Walk:
             assert len(after) == len(rows), "a no-op stored a claim"
             target = next(r for r in rows if r["id"] == out["claim"]["id"])
             assert _live(rows, target), ("a no-op onto a claim that no longer stands", target)
-            return
+            return None
         assert len(after) == len(rows) + 1, "a proposal stored no claim, or more than one"
         assert not any(normalize(r["text"]) == words and _cur(r) and _live(rows, r) for r in rows), \
             "a live current same fact did not no-op"
@@ -131,28 +147,46 @@ class Walk:
                 assert not tied, ("auto-added on the day of the subject's current value", tied)
         cid = out["claim"]["id"]
         self.key[cid] = key if key or sup is None else self.key.get(sup)
-        self.sup[cid], self.date[cid] = sup, "%sT00:00:00.000Z" % day if day else now
+        self.sup[cid], self.date[cid] = sup, day if day and "T" in day else "%sT00:00:00.000Z" % day if day else now
+        if day is None:
+            self.undated.add(cid)
+        if out["auto_accepted"]:
+            self.file(cid)
+        return cid
 
     # ------------------------------------------------------------ the owner
     def step(self):
         rnd, conn = self.rnd, self.conn
         rows = _rows(conn)
-        self.held = {r["id"] for r in rows if r["review_status"] == "accepted" and _cur(r)}  # current before the step
         op = rnd.choice(OPS)
         if op in ("prop", "propsup"):
             current = [r["id"] for r in rows if _cur(r)]
             if op == "propsup" and not current:
                 return
             self.propose(rows, rnd.choice(current) if op == "propsup" else None)
+        elif op == "tie":  # another value on the day of a current one (a date or a time of it); the owner accepts it
+            ids = [r["id"] for r in rows if r["review_status"] == "accepted" and _cur(r) and self.key.get(r["id"])]
+            if ids:
+                target = rnd.choice(ids)
+                cid = self.propose(rows, None, self.date[target][:10] + rnd.choice(["", "T10:00:00.000Z"]),
+                                   self.key[target])
+                if cid is not None and core.get(conn, cid)["review_status"] == "pending":
+                    self.batches.append(batch := "hermes:tg1:b%d" % len(self.batches))
+                    core.accept(conn, cid, now=self.now(), batch=batch)
+                    self.file(cid)
         elif op == "accept":
             ids = [r["id"] for r in rows if r["review_status"] == "pending" and _cur(r)]
             ids += [r["id"] for r in rows if r["review_status"] == "accepted" and r["auto_accepted"]
                     and r["reviewed_at"] is None]
             if ids:
                 self.batches.append(batch := "hermes:tg1:b%d" % len(self.batches))
-                core.accept(conn, rnd.choice(ids), now=self.now(), batch=batch)
+                cid = rnd.choice(ids)
+                core.accept(conn, cid, now=self.now(), batch=batch)
+                if next(r for r in rows if r["id"] == cid)["review_status"] == "pending":
+                    self.file(cid)  # not the review of an auto-added value: that keeps its place
         elif op == "reject":
-            ids = [r["id"] for r in rows if r["review_status"] in ("pending", "accepted")]
+            ids = [r["id"] for r in rows if r["review_status"] == "pending" and _cur(r)
+                   or r["review_status"] == "accepted" and r["auto_accepted"] and r["reviewed_at"] is None]
             if ids:
                 self.batches.append(batch := "hermes:tg1:b%d" % len(self.batches))
                 cid = rnd.choice(ids)
@@ -167,6 +201,7 @@ class Walk:
                                 now=self.now(), batch=batch)["id"]
                 self.key[cid], self.sup[cid], self.edit_of[cid], self.date[cid] = \
                     self.key.get(old), old, old, self.date[old]
+                self.file(cid)
         elif op == "forget":
             ids = [r["id"] for r in rows if _cur(r) and r["review_status"] == "accepted"]
             if ids:
@@ -205,23 +240,51 @@ class Walk:
             rep = min(c for c in members if self.stands(by_id, reworded, c))
             assert {r["id"] for r in core.subject(self.conn, rep)} == members, \
                 ("a subject joins through a claim that does not stand, or misses one that does", rep, members)
-            values = [by_id[c] for c in members if by_id[c]["review_status"] == "accepted" and c not in reworded]
-            current = [r["id"] for r in values if _cur(r)]
+            values = self.values(by_id, reworded, members)
+            current = [c for c in values if _cur(by_id[c])]
             assert len(current) <= 1, ("two current values in one subject", current)
-            if values:
-                newest = max(self.date[r["id"]] for r in values)
-                top = [r["id"] for r in values if self.date[r["id"]] == newest]
-                if len(top) == 1:
-                    assert current == ([] if top[0] in self.forgotten else top), \
-                        ("the newest value of a subject is not the current one", top, current)
-                else:  # one instant, several values: what stood current stays, unless the newcomer replaces it
-                    held = [i for i in top if i in self.held and i not in self.forgotten]
-                    replaced = {c for i in top for c in self.replaces(i)}
-                    if len(held) == 1 and not replaced & set(self.wordings(held[0])):
-                        assert current == held, ("a tie was settled by arrival", top, held, current)
+            if values:  # the newest by day, then by the owner's filing of the day: never by arrival
+                assert current == ([] if values[-1] in self.forgotten else values[-1:]), \
+                    ("the newest value of a subject is not the current one", values, current)
+            if current:
+                past = [c for c in reversed(values[:-1]) if c not in self.forgotten][:core.MAX_HISTORY_STEPS]
+                listed = [h["id"] for h in core.history(self.conn, current).get(current[0], [])]
+                assert listed == past, ("past values are not listed newest first", past, listed)
         unreviewed = {r["id"] for r in rows if r["auto_accepted"] and r["reviewed_at"] is None}
         in_core = set(compile_core(self.conn, budget_chars=100000)["claim_ids"])
         assert not in_core & (unreviewed | self.removed), ("unreviewed or removed in the core", in_core)
+
+    def first(self, by_id, cid, members):
+        """The first wording of the value `cid` words: back through the owner's edits of accepted `members`."""
+        while self.edit_of.get(cid) in members and by_id[self.edit_of[cid]]["review_status"] == "accepted":
+            cid = self.edit_of[cid]
+        return cid
+
+    def values(self, by_id, reworded, members):
+        """A subject's values (their last wordings), oldest first: by their day (an edit keeps its
+        original's), then by their place in that day, then by the first wording's id."""
+        return [c for _, c in sorted(((self.date[c][:10], self.place.get(c) or 0, self.first(by_id, c, members)), c)
+                                     for c in members if by_id[c]["review_status"] == "accepted" and c not in reworded)]
+
+    def file(self, cid):
+        """The owner's (or auto's) accept of `cid` files a new value once among its day's values: last when
+        it was proposed with no date, names one of them (`replaces`, through any wording), or the day's
+        last value was forgotten; else first, under the value that stands. A rewording keeps its place."""
+        by_id = {r["id"]: r for r in _rows(self.conn)}
+        reworded = {old for e, old in self.edit_of.items() if by_id[e]["review_status"] == "accepted"}
+        members = next(m for m in self.subjects(by_id, reworded) if cid in m)
+        if by_id[cid]["review_status"] != "accepted":
+            return
+        if self.first(by_id, cid, members) != cid:  # a rewording: the new words keep the value's place
+            self.place[cid] = self.place.get(self.edit_of[cid])
+            return
+        day = self.date[cid][:10]
+        mates = [c for c in self.values(by_id, reworded, members) if self.date[c][:10] == day and c != cid]
+        named = set(self.replaces(cid))
+        last = (cid in self.undated or not mates or mates[-1] in self.forgotten
+                or any(w in named for m in mates for w in self.wordings(m)))
+        places = [self.place[c] for c in members if c != cid and self.place.get(c) is not None and self.date[c][:10] == day]
+        self.place[cid] = max(places, default=-1) + 1 if last else min(places, default=1) - 1
 
     def wordings(self, cid):
         """`cid` and the wordings it reworded: naming any of them names the value."""
@@ -274,7 +337,7 @@ def test_every_step_keeps_the_ledgers_rules(tmp_path, seed):
     try:
         for _ in range(walk.rnd.randint(0, 4)):
             walk.legacy()
-        walk.reopen()
+        walk.upgrade()
         walk.check()
         for _ in range(STEPS):
             try:
