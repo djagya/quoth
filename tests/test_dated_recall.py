@@ -1,5 +1,6 @@
-"""Recall puts notes written on the dates a query names first (`quoth.when` + `quoth.dated`);
-a query without a date phrase ranks exactly as before. Synthetic vault, hash-ngram vectors."""
+"""Recall adds one bounded bonus to notes written on the dates a query names (`quoth.when` +
+`quoth.dated`); it never names them, so the gate judges them as any other hit, and a query
+without a date phrase ranks exactly as before. Synthetic vault, hash-ngram vectors."""
 from __future__ import annotations
 
 from datetime import datetime
@@ -9,7 +10,7 @@ from zoneinfo import ZoneInfo
 import numpy as np
 import pytest
 
-from quoth import retrieval, serving_cache, sidecar
+from quoth import recall_defaults, retrieval, serving_cache, sidecar, when
 from quoth.db import open_db
 from quoth.embed.backends import get_embedder
 from quoth.embed.store import embed_chunks
@@ -34,6 +35,7 @@ DATED = {
 }
 PAGE = "ME/mornings pages/{}.md".format
 NOW = datetime(2026, 12, 13, 10, 0, tzinfo=ZoneInfo("Europe/Berlin"))  # a Sunday
+LATER = datetime(2026, 12, 17, 9, 0, tzinfo=ZoneInfo("Europe/Berlin"))  # "last week" is 7-13 December
 
 # Captured from main (a5e65b7), before date ranking: "path:line_start via [named]" per hit, k=6.
 MAIN_UNDATED = {
@@ -156,37 +158,46 @@ def test_undated_queries_rank_exactly_as_on_main(evidence):
                 for h in hits] == expected, query
 
 
-def test_a_named_date_puts_the_note_written_that_day_first(evidence):
-    for query in ("what did I write on December 11, 2026", "что я писал 11.12.2026"):
-        hits = evidence.bundle(query, 6, "hash-ngram", with_scores=True)["hits"]
-        assert hits[0]["path"] == PAGE("2026-12-11") and hits[0]["note_date"] == "2026-12-11"
-        assert hits[0]["named"] and "dated" in hits[0]["via"]
-        assert not any(h["named"] for h in hits[1:])  # nothing else was written that day
+def test_a_date_adds_the_bonus_and_names_nothing(evidence, monkeypatch):
+    # Hand-read cosines (hash-ngram): the 2026-12-12 page scores 0.000 against "вчера", the best
+    # other hit 0.173. A bonus of 0.2 lifts the page first; its reported cosine stays the real one.
+    monkeypatch.setattr(recall_defaults, "DATE_BONUS", 0.2)
+    (path, via, named), *rest = _ranked(evidence, "вчера", now=NOW)
+    assert path == PAGE("2026-12-12") and "dated" in via and not named
+    assert not any("dated" in v for _, v, _ in rest)  # nothing else was written that day
+    monkeypatch.setattr(recall_defaults, "DATE_BONUS", 0.1)  # 0.1 is less than the 0.173 gap: it only nudges
+    assert _ranked(evidence, "вчера", now=NOW)[0][0] == "PROJECTS/Atlas/Plan.md"
 
 
-def test_a_look_back_resolves_against_now_and_names_the_notes(evidence):
-    for query in ("what did I write yesterday", "вчера"):
-        (path, via, named), *_ = _ranked(evidence, query, now=NOW)
-        assert path == PAGE("2026-12-12") and named and "dated" in via
-    last_week = _ranked(evidence, "what happened last week", now=datetime(2026, 12, 17, 9, 0))
-    assert {p for p, _, _ in last_week[:3]} == {PAGE("2026-12-10"), PAGE("2026-12-11"), PAGE("2026-12-12")}
-    assert all(named for _, _, named in last_week[:3]) and not any(named for _, _, named in last_week[3:])
+def test_a_topic_with_a_date_keeps_the_topic_hit_on_top(evidence, monkeypatch):
+    # Main serves the Atlas plan first for this query; the date may only lift last week's pages behind it.
+    hits = _ranked(evidence, "remind me the Atlas budget we discussed last week", now=LATER)
+    assert hits[0][0] == "PROJECTS/Atlas/Plan.md" and not any(named for _, _, named in hits)
+    assert any("dated" in via for _, via, _ in hits)
 
 
-def test_today_this_week_and_future_dates_rank_first_but_are_not_named(evidence):
-    week = _ranked(evidence, "what happened this week", now=NOW)
-    # The three validated pages first; 2026-12-09 has no frontmatter date, so it is not dated.
-    assert {p for p, _, _ in week[:3]} == {PAGE("2026-12-10"), PAGE("2026-12-11"), PAGE("2026-12-12")}
-    assert all("dated" in via for _, via, _ in week[:3]) and not any(named for _, _, named in week)
-    for query, now in (("what is on today", datetime(2026, 12, 12, 9, 0)),
-                       ("сегодня", datetime(2026, 12, 12, 9, 0)),
-                       ("what did I write on December 20", datetime(2026, 12, 12, 9, 0))):
-        hits = _ranked(evidence, query, now=now)
-        if "20" in query:  # no page is dated in the future: nothing to rank first
-            assert not any("dated" in via for _, via, _ in hits)
-        else:
-            assert hits[0][0] == PAGE("2026-12-12") and "dated" in hits[0][1]
-        assert not any(named for _, _, named in hits)
+def test_prefetch_serves_the_atlas_plan_for_a_topic_with_last_week(snap, tmp_path, monkeypatch):
+    # The reviewer's case: the hard prepend of r1-r5 filled the turn's slots with last week's pages.
+    monkeypatch.setattr(retrieval, "span", lambda query, now: when.span(query, LATER))
+    app = sidecar.Quoth(ledger_path=tmp_path / "l.db", evidence=ReadOnlyEvidence(ServingSnapshot(str(snap))),
+                        model="hash-ngram", gate=Gate(vault_min_cosine=0.1))
+    try:
+        out = app.prefetch({"query": "remind me the Atlas budget we discussed last week", "dry_run": True})
+        served = [e["locator"].rsplit(":", 1)[0] for e in out["detail"]["evidence"]]
+        assert served[0] == "PROJECTS/Atlas/Plan.md"
+    finally:
+        app.close()
+
+
+def test_a_dated_note_below_the_floor_is_not_served(snap, tmp_path):
+    # A date never passes the gate for a note: the floor judges its real cosine.
+    app = sidecar.Quoth(ledger_path=tmp_path / "l.db", evidence=ReadOnlyEvidence(ServingSnapshot(str(snap))),
+                        model="hash-ngram", gate=Gate(vault_min_cosine=0.99))
+    try:
+        out = app.prefetch({"query": "what did I write on 11 December 2026", "dry_run": True})
+        assert out["detail"]["evidence"] == []
+    finally:
+        app.close()
 
 
 def test_dated_notes_stay_inside_the_filter(evidence):
@@ -194,43 +205,14 @@ def test_dated_notes_stay_inside_the_filter(evidence):
     assert hits and all(h["path"].startswith("PROJECTS/") for h in hits)
 
 
-def test_prefetch_serves_a_looked_back_note_past_the_cosine_floor(snap, tmp_path):
-    app = sidecar.Quoth(ledger_path=tmp_path / "l.db", evidence=ReadOnlyEvidence(ServingSnapshot(str(snap))),
-                        model="hash-ngram", gate=Gate(vault_min_cosine=0.99))
-    try:
-        def served(query):
-            out = app.prefetch({"query": query, "dry_run": True})
-            return [e["locator"].rsplit(":", 1)[0] for e in out["detail"]["evidence"]]
-        assert served("what did I write on 11 December 2026") == [PAGE("2026-12-11")]
-    finally:
-        app.close()
-
-
-def test_a_wide_date_range_adds_no_more_dated_chunks_than_the_retrieval_depth(tmp_path, monkeypatch):
-    # "this month" names 12 pages; with k=1 the dense list is 4 deep, so at most 4 + 4 candidates reach `_distinct`.
-    pages = {f"ME/mornings pages/2026-12-{d:02d}.md": f"---\ncreated: 2026-12-{d:02d}\n---\n# Morning\n\n"
-                                                      f"Page number {d}: {'word' * d} and a thought.\n"
-             for d in range(1, 13)}
-    db_path = _snapshot(tmp_path, pages)
-    seen = []
-    real = retrieval._distinct
-    monkeypatch.setattr(retrieval, "_distinct", lambda conn, order: seen.append(len(order)) or real(conn, order))
-    ev = ReadOnlyEvidence(ServingSnapshot(str(db_path)), retrieval="dense")
-    try:
-        assert _ranked(ev, "this month", k=1, now=NOW)[0][1].endswith("dated")
-    finally:
-        ev.snapshot.close()
-    assert seen and seen[0] <= 8
-
-
-def test_a_year_in_the_query_names_that_years_note(tmp_path):
+def test_a_year_in_the_query_nudges_that_years_note(tmp_path):
     pages = {f"ME/mornings pages/{y}-12-11.md": f"---\ncreated: {y}-12-11\n---\n# Morning\n\nThe move to the new flat,"
                                                 f" boxes everywhere ({y}).\n" for y in (2025, 2026)}
     ev = ReadOnlyEvidence(ServingSnapshot(str(_snapshot(tmp_path, pages))), retrieval="dense")
     try:
-        # Without the year the yearless rule would pick 2026-12-11 (today is 2026-12-13).
         (path, via, named), *_ = _ranked(ev, "on 11 December 2025 about the move", now=NOW)
-        assert path == PAGE("2025-12-11") and named and "dated" in via
+        assert path == PAGE("2025-12-11") and "dated" in via and not named
+        # Without the year the yearless rule picks 2026-12-11 (today is 2026-12-13).
         assert _ranked(ev, "on 11 December about the move", now=NOW)[0][0] == PAGE("2026-12-11")
     finally:
         ev.snapshot.close()

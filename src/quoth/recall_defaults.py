@@ -50,6 +50,10 @@ MAX_WIDEN = 20            # most vault hits a rerank widen may score (= MAX_CAND
 RETRIEVAL = "dense"
 RETRIEVAL_MODES = ("hybrid", "dense")
 HYBRID_DEPTH = 50         # entries per list (dense, bm25, trigram, named) fused by RRF
+# Added to the ranking score (cosine units) of chunks of notes written on the dates a query
+# names (`quoth.when`): enough to lift the right daily page into the top 3 for "what did I
+# write yesterday", small enough that a topic hit stays ahead of the day's other notes.
+DATE_BONUS = 0.05
 EVIDENCE_K = 10           # `evidence_bundle` hits when the caller gives no k
 # Hits from one note before any repeat: a turn's served slots, and an explicit bundle.
 MAX_HITS_PER_NOTE = {"prefetch": 1, "explicit": 2}

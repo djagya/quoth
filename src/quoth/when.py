@@ -5,18 +5,15 @@ Relative phrases resolve against `now`, an aware datetime whose own calendar dat
 "today", so the caller picks the timezone. A day and month without a year is the next one
 when it is at most 31 days ahead (an upcoming date: no note was written on it yet), else the
 latest one not after today (11 December asked on 5 January is last year's). Weeks start on
-Monday. A query that names two different dates or ranges names none: guessing which one was
-meant would rank the wrong notes first.
+Monday. A query that names two different dates, or a span of days ("from 1 to 5 December",
+"с 1 по 5 декабря"), names none: guessing which one was meant would nudge the wrong notes.
 
 Numbers that merely look like dates are not dates: a bare "11.12" (no year) is never read
-("Ubuntu 22.04", "12.05 EUR"), only "11.12.2025" and "2025-12-11"; a year needs four digits
-(1990..2100) and is the year of "11 December 2025" unless a currency or unit word follows
-("5 мая 2000 рублей" is 5 May of the yearless rule, 2000 being the amount); and "may" is the
-month only as "May" or after "on"/"in".
-
-`past` says the query looks back at notes: "yesterday", "last week", "last month", an explicit
-date that is today or earlier. "Today", "this week", "this month" and future dates are mostly
-about plans, so they are not past.
+("Ubuntu 22.04", "12.05 EUR"), only "11.12.2025" and "2025-12-11"; four digits after a day
+and month are its year, and one outside 1990..2100 makes it no date ("born 12 May 1985");
+"may" is the month only as "May" or after "on"/"in". A misread costs little: recall only
+adds a small bonus to the notes written on the date (`quoth.retrieval`), so "5 мая 2000
+рублей" read as 5 May 2000 matches no note.
 """
 from __future__ import annotations
 
@@ -33,9 +30,7 @@ _MONTHS.update({p: i for i, p in enumerate(("янв", "фев", "мар", "ап�
 _UPCOMING = timedelta(days=31)
 _DAY = r"(?P<day>\d{1,2})(?:st|nd|rd|th|-го|-е)?"
 _Y = r"(?:199\d|20\d\d|2100)"
-# A year after the month is the year unless a currency or unit follows ("5 мая 2000 рублей").
-_UNIT = r"руб(?:л\w*|\.|\b)|р\b|₽|rub\w*|евро\b|eur\b|euro\b|usd\b|\$|€|доллар\w*|dollar\w*|%|km\b|kg\b|шт\b|тыс\w*"
-_YEAR = rf"(?:,?\s+(?P<year>{_Y})(?!\d)(?!\s*(?:{_UNIT})))?"
+_YEAR = r"(?:,?\s+(?P<year>\d{4})(?!\d))?"  # checked against 1990..2100 in `_explicit`
 _ON = r"(?P<on>\b(?:on|in)\s+)?"  # "on 3 may": the only way a lowercase "may" is the month
 
 _EXPLICIT = [re.compile(p, re.I) for p in (
@@ -60,17 +55,21 @@ def _month(today: date, back: int) -> tuple[date, date]:
     return first, following - timedelta(days=1)
 
 
-# (pattern, dates, looks back). Longest first: "day before yesterday" before "yesterday"
+# (pattern, dates). Longest first: "day before yesterday" before "yesterday"
 # (a match is blanked once used).
-_RELATIVE = [(re.compile(p, re.I), fn, back) for p, fn, back in (
-    (r"\b(?:the\s+)?day\s+before\s+yesterday\b|\bпозавчера\w*", lambda t: (t - timedelta(2),) * 2, True),
-    (r"\byesterday\b|\bвчера\w*", lambda t: (t - timedelta(1),) * 2, True),
-    (r"\btoday\b|\bсегодня\w*", lambda t: (t, t), False),
-    (r"\bthis\s+week\b|\bэт(?:а|ой|у)\s+недел\w*", lambda t: _week(t, 0), False),
-    (r"\blast\s+week\b|\bпрошл(?:ая|ой|ую)\s+недел\w*", lambda t: _week(t, 1), True),
-    (r"\bthis\s+month\b|\bэт(?:ом|от)\s+месяц\w*", lambda t: _month(t, 0), False),
-    (r"\blast\s+month\b|\bпрошл(?:ом|ый)\s+месяц\w*", lambda t: _month(t, 1), True),
+_RELATIVE = [(re.compile(p, re.I), fn) for p, fn in (
+    (r"\b(?:the\s+)?day\s+before\s+yesterday\b|\bпозавчера\w*", lambda t: (t - timedelta(2),) * 2),
+    (r"\byesterday\b|\bвчера\w*", lambda t: (t - timedelta(1),) * 2),
+    (r"\btoday\b|\bсегодня\w*", lambda t: (t, t)),
+    (r"\bthis\s+week\b|\bэт(?:а|ой|у)\s+недел\w*", lambda t: _week(t, 0)),
+    (r"\blast\s+week\b|\bпрошл(?:ая|ой|ую)\s+недел\w*", lambda t: _week(t, 1)),
+    (r"\bthis\s+month\b|\bэт(?:ом|от)\s+месяц\w*", lambda t: _month(t, 0)),
+    (r"\blast\s+month\b|\bпрошл(?:ом|ый)\s+месяц\w*", lambda t: _month(t, 1)),
 )]
+# Two days and one month ("1-5 December", "с 1 по 5 декабря", "December 1 to 5"): a span, no date.
+_M = _EN.replace("|may|", "|(?-i:May)|")  # "steps 1 and 2 may differ" is no span
+_SPAN = re.compile(rf"\b\d{{1,2}}(?:st|nd|rd|th|-го)?\s*(?:-|–|—|to|till|until|and|по|до|и)\s*{_DAY}\s+(?:{_M}|{_RU})(?!\w)"
+                   rf"|\b(?:{_M})\.?\s+\d{{1,2}}(?:st|nd|rd|th)?\s*(?:-|–|—|to|till|until|and)\s*\d{{1,2}}\b", re.I)
 # Written without a dot, these are also first names ("ask Jan 3 questions"): a date only at the end or before punctuation.
 _SHORT = {"jan", "feb", "mar", "apr", "jun", "jul", "aug", "sep", "sept", "oct", "nov", "dec"}
 
@@ -78,11 +77,12 @@ _SHORT = {"jan", "feb", "mar", "apr", "jun", "jul", "aug", "sep", "sept", "oct",
 def _explicit(m: re.Match, today: date) -> date | None:
     g = m.groupdict()
     mon = g.get("mon")
-    if mon and mon.lower() == "may" and mon != "May" and not g["on"]:
+    key = mon.casefold() if mon else None  # casefold: re.I matches "ſept" as "sept"
+    if key == "may" and mon != "May" and not g["on"]:
         return None  # "2 may differ", "step 1 may fail"
-    if mon and "dot" in g and not g["dot"] and mon.lower() in _SHORT and re.match(r"\s*\w", m.string[m.end():]):
+    if mon and "dot" in g and not g["dot"] and key in _SHORT and re.match(r"\s*\w", m.string[m.end():]):
         return None  # month first only
-    month = int(g["month"]) if g.get("month") else _MONTHS[mon[:3].lower()]
+    month = int(g["month"]) if g.get("month") else _MONTHS[key[:3]]
 
     def on(years):  # the valid dates of this day and month in `years` (no 31.02)
         for year in years:
@@ -92,31 +92,31 @@ def _explicit(m: re.Match, today: date) -> date | None:
                 pass
 
     if g.get("year"):
-        return next(on([int(g["year"])]), None)
+        year = int(g["year"])
+        return next(on([year]), None) if 1990 <= year <= 2100 else None
     day = next((d for d in on(range(today.year, today.year + 2)) if d > today), None)
     if day is None or day - today > _UPCOMING:
         day = next((d for d in on(range(today.year, today.year - 8, -1)) if d <= today), None)
     return day
 
 
-def span(query: str, now: datetime) -> tuple[date, date, bool] | None:
-    """(first, last, past) the query names, dates inclusive; None when it names none or several."""
+def span(query: str, now: datetime) -> tuple[date, date] | None:
+    """(first, last) the query names, dates inclusive; None when it names none or several."""
     text = str(query or "")
+    if _SPAN.search(text):
+        return None
     today = now.date()
     found: set[tuple[date, date]] = set()
-    back: list[bool] = []
 
-    def take(days, past: bool, m: re.Match) -> str:
+    def take(days, m: re.Match) -> str:
         """Keep a match's dates and blank it, so a shorter phrase never matches it again."""
         if None in days:
             return m.group(0)
         found.add((min(days), max(days)))
-        back.append(past)
         return " " * len(m.group(0))
 
     for pattern in _EXPLICIT:
-        text = pattern.sub(lambda m: (lambda d: take((d,), d is not None and d <= today, m))(_explicit(m, today)),
-                           text)
-    for pattern, resolve, past in _RELATIVE:
-        text = pattern.sub(lambda m: take(resolve(today), past, m), text)
-    return (*next(iter(found)), all(back)) if len(found) == 1 else None
+        text = pattern.sub(lambda m: take((_explicit(m, today),), m), text)
+    for pattern, resolve in _RELATIVE:
+        text = pattern.sub(lambda m: take(resolve(today), m), text)
+    return next(iter(found)) if len(found) == 1 else None

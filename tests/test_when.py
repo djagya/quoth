@@ -1,4 +1,4 @@
-"""Date phrases in a query -> the inclusive date range recall puts first (`quoth.when`)."""
+"""Date phrases in a query -> the inclusive date range recall nudges up (`quoth.when`)."""
 from __future__ import annotations
 
 from datetime import date, datetime, timezone
@@ -12,12 +12,6 @@ BERLIN = ZoneInfo("Europe/Berlin")
 # Sunday 13 December 2026, mid-morning in Berlin.
 NOW = datetime(2026, 12, 13, 10, 0, tzinfo=BERLIN)
 D = date
-
-
-def days(query, now):
-    """The (first, last) dates `span` finds, without its look-back flag."""
-    found = span(query, now)
-    return found[:2] if found else None
 
 
 @pytest.mark.parametrize("query, expected", [
@@ -42,20 +36,18 @@ def days(query, now):
     ("11 December", (D(2026, 12, 11), D(2026, 12, 11))),
     ("on December 20", (D(2026, 12, 20), D(2026, 12, 20))),  # at most a month ahead: upcoming
     ("on January 20", (D(2026, 1, 20), D(2026, 1, 20))),     # further ahead: the past one
+    ("my flight on 20 March", (D(2026, 3, 20), D(2026, 3, 20))),  # a plan reads as last March: it only nudges
     ("встреча 14 декабря 07:00", (D(2026, 12, 14), D(2026, 12, 14))),  # "декабря 07" is no date
     ("on 3 May", (D(2026, 5, 3), D(2026, 5, 3))),
     ("May 3rd", (D(2026, 5, 3), D(2026, 5, 3))),
     ("what did I write on may 5", (D(2026, 5, 5), D(2026, 5, 5))),
     ("Dec 11", (D(2026, 12, 11), D(2026, 12, 11))),
-    ("заплатил 5 мая 2000 рублей", (D(2026, 5, 5), D(2026, 5, 5))),   # 2000 is an amount, not the year
-    ("on 5 May 2000 km we drove", (D(2026, 5, 5), D(2026, 5, 5))),
-    ("заплатил 5 мая 2000 ₽", (D(2026, 5, 5), D(2026, 5, 5))),
-    ("on 5 May 2000 rubles", (D(2026, 5, 5), D(2026, 5, 5))),
-    ("5 мая 2000 тыс", (D(2026, 5, 5), D(2026, 5, 5))),
-    ("11 декабря 2025 Европа", (D(2025, 12, 11), D(2025, 12, 11))),   # "Европа" is not the euro
-    ("11 декабря 2025 рубеж", (D(2025, 12, 11), D(2025, 12, 11))),    # nor is "рубеж" the rouble
-    ("on 5 May 2000 EUR", (D(2026, 5, 5), D(2026, 5, 5))),
-    ("5 мая 2000 р. заплатил", (D(2026, 5, 5), D(2026, 5, 5))),
+    # four digits after day and month are the year, even an amount: 5 May 2000 matches no note
+    ("заплатил 5 мая 2000 рублей", (D(2000, 5, 5), D(2000, 5, 5))),
+    ("on 5 May 2000 km we drove", (D(2000, 5, 5), D(2000, 5, 5))),
+    ("11 декабря 2025 Европа", (D(2025, 12, 11), D(2025, 12, 11))),
+    ("on ſept 3", (D(2026, 9, 3), D(2026, 9, 3))),  # re.I reads "ſ" as "s"; the month key is casefolded
+    ("3 ſeptember", (D(2026, 9, 3), D(2026, 9, 3))),
     ("5 мая 2025 года", (D(2025, 5, 5), D(2025, 5, 5))),
     ("on 11.12.2025.", (D(2025, 12, 11), D(2025, 12, 11))),
     ("что я писал 11 декабря", (D(2026, 12, 11), D(2026, 12, 11))),
@@ -73,9 +65,12 @@ def days(query, now):
     ("on 5 May 2025 we", (D(2025, 5, 5), D(2025, 5, 5))),
     ("on 11 December 2025 I wrote", (D(2025, 12, 11), D(2025, 12, 11))),
     ("2026-12-11", (D(2026, 12, 11), D(2026, 12, 11))),
+    # numbers before a word are no span of days
+    ("steps 1 and 2 may differ, as I wrote yesterday", (D(2026, 12, 12), D(2026, 12, 12))),
+    ("1 to 5 marshmallows yesterday", (D(2026, 12, 12), D(2026, 12, 12))),
 ])
 def test_a_date_phrase_resolves_to_its_range(query, expected):
-    assert days(query, NOW) == expected
+    assert span(query, NOW) == expected
 
 
 @pytest.mark.parametrize("query", [
@@ -105,6 +100,11 @@ def test_a_date_phrase_resolves_to_its_range(query, expected):
     "between December 1 and December 5", "yesterday and today", "yesterday and last week",
     "last week and this week", "2026-12-11 and 11 декабря 2025",
     "the day before 0001-01-01",  # no such year (and no shift grammar to overflow on it)
+    # a year outside 1990..2100 makes the date no date, never this year's day and month
+    "born 12 May 1985", "on 3 May 1500 people came", "Dec 11, 2150",
+    # a span of days names no single date
+    "from 1 to 5 December", "с 1 по 5 декабря", "1-5 December", "1–5 декабря", "December 1 to 5",
+    "between 3 and 4 May", "from Dec. 1 to 5",
     "",
 ])
 def test_no_date_phrase_resolves_to_none(query):
@@ -112,50 +112,24 @@ def test_no_date_phrase_resolves_to_none(query):
 
 
 def test_the_same_date_named_twice_is_one_date():
-    assert days("on December 11 or 2026-12-11", NOW) == (D(2026, 12, 11), D(2026, 12, 11))
+    assert span("on December 11 or 2026-12-11", NOW) == (D(2026, 12, 11), D(2026, 12, 11))
 
 
 def test_today_is_the_calendar_date_of_now_in_its_own_timezone():
     # 23:30 UTC on 12 December is already 13 December in Berlin.
     instant = datetime(2026, 12, 12, 23, 30, tzinfo=timezone.utc)
-    assert days("yesterday", instant) == (D(2026, 12, 11), D(2026, 12, 11))
-    assert days("yesterday", instant.astimezone(BERLIN)) == (D(2026, 12, 12), D(2026, 12, 12))
+    assert span("yesterday", instant) == (D(2026, 12, 11), D(2026, 12, 11))
+    assert span("yesterday", instant.astimezone(BERLIN)) == (D(2026, 12, 12), D(2026, 12, 12))
 
 
 def test_week_and_month_edges():
     monday = datetime(2026, 12, 7, 8, 0, tzinfo=BERLIN)
-    assert days("this week", monday) == (D(2026, 12, 7), D(2026, 12, 13))
+    assert span("this week", monday) == (D(2026, 12, 7), D(2026, 12, 13))
     new_year = datetime(2027, 1, 2, 8, 0, tzinfo=BERLIN)
-    assert days("last month", new_year) == (D(2026, 12, 1), D(2026, 12, 31))
-    assert days("on December 11", new_year) == (D(2026, 12, 11), D(2026, 12, 11))
-    assert days("on 2 January", new_year) == (D(2027, 1, 2), D(2027, 1, 2))
-    assert days("on January 10", datetime(2026, 12, 28, tzinfo=BERLIN)) == (D(2027, 1, 10), D(2027, 1, 10))
-    assert days("29 февраля", NOW) == (D(2024, 2, 29), D(2024, 2, 29))  # the latest that exists
-    assert days("last week", new_year) == (D(2026, 12, 21), D(2026, 12, 27))
+    assert span("last month", new_year) == (D(2026, 12, 1), D(2026, 12, 31))
+    assert span("on December 11", new_year) == (D(2026, 12, 11), D(2026, 12, 11))
+    assert span("on 2 January", new_year) == (D(2027, 1, 2), D(2027, 1, 2))
+    assert span("on January 10", datetime(2026, 12, 28, tzinfo=BERLIN)) == (D(2027, 1, 10), D(2027, 1, 10))
+    assert span("29 февраля", NOW) == (D(2024, 2, 29), D(2024, 2, 29))  # the latest that exists
+    assert span("last week", new_year) == (D(2026, 12, 21), D(2026, 12, 27))
 
-
-@pytest.mark.parametrize("query, past", [
-    # a look back at notes: past
-    ("what did I write yesterday", True),
-    ("вчера", True),
-    ("the day before yesterday", True),
-    ("позавчера", True),
-    ("what happened last week", True),
-    ("на прошлой неделе", True),
-    ("spending last month", True),
-    ("в прошлом месяце", True),
-    ("on December 11", True),
-    ("11 декабря", True),
-    ("2025-01-02", True),
-    ("on December 13", True),          # an explicit date that is today
-    # plans and the present: only ranked first
-    ("what should I train today", False),
-    ("сегодня", False),
-    ("what happened this week", False),
-    ("на этой неделе", False),
-    ("plans this month", False),
-    ("on December 20", False),         # upcoming
-    ("14 декабря", False),
-])
-def test_only_a_look_back_is_past(query, past):
-    assert span(query, NOW)[2] is past

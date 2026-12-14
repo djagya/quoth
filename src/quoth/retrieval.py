@@ -15,12 +15,11 @@ tiers) apply before ranking, in the matrix and in the FTS query, never after the
 Excerpts whose normalized text repeats an earlier hit are dropped, and at most `per_note`
 hits of one note come before any repeat (`ranking.diversify`).
 
-A query that names dates ("yesterday", "last week", "on December 11", `quoth.when`) puts
-the notes written in that range (validated note date, `quoth.dated`) first, in cosine
-order, in either mode. When the query looks back ("yesterday", "last week", a date not
-after today) they also count as named, so the gate's cosine floor does not drop them; for
-"today", "this week" and future dates they only rank first. A query without a date phrase
-ranks exactly as before.
+A query that names dates ("yesterday", "last week", "on December 11", `quoth.when`) adds
+one bounded bonus (`recall_defaults.DATE_BONUS`, cosine units) to the ranking score of the
+chunks of notes written in that range (validated note date, `quoth.dated`), in both modes
+(in hybrid, through the dense list). A date only nudges: it never names a note, and the
+gate judges the real cosine. A query without a date phrase ranks exactly as before.
 """
 from __future__ import annotations
 
@@ -163,8 +162,9 @@ def retrieve(st, model: str, qvec: np.ndarray, query: str, k: int, *, mode: str 
     """Up to `k` vault candidates, best first: ``{chunk_id, cosine, via, named}``.
 
     `st` is the snapshot's `serving_cache.ConnState`, `qvec` the query vector. `via` names
-    the lists that found the hit ("dense", "bm25", "trigram", "named", "dated", joined by
-    "+"); `named` is True when the query names the hit's note or, looking back, the date it was written.
+    the lists that found the hit ("dense", "bm25", "trigram", "named", joined by "+"; "dated"
+    when the note was written in the range the query names); `named` is True when the query
+    names the hit's note.
     `now` resolves relative dates (None: the server's local clock and timezone).
     """
     if mode not in D.RETRIEVAL_MODES:
@@ -176,13 +176,14 @@ def retrieve(st, model: str, qvec: np.ndarray, query: str, k: int, *, mode: str 
     sims = mat @ qvec if ids.size else np.zeros(0, dtype=np.float32)
     mask = st.mask(model, filt)
     depth = max(k, D.HYBRID_DEPTH) if mode == "hybrid" else max(k, 4 * k)
-    dense = top(ids, sims, depth, mask) if ids.size else []
+    dates = span(query, now or datetime.now().astimezone())
+    dated = st.dates().paths_between(dates[0].isoformat(), dates[1].isoformat()) if dates else set()
+    by = sims
+    if dated:  # the only way a date reaches ranking; the gate still judges `sims`
+        by = sims.copy()
+        by[np.isin(ids, [cid for p in dated for cid in catalog.by_path.get(p, ())])] += D.DATE_BONUS
+    dense = top(ids, by, depth, mask) if ids.size else []
     named = named_paths(st.names(), query) if mode == "hybrid" else set()
-
-    def by_cosine(c: int):
-        cos = _cosine(ids, sims, c)
-        return (-(cos if cos is not None else -2.0), c)
-
     if mode == "dense":
         order = [cid for cid, _ in dense]
         lists = {cid: ["dense"] for cid in order}
@@ -190,7 +191,11 @@ def retrieve(st, model: str, qvec: np.ndarray, query: str, k: int, *, mode: str 
         ranked = {"dense": [cid for cid, _ in dense]}
         where, params = filt.sql()
         ranked.update(lexical_lists(st.conn, query, D.HYBRID_DEPTH, where=where, params=params))
-        ranked["named"] = sorted(_chunks(catalog, named, filt), key=by_cosine)[:D.HYBRID_DEPTH]
+        named_ids = [cid for p in named for cid in catalog.by_path.get(p, ()) if filt.allows(p, catalog.where(cid)[1])]
+        def by_cosine(c: int):
+            cos = _cosine(ids, sims, c)
+            return (-(cos if cos is not None else -2.0), c)
+        ranked["named"] = sorted(named_ids, key=by_cosine)[:D.HYBRID_DEPTH]
         score: dict[int, float] = {}
         lists: dict[int, list[str]] = {}
         for name, chunk_ids in ranked.items():
@@ -198,16 +203,6 @@ def retrieve(st, model: str, qvec: np.ndarray, query: str, k: int, *, mode: str 
                 score[cid] = score.get(cid, 0.0) + 1.0 / (RRF_K + rank)
                 lists.setdefault(cid, []).append(name)
         order = sorted(score, key=lambda c: (-score[c], c))
-    dates = span(query, now or datetime.now().astimezone())
-    dated = st.dates().paths_between(dates[0].isoformat(), dates[1].isoformat()) if dates else set()
-    if dated:
-        first = sorted(_chunks(catalog, dated, filt), key=by_cosine)[:depth]  # a wide range stays as deep as a list
-        for cid in first:
-            lists.setdefault(cid, []).append("dated")
-        seen = set(first)
-        order = first + [cid for cid in order if cid not in seen]
-        if dates[2]:  # a look back at notes names them; "today" or a future date goes through the gate
-            named |= dated
     # Same excerpt at another path (a copy, a template): keep the first only.
     order = _distinct(st.conn, order)
     if per_note is not None:
@@ -216,14 +211,9 @@ def retrieve(st, model: str, qvec: np.ndarray, query: str, k: int, *, mode: str 
     out = []
     for cid in order[:k]:
         path = catalog.where(cid)[0]
-        out.append({"chunk_id": cid, "cosine": _cosine(ids, sims, cid), "via": "+".join(lists[cid]),
-                    "named": path in named})
+        out.append({"chunk_id": cid, "cosine": _cosine(ids, sims, cid),
+                    "via": "+".join(lists[cid] + ["dated"] * (path in dated)), "named": path in named})
     return out
-
-
-def _chunks(catalog, paths, filt: Filter) -> list[int]:
-    """The chunk ids of `paths` that `filt` allows."""
-    return [cid for p in paths for cid in catalog.by_path.get(p, ()) if filt.allows(p, catalog.where(cid)[1])]
 
 
 def _cosine(ids: np.ndarray, sims: np.ndarray, chunk_id: int) -> float | None:
