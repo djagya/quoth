@@ -65,8 +65,10 @@ rewritten from it after every change (accept, drop, edit, undo):
 - an owner's edit rewords a value: the old wording is not a value of its own;
 - a value that a standing value (accepted, not forgotten) names in `supersedes` (any wording of it) is
   placed just before it, whatever its date: a correction ("I moved to Berlin in March", dated before a
-  value 0.19 left) replaces what it names. Only an older date with no such link is history. Drop or forget
-  the correction and the value it replaced stands again;
+  value 0.19 left) replaces what it names, and ends it when the correction was made. Only an older date
+  with no such link is history. Such a correction is never added unreviewed (`dated_before_named`): the
+  owner confirms it. Drop or forget a correction dated before what it replaced and that value stands
+  again; a newer correction forgotten leaves nothing current, like any forgotten value;
 - a value the owner forgot keeps its place: nothing older comes back, and it is never shown;
 - a value's place among its day's values is filed once, when it is accepted (`day_place`), and
   kept by each of its wordings (the pending one an edit reworded too): last (the newest of the

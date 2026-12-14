@@ -340,6 +340,9 @@ def propose(conn: sqlite3.Connection, *, text: str, kind: str, origin: str, prop
         elif refused is None and any(r["id"] != supersedes and _day(r["valid_from"]) == _day(valid_from or now)
                                      for r in standing):
             refused = "same_date"  # two values on one day: which came later is the owner's call
+        elif refused is None and supersedes is not None and (
+                _day(valid_from or now) < _day(target["valid_from"] or target["recorded_at"])):
+            refused = "dated_before_named"  # it replaces a value dated after it: the owner confirms the correction
         refused, auto = (refused, refused is None) if auto else (None, False)
         _event(conn, claim_id, "proposed", proposer, now, origin=origin, kind=kind, decision=decision)
         for old in replaced_pending:
@@ -525,9 +528,11 @@ def _settle(conn, claim_id, actor, now, **detail) -> list[int]:
         done.update(r["id"] for r in rows)
         values, rewordings = _values(rows)
         want = {old: (edit["id"], edit["valid_from"]) for old, edit in rewordings.items()}
-        for (_, _, row), newer in zip(values, [*values[1:], None]):
-            if not row["forgotten"]:
-                want[row["id"]] = (newer[1], newer[0]) if newer else (None, None)
+        recorded = {r["id"]: r["recorded_at"] for r in rows}
+        for (start, _, row), newer in zip(values, [*values[1:], None]):
+            if not row["forgotten"]:  # a correction dated before what it replaces ends it when it was made
+                until = newer and (newer[0] if _day(newer[0]) >= _day(start) else recorded[newer[1]])
+                want[row["id"]] = (newer[1], until) if newer else (None, None)
         for row in rows:
             if row["id"] not in want or (row["superseded_by"], row["valid_to"]) == want[row["id"]]:
                 continue
@@ -560,7 +565,8 @@ def _identity(conn, key, locator, valid_from, subject_key, supersedes) -> tuple[
         removed = removed or row is not match or not match["live"]  # anything but a live value
     if removed:
         return None, "has_history"  # these words or this source have a history: the owner decides
-    if supersedes is None and valid_from and any(r["live"] and _day(r["valid_from"]) == _day(valid_from) for r in cited):
+    if supersedes is None and subject_key and valid_from and any(
+            r["live"] and r["subject_key"] == subject_key and _day(r["valid_from"]) == _day(valid_from) for r in cited):
         return None, "same_source"  # a second value or a rewording: the owner tells which
     return None, None
 

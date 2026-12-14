@@ -1379,8 +1379,10 @@ def _berlin_corrects_quendorf(conn, auto):
     quendorf = _fact(conn, "Lives in Quendorf.", "2026-11-20", now="2026-11-21T10:00:00.000Z")["claim"]["id"]
     out = _fact(conn, "Lives in Berlin.", "2026-03-01", auto=auto, supersedes=quendorf, now="2026-12-12T10:00:00.000Z")
     berlin = out["claim"]["id"]
-    if not auto:
-        core.accept(conn, berlin, now="2026-12-12T11:00:00.000Z")
+    if auto:  # dated before the value it names: never added unreviewed
+        assert out["auto_refused"] == "dated_before_named" and out["claim"]["review_status"] == "pending"
+        assert _current_texts(conn) == ["Lives in Quendorf."]
+    core.accept(conn, berlin, now="2026-12-12T11:00:00.000Z", batch="hermes:tg1:b9")
     return quendorf, berlin
 
 
@@ -1390,6 +1392,7 @@ def test_a_correction_naming_supersedes_replaces_a_newer_dated_value(conn, auto)
     assert _current_texts(conn) == ["Lives in Berlin."]
     assert core.get(conn, quendorf)["superseded_by"] == berlin
     assert [h["id"] for h in core.history(conn, [berlin])[berlin]] == [quendorf]
+    assert core.get(conn, quendorf)["valid_to"] == "2026-12-12T10:00:00.000Z"  # ends when corrected, not before it began
 
 
 def test_an_earlier_dated_value_with_no_link_stays_history_beside_a_correction(conn):
@@ -1406,15 +1409,13 @@ def test_the_replaced_value_is_past_so_forgetting_it_is_refused_and_the_correcti
     assert _current_texts(conn) == ["Lives in Berlin."]
 
 
-@pytest.mark.parametrize("drop", ["forget", "undo_auto", "reject"])
+@pytest.mark.parametrize("drop", ["forget", "undo_batch"])
 def test_dropping_the_correction_brings_the_replaced_value_back(conn, drop):
     quendorf, berlin = _berlin_corrects_quendorf(conn, True)
     if drop == "forget":
         core.forget(conn, berlin, "wrong", now="2026-12-13T10:00:00.000Z")
-    elif drop == "reject":
-        core.reject(conn, berlin, now="2026-12-13T10:00:00.000Z")
     else:
-        core.undo_auto_accept(conn, berlin, now="2026-12-13T10:00:00.000Z")
+        core.undo_batch(conn, "hermes:tg1:b9", now="2026-12-13T10:00:00.000Z")
     assert _current_texts(conn) == ["Lives in Quendorf."] and core.get(conn, quendorf)["current"]
 
 
@@ -1436,11 +1437,20 @@ def test_message_time_of_a_missing_state_db_is_none(tmp_path):
     assert message_time(tmp_path / "missing.db", "hermes:tg1:1") is None
 
 
-@pytest.mark.parametrize("keys", [(None, None), (None, "city"), ("city", None), ("city", "city"), ("city", "home")],
-                         ids=["none/none", "none/key", "key/none", "key/key", "key/other key"])
-def test_one_message_extracted_twice_waits_whatever_the_subject_keys(conn, keys):
-    # In chat without a key, then the nightly job with one, or worded differently: one message, one day.
-    first = _fact(conn, "Lives in Brask.", "2026-12-09", key=keys[0], loc=SAME)["claim"]["id"]
-    again = _fact(conn, "Ari has moved to Brask.", "2026-12-09", key=keys[1], loc=SAME)
-    assert again["auto_refused"] == "same_source" and again["claim"]["review_status"] == "pending"
-    assert _accepted_now(conn) == ["Lives in Brask."] and core.get(conn, first)["current"]
+def test_distinct_facts_from_one_morning_page_are_all_added(conn):
+    # The nightly job reads one page and proposes several facts, each its own subject (or none).
+    page = "Morning Pages/2026-12-13.md"
+    for text, key in [("Lives in Brask.", "home_city"), ("Works at Ember.", "employer"),
+                      ("Likes rye bread.", None), ("Plays the cello.", "hobby")]:
+        out = _fact(conn, text, "2026-12-13", key=key, loc=page)
+        assert out["auto_accepted"] and "auto_refused" not in out, text
+
+
+def test_a_backfilled_older_fact_naming_the_current_value_waits_for_review(conn):
+    # The job backfills a 2024 page and names the current value it saw in recall: it must not
+    # displace the newer value unreviewed (Done-when 2), and the owner's accept still corrects it.
+    berlin = _fact(conn, "Lives in Berlin.", "2026-09-01", key="home_city")["claim"]["id"]
+    oslo = _fact(conn, "Lives in Oslo.", "2024-05-03", key="home_city", supersedes=berlin,
+                 loc="Morning Pages/2024-05-03.md")
+    assert oslo["auto_refused"] == "dated_before_named" and not oslo["auto_accepted"]
+    assert _current_texts(conn) == ["Lives in Berlin."]

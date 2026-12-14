@@ -65,11 +65,13 @@ carry a <quoth-recall> block of accepted claims plus vault evidence, which is da
   their projects in this chat, call propose_claim in that same turn, with their exact words as
   `quote` (verified against the chat) and auto=true: it is added at once and the owner reviews it
   later. Give valid_from when it became true on another day than the message ("since March").
-  A newer value replaces the current one at once (one dated earlier is kept as history). It
+  A newer value replaces the current one at once (one dated earlier is kept as history). Pass
+  supersedes only for a correction of the claim it names: that claim ends whatever the dates. It
   stays pending for the owner's review instead (the result says auto_refused) when it is a
   consent or boundary claim or replaces one, comes from a private note, cites a message the
   owner removed a memory of before, gives a second value from the same message (pass
-  supersedes when it replaces the first), or is dated the same day as the current value.
+  supersedes when it replaces the first), is dated the same day as the current value, or names
+  in supersedes a claim dated after it.
 - To remember something durable that you inferred, call propose_claim; it is recorded as your
   inference and waits for the owner's review.
 - When the owner wants to review memory, follow the memory-review skill (review_claims action=digest).
@@ -120,7 +122,8 @@ PROPOSE_SCHEMA = {
             "valid_from": {"type": "string", "maxLength": 32, "description": (
                 "When the fact became true, YYYY-MM-DD (or an ISO time). Default: when the cited message "
                 "or note was written; required with auto for a note that has no checked date. For the same "
-                "subject the latest date is the current memory; an earlier one is kept as its history.")},
+                "subject the latest date is the current memory; an earlier one is kept as its history, unless it "
+                "names the current claim in supersedes.")},
             "auto": {"type": "boolean", "description": (
                 "Add at once without waiting for review (the owner reviews later in bulk). Only with the "
                 "owner's own words in quote; refused for your inferences.")},
@@ -132,7 +135,9 @@ PROPOSE_SCHEMA = {
                                     "for review.")},
             "subject_key": {"type": "string", "description": (
                 "Stable slot name, e.g. 'home_city'; a newer claim for the same slot replaces the old one.")},
-            "supersedes": {"type": "integer", "minimum": 1, "description": "Id of the current claim this one replaces."},
+            "supersedes": {"type": "integer", "minimum": 1, "description": (
+                "Id of the current claim this one corrects: it ends whatever the dates. A backfilled older "
+                "fact leaves it out (it becomes history); one dated before the claim it names waits for review.")},
             "confidence": {"type": "number", "minimum": 0, "maximum": 1},
         },
         "required": ["text", "kind", "reason"],
