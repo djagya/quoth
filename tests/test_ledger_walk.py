@@ -9,7 +9,8 @@ The checks come from a model of what the owner and the job did, kept here (the k
 the links they made, what the owner dropped or forgot), and from the rows' plain state, never from
 the ledger's own queries. Each walk starts with a ledger as quoth 0.19 left it (claims dated by
 their acceptance) and opens it again now and then. The job also says live claims again from any origin
-with an earlier, the same or a later date (a backfill), and re-runs earlier proposals.
+with an earlier, the same or a later date (a backfill), re-runs earlier proposals, and words a live claim's quote
+of its source anew (in Russian, of its kind or another): one quote of one source is never a second memory.
 
 The gate runs SEEDS walks (a few seconds). Nightly, run the full count:
 QUOTH_WALK_SEEDS=2000 pytest tests/test_ledger_walk.py
@@ -32,8 +33,10 @@ WORDS = ["Lives in Brask.", "Lives in Quendorf.", "Lives in Ostrava.", "lives in
 LOCS = ["hermes:tg1:1", "hermes:tg1:2", "hermes:tg1:3", "hermes:tg1:4"]
 DAYS = ["2026-12-0%d" % d for d in range(1, 6)] + [None]  # None: undated, true since proposed
 KEYS = ["city", "city", "home", None]
-OPS = ["prop"] * 5 + ["propsup", "propsup", "tie", "restate", "restate", "rerun", "accept", "reject", "edit",
-                      "forget", "undo", "undo_auto", "expire", "reopen"]
+# The same quote in other words: what the nightly job proposes again from a message Sera already cited.
+REWORDS = ["Живёт в Браске.", "Живёт в Квендорфе.", "Ari's home is Ostrava."]
+OPS = ["prop"] * 5 + ["propsup", "propsup", "tie", "restate", "restate", "rerun", "reword", "reword", "accept",
+                      "reject", "edit", "forget", "undo", "undo_auto", "expire", "reopen"]
 # Who says it: (origin, verified). Only the owner's verified words restate a date.
 ORIGINS = [("owner_statement", True), ("owner_note", True), ("owner_note", False), ("assistant_proposal", False),
            ("imported", False)]
@@ -78,8 +81,9 @@ class Walk:
         self.sup, self.edit_of, self.date, self.undated, self.forgotten = {}, {}, {}, set(), set()
         self.over, self.filed = set(), {}  # filed: value -> the order the owner filed them in
         # The dates the owner's verified words restated each claim to (on the claim the no-op matched), and
-        # every proposal the job made, to re-run: (text, origin, verified, locator, day, key, supersedes).
+        # every proposal the job made, to re-run: (text, (origin, verified), locator, day, key, supersedes, quote, kind).
         self.restated, self.proposals = {}, []
+        self.cite = {}  # claim -> (quote, locator, kind) the job gave it (an edit keeps its original's), when quoted
 
     def now(self):
         self.clock += timedelta(hours=1)
@@ -96,7 +100,7 @@ class Walk:
         if standing and rnd.random() < 0.3:
             old = rnd.choice(standing)
             cid = core.edit(conn, old["id"], text=rnd.choice(WORDS) + " (edited)", now=accepted)["id"]
-            self.key[cid], self.said[cid] = self.key[old["id"]], self.said[old["id"]]
+            self.key[cid], self.said[cid], self.cite[cid] = self.key[old["id"]], self.said[old["id"]], self.cite[old["id"]]
             self.sup[cid] = self.edit_of[cid] = old["id"]
             self.date[cid] = self.date[old["id"]]
         else:
@@ -109,6 +113,7 @@ class Walk:
             cid = out["claim"]["id"]
             core.accept(conn, cid, now=accepted)
             self.key[cid], self.said[cid], self.date[cid], self.sup[cid] = key, said, said, None
+            self.cite[cid] = ("q", "hermes:tg0:%d" % (len(self.said) - 1), "identity")
         conn.execute("UPDATE claims SET valid_from = ? WHERE id = ?", (accepted, cid))  # what 0.19's _accept wrote
         conn.execute("PRAGMA user_version = 0")  # nor did 0.19 mark the redate as run
 
@@ -132,24 +137,36 @@ class Walk:
                 self.filed.setdefault(self.root(lo), len(self.filed))
 
     # ------------------------------------------------------------ the job
-    def propose(self, rows, sup, day=False, key=False, text=None, origin=("owner_statement", True), loc=None):
-        """The job proposes; `day`, `key`, `text` and `loc` default to random ones. Returns the stored claim's id."""
+    def propose(self, rows, sup, day=False, key=False, text=None, origin=("owner_statement", True), loc=None,
+                quote=None, kind="identity"):
+        """The job proposes; `day`, `key`, `text` and `loc` default to random ones, `quote` (the owner's verified
+        words only) to the text. Returns the stored claim's id."""
         rnd = self.rnd
         text, loc = text or rnd.choice(WORDS), loc or rnd.choice(LOCS)
         day, key = rnd.choice(DAYS) if day is False else day, rnd.choice(KEYS) if key is False else key
         (origin, verified), now = origin, self.now()
-        self.proposals.append((text, (origin, verified), loc, day, key, sup))
-        out = core.propose(self.conn, text=text, kind="identity", origin=origin, proposer="job",
-                           evidence_quote="q" if verified else None, evidence_locator=loc,
+        quote = (quote or text) if verified else None
+        self.proposals.append((text, (origin, verified), loc, day, key, sup, quote, kind))
+        out = core.propose(self.conn, text=text, kind=kind, origin=origin, proposer="job",
+                           evidence_quote=quote, evidence_locator=loc,
                            verifier=(lambda l, q: True) if verified else None, subject_key=key, valid_from=day,
                            supersedes=sup, auto=verified and rnd.random() < 0.8, now=now)
         after = _rows(self.conn)
         words = normalize(text)
         at = day if day and "T" in day else "%sT00:00:00.000Z" % day if day else now  # a date is its midnight
+        # Live claims the job gave this quote of this source: one of the proposal's kind is the same memory.
+        cited = [r for r in rows if quote and _live(rows, r) and r["id"] in self.cite
+                 and (normalize(self.cite[r["id"]][0]), self.cite[r["id"]][1]) == (normalize(quote), loc)]
+        same_kind = [r["id"] for r in cited if self.cite[r["id"]][2] == kind]
         if out["decision"] == "noop_duplicate":
             assert after == rows, "a no-op changed or stored a claim"  # a restatement too: no date moves
             target = out["claim"]["id"]
             assert _live(rows, next(r for r in rows if r["id"] == target)), ("a no-op onto a claim that no longer stands", target)
+            assert [c["id"] for c in out["closest"]] == [target], ("a no-op's closest does not name what it repeats", out)
+            if not self.repeats(rows, text, day):  # not the same words: the same quote of the same source, reworded
+                assert target in same_kind and "restated" not in out, \
+                    ("a no-op without the same words or a live claim's quote of this source and kind", target, cited, out)
+                return None
             history = [r for r in rows if (normalize(r["text"]) == words or r["evidence_locator"] == loc)
                        and not _live(rows, r)]  # what an auto-add may not have: neither may a restatement
             earlier = verified and not history and at < self.date[target]  # the owner's words: it held before its date
@@ -162,7 +179,9 @@ class Walk:
         assert not any(normalize(r["text"]) == words and _live(rows, r) and (
             _cur(r) or day and (r["valid_from"] or "")[:10] == at[:10]) for r in rows), \
             "the same words as a live current claim, or a live value of their day (a past one too), did not no-op"
+        assert not same_kind, ("a live claim's quote of this source stored again as a second memory", same_kind)
         if out["auto_accepted"]:
+            assert not cited, ("auto-added the quote of a source a live claim of another kind holds", cited)
             history = [r for r in rows if (normalize(r["text"]) == words or r["evidence_locator"] == loc)
                        and not _live(rows, r)]
             assert not history, ("auto-added words or a source with a history", history)
@@ -174,6 +193,8 @@ class Walk:
         cid = out["claim"]["id"]
         self.key[cid] = key if key or sup is None else self.key.get(sup)
         self.sup[cid], self.date[cid] = sup, at
+        if quote:
+            self.cite[cid] = (quote, loc, kind)
         if day in (None, now):  # a time equal to the instant it was recorded cannot be told from no date
             self.undated.add(cid)
         if out["auto_accepted"]:
@@ -210,13 +231,23 @@ class Walk:
                              rnd.choice(ORIGINS))
         elif op == "rerun":  # the job re-runs a source day: a proposal whose claim, or the claim it repeated, stands
             # and is current or of that day stores nothing; run once more, it changes nothing, a shown date neither
-            redo = [p for p in self.proposals if self.repeats(rows, p)]
+            redo = [p for p in self.proposals if self.repeats(rows, p[0], p[3])]
             if redo:
-                text, origin, loc, day, key, sup = rnd.choice(redo)
-                assert self.propose(rows, sup, day, key, text, origin, loc) is None, "a re-run stored a claim"
+                text, origin, loc, day, key, sup, quote, kind = rnd.choice(redo)
+                assert self.propose(rows, sup, day, key, text, origin, loc, quote, kind) is None, "a re-run stored a claim"
                 rows, shown = _rows(conn), core.spans(conn, [r["id"] for r in rows])
-                assert self.propose(rows, sup, day, key, text, origin, loc) is None, "a re-run stored a claim"
+                assert self.propose(rows, sup, day, key, text, origin, loc, quote, kind) is None, "a re-run stored a claim"
                 assert core.spans(conn, [r["id"] for r in rows]) == shown, "a second re-run changed a shown date"
+        elif op == "reword":  # the nightly job words a live claim's quote of its source anew: of its kind, or another
+            ids = [r["id"] for r in rows if _live(rows, r) and r["id"] in self.cite]
+            if ids:
+                target = rnd.choice(ids)
+                quote, loc, kind = self.cite[target]
+                at = self.date[target]
+                self.propose(rows, None, rnd.choice(DAYS + [at[:10], at]), rnd.choice([self.key.get(target), *KEYS]),
+                             rnd.choice(REWORDS), rnd.choice(ORIGINS[:2]), loc,
+                             rnd.choice([quote, quote.upper() + "!", " %s. " % quote]),
+                             kind if rnd.random() < 0.7 else "preference")
         elif op == "accept":
             ids = [r["id"] for r in rows if r["review_status"] == "pending" and _cur(r)]
             ids += [r["id"] for r in rows if r["review_status"] == "accepted" and r["auto_accepted"]
@@ -242,6 +273,8 @@ class Walk:
                 old = rnd.choice(ids)
                 cid = core.edit(conn, old, text=rnd.choice(WORDS + ["Lives in Brask (since December)."]),
                                 now=self.now(), batch=batch)["id"]
+                if old in self.cite:
+                    self.cite[cid] = self.cite[old]  # an edit keeps its original's quote and source
                 self.key[cid], self.sup[cid], self.edit_of[cid], self.date[cid] = \
                     self.key.get(old), old, old, self.date[old]
                 self.file(cid)
@@ -442,10 +475,9 @@ class Walk:
             above = False
         self.over |= {(value, m) if above else (m, value) for m in mate_roots}
 
-    def repeats(self, rows, proposal):
-        """A proposal said again now repeats a live claim: its words are a current claim's, or a live value's (followed
-        through the owner's accepted edits) of the proposal's day."""
-        text, _, _, day, _, _ = proposal
+    def repeats(self, rows, text, day):
+        """Words `text` of `day` said again now repeat a live claim: they are a current claim's, or a live value's
+        (followed through the owner's accepted edits) of that day."""
         by_id = {r["id"]: r for r in rows}
         for r in rows:
             if normalize(r["text"]) != normalize(text):
