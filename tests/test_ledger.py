@@ -183,7 +183,7 @@ def test_accepting_supersession_retires_old_value(ledger):
     core.accept(ledger, old["id"])
     new = core.propose(ledger, text="The build host is forge.", kind="environment",
                        origin="assistant_proposal", proposer="bg", subject_key="host")
-    assert new["decision"] == "supersede_proposed" and new["claim"]["supersedes"] == old["id"]
+    assert new["decision"] == "supersede_proposed" and new["claim"]["supersedes"] is None  # the key links them
     # Until reviewed, recall still serves the old accepted value, never the pending one.
     assert [h["id"] for h in core.recall(ledger, "build host")] == [old["id"]]
     core.accept(ledger, new["claim"]["id"])
@@ -302,7 +302,8 @@ def test_cli_propose_takes_valid_from_and_auto(tmp_path, state_db, capsys):
     assert out["claim"]["review_status"] == "accepted" and out["claim"]["reviewed_at"] is None
     # An earlier date arriving later is history; without --auto the claim waits.
     assert main([*base, "--text", "Lived in Brask.", "--valid-from", "2025-01-01", "--auto"]) == 0
-    assert json.loads(capsys.readouterr().out)["decision"] == "add_history"
+    late = json.loads(capsys.readouterr().out)["claim"]
+    assert late["review_status"] == "accepted" and late["current"] is False and late["superseded_by"] == 1
     assert main([*base, "--text", "Lives in Ostrava.", "--valid-from", "2026-05-01"]) == 0
     assert json.loads(capsys.readouterr().out)["claim"]["review_status"] == "pending"
     # --auto without the owner's verified words is refused, and a bad date too.

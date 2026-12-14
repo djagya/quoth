@@ -139,11 +139,13 @@ class ReadOnlyEvidence:
         return evidence_bundle(hits, k=k)
 
     def quote_in_note(self, path: str, quote: str) -> dict | None:
-        """{"note_date": …} when `quote` lies within one indexed chunk of note `path`, else None.
+        """{"note_date": …, "explicit": …} when `quote` lies within one indexed chunk of note
+        `path`, else None.
 
         Verifies a memory quoted from the owner's notes: whitespace and Unicode form are
-        normalized as for chat quotes. Every served note counts, private areas included: the
-        answer is only whether the note says it. `note_date` is the validated writing date.
+        normalized as for chat quotes. Every served note counts, private areas included;
+        `explicit` says the note is of the explicit recall tier (kept out of automatic recall).
+        `note_date` is the validated writing date.
         """
         from .ledger.authored import MAX_QUOTE_CHARS, MIN_QUOTE_CHARS, _normalize_quote
         want = _normalize_quote(quote or "")
@@ -156,7 +158,8 @@ class ReadOnlyEvidence:
                 f"SELECT text FROM chunks WHERE id IN ({','.join('?' * len(ids))})", ids)] if ids else []
             if not any(want in _normalize_quote(text) for text in texts):
                 return None
-            return {"note_date": st.dates().by_path.get(path, (None, "none"))[0]}
+            return {"note_date": st.dates().by_path.get(path, (None, "none"))[0],
+                    "explicit": st.catalog().by_chunk[ids[0]][1] in snapshot_contract.explicit_scopes()}
 
     def _rows(self, conn, st, ids: list[int]) -> list[dict]:
         """Hit rows for chunk ids, in order: text, dates, links, indexed-file facts."""

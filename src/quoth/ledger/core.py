@@ -183,18 +183,20 @@ def propose(conn: sqlite3.Connection, *, text: str, kind: str, origin: str, prop
     """Record a claim after write-time reconcile: pending, or with `auto` accepted at once, unreviewed.
 
     `valid_from` is when the fact became true (a date or an ISO time; default: when the claim
-    is accepted). `auto` needs the owner's verified words: an `owner_statement`, or an
-    `owner_note` whose quote `verifier` finds in that note. An auto-added claim is served by
-    recall at once and enters the core only after the owner's review (`accept`); the owner's
-    `reject` drops it. Against the current accepted claim of the same slot (`subject_key` or
-    `supersedes`), a claim with a later or equal `valid_from` replaces it on acceptance; one
-    with an earlier `valid_from` is kept as its history and never replaces it (`add_history`).
+    is accepted). The claim joins a subject: its `subject_key`, or with `supersedes` the subject
+    of that claim. Which accepted value of a subject is current, and which are past, follows
+    from their dates alone (`_settle`): an older-dated claim never replaces a newer one.
 
-    A `consent` claim is never auto-added: it stays pending whatever `auto` says, and the result
-    carries `auto_refused` = "consent_needs_review".
+    `auto` needs the owner's verified words: an `owner_statement`, or an `owner_note` whose quote
+    `verifier` finds in that note (an `owner_note` with a quote is always verified). An auto-added
+    claim is served by recall at once and enters the core only after the owner's review
+    (`accept`); the owner's `reject` drops it. It stays pending instead, with `auto_refused` in
+    the result, when it is a `consent` claim or its subject's current value is one
+    ("consent_needs_review"), or when the owner dropped or forgot the same text before
+    ("dropped_by_owner").
 
     Returns {decision, claim, closest, auto_accepted}. decision is one of
-    add | noop_duplicate | replace_pending | supersede_proposed | add_history.
+    add | noop_duplicate | replace_pending | supersede_proposed.
     """
     now = now or _now()
     text = (text or "").strip()
@@ -210,7 +212,7 @@ def propose(conn: sqlite3.Connection, *, text: str, kind: str, origin: str, prop
         raise LedgerRejected("confidence_range")
     valid_from = _valid_from(valid_from, now)
     verified = 0
-    if origin == "owner_statement" or (origin == "owner_note" and auto):
+    if origin == "owner_statement" or (origin == "owner_note" and (auto or evidence_quote)):
         if not evidence_quote or not evidence_locator:
             raise LedgerRejected("quote_required")
         if verifier is None or not verifier(evidence_locator, evidence_quote):
@@ -220,8 +222,6 @@ def propose(conn: sqlite3.Connection, *, text: str, kind: str, origin: str, prop
         raise LedgerRejected("locator_required")
     elif auto:
         raise LedgerRejected("auto_needs_owner_words")  # inferences and imports always wait
-    refused = auto and kind == "consent"
-    auto = auto and not refused  # consent and boundaries are the owner's call, always reviewed
     key = normalize(text)
     with _tx(conn):
         current = _current(conn)
@@ -234,24 +234,14 @@ def propose(conn: sqlite3.Connection, *, text: str, kind: str, origin: str, prop
                 _event(conn, row["id"], "re_proposed", proposer, now, origin=origin)
                 return {"decision": "noop_duplicate", "claim": _view(row), "closest": [],
                         "auto_accepted": False}
-        if supersedes is not None and conn.execute(
-                f"SELECT 1 FROM claims WHERE id = ? AND {_CURRENT}", (supersedes,)).fetchone() is None:
-            raise LedgerRejected("supersedes_not_current")
-        decision = "add"
-        replaced_pending = []
-        if subject_key:
-            for row in current:
-                if row["subject_key"] != subject_key:
-                    continue
-                if row["review_status"] == "pending":
-                    if not _earlier(valid_from, row["valid_from"]):
-                        replaced_pending.append(row["id"])  # an older-dated proposal never wins
-                elif supersedes is None:
-                    supersedes = row["id"]
         if supersedes is not None:
-            target = get(conn, supersedes)
-            older = target["review_status"] == "accepted" and _earlier(valid_from, target["valid_from"])
-            decision = "add_history" if older else "supersede_proposed"
+            target = conn.execute(f"SELECT * FROM claims WHERE id = ? AND {_CURRENT}", (supersedes,)).fetchone()
+            if target is None:
+                raise LedgerRejected("supersedes_not_current")
+            subject_key = target["subject_key"]  # an explicit replacement joins its target's subject
+        # Latest-wins collapse: older pending proposals for the key expire; a newer one stays.
+        replaced_pending = [r["id"] for r in current if subject_key and r["subject_key"] == subject_key
+                            and r["review_status"] == "pending" and not _earlier(valid_from, r["valid_from"])]
         cur = conn.execute(
             "INSERT INTO claims(text, kind, origin, proposer, subject_key, reason, evidence_quote,"
             " evidence_locator, quote_verified, confidence, scope, supersedes, valid_from, recorded_at)"
@@ -259,16 +249,25 @@ def propose(conn: sqlite3.Connection, *, text: str, kind: str, origin: str, prop
             (text, kind, origin, proposer, subject_key, reason, evidence_quote, evidence_locator,
              verified, confidence, scope, supersedes, valid_from, now))
         claim_id = cur.lastrowid
+        standing = [r for r in _subject(conn, claim_id) if r["review_status"] == "accepted"
+                    and r["valid_to"] is None and r["superseded_by"] is None]
+        decision = ("supersede_proposed" if standing or supersedes is not None
+                    else "replace_pending" if replaced_pending else "add")
+        refused = None
+        if auto and (kind == "consent" or any(r["kind"] == "consent" for r in standing)):
+            refused = "consent_needs_review"  # consent and boundaries are the owner's call, always reviewed
+        elif auto and any(normalize(r["text"]) == key for r in conn.execute(
+                f"SELECT text FROM claims WHERE review_status = 'rejected' OR (review_status = 'accepted'"
+                f" AND {_FORGOTTEN})")):
+            refused = "dropped_by_owner"  # the owner said no to these words once: they ask again
+        auto = auto and refused is None
         _event(conn, claim_id, "proposed", proposer, now, origin=origin, kind=kind, decision=decision)
         for old in replaced_pending:
-            # Latest-wins collapse: an older pending proposal for the same slot expires.
             conn.execute("UPDATE claims SET review_status = 'expired', superseded_at = ?,"
                          " superseded_by = ? WHERE id = ?", (now, claim_id, old))
             _event(conn, old, "expired_latest_wins", proposer, now, by=claim_id)
             # Not the owner's decision: copies dropped in its favour return to review.
             _restore_duplicates_of(conn, old, proposer, now, None)
-        if replaced_pending and decision == "add":
-            decision = "replace_pending"
         closest = sorted(
             ({"id": r["id"], "text": r["text"], "kind": r["kind"], "review_status": r["review_status"],
               "authority": AUTHORITY[r["origin"]], "similarity": round(similarity(text, r["text"]), 3)}
@@ -278,19 +277,23 @@ def propose(conn: sqlite3.Connection, *, text: str, kind: str, origin: str, prop
         if auto:
             _accept(conn, claim_id, "auto", now, None, auto=True)
     return {"decision": decision, "claim": get(conn, claim_id), "closest": closest,
-            "auto_accepted": bool(auto), **({"auto_refused": "consent_needs_review"} if refused else {})}
+            "auto_accepted": bool(auto), **({"auto_refused": refused} if refused else {})}
+
+
+def parse_time(value: str) -> datetime:
+    """A date or an ISO time, UTC unless it says otherwise; ValueError when it is neither."""
+    moment = _parse(str(value).strip())
+    return moment if moment.tzinfo else moment.replace(tzinfo=UTC)
 
 
 def _valid_from(value: str | None, now: str) -> str | None:
-    """`value` (a date or an ISO time, UTC unless it says otherwise) as a ledger time."""
+    """`value` (see `parse_time`) as a ledger time; at most a day ahead of `now`."""
     if value is None or not str(value).strip():
         return None
     try:
-        moment = _parse(str(value).strip())
+        moment = parse_time(value)
     except ValueError:
         raise LedgerRejected("valid_from_invalid") from None
-    if moment.tzinfo is None:
-        moment = moment.replace(tzinfo=UTC)
     if moment > _parse(now) + timedelta(days=1):  # a day of slack for the owner's time zone
         raise LedgerRejected("valid_from_future")
     return _fmt(moment)
@@ -301,19 +304,106 @@ def _earlier(a: str | None, b: str | None) -> bool:
     return bool(a and b and a < b)
 
 
+# ---------------------------------------------------------------- subjects
+
+# A claim the owner forgot: it ended without a newer value (forgetting keeps its place in the
+# subject's order, so nothing older comes back). `forget_reason` also marks it once superseded.
+_FORGOTTEN = "(forget_reason IS NOT NULL OR (valid_to IS NOT NULL AND superseded_by IS NULL))"
+# The claims of one subject: linked by `supersedes` (an edit, an explicit replacement) or
+# sharing a `subject_key`, transitively.
+_SUBJECT = ("WITH RECURSIVE subject(id) AS (SELECT ? UNION SELECT c.id FROM subject"
+            " JOIN claims s ON s.id = subject.id JOIN claims c ON c.id = s.supersedes"
+            " OR c.supersedes = s.id OR c.subject_key = s.subject_key)"
+            " SELECT claims.* FROM claims JOIN subject USING (id)")
+
+
+def _forgotten(row) -> bool:
+    return bool(row["forget_reason"]) or (row["valid_to"] is not None and row["superseded_by"] is None)
+
+
+def _subject(conn, claim_id) -> list[sqlite3.Row]:
+    return conn.execute(_SUBJECT + " ORDER BY coalesce(valid_from, recorded_at), id", (claim_id,)).fetchall()
+
+
+def subject(conn, claim_id: int) -> list[dict]:
+    """Every claim of `claim_id`'s subject, any status, in date order (read-only)."""
+    return [_view(r) for r in _subject(conn, claim_id)]
+
+
+def _values(rows) -> tuple[list[tuple[str, int, sqlite3.Row]], dict[int, int]]:
+    """(values, rewordings) of a subject's claims `rows`.
+
+    A value is an accepted claim no accepted edit rewords: (start, first wording's id, the
+    claim), oldest first; `start` is when its first wording became true. `rewordings` maps
+    each reworded claim to the edit that rewords it.
+    """
+    accepted = {r["id"]: r for r in rows if r["review_status"] == "accepted"}
+    rewordings = {r["supersedes"]: r["id"] for r in accepted.values()
+                  if r["proposer"] == "review_edit" and r["supersedes"] in accepted}
+    values = []
+    for row in accepted.values():
+        if row["id"] in rewordings:
+            continue
+        first, start = row, row["valid_from"] or ""
+        while first["proposer"] == "review_edit" and first["supersedes"] in accepted:
+            first = accepted[first["supersedes"]]
+            start = min(start, first["valid_from"] or start)
+        values.append((start, first["id"], row))
+    values.sort(key=lambda v: (v[0], v[1]))
+    return values, rewordings
+
+
+def _settle(conn, claim_id, actor, now, **detail) -> list[int]:
+    """Rewrite the current and past values of `claim_id`'s subject from its accepted claims.
+
+    The one place that decides them, after every change: the newest value (`_values`) is
+    current, unless the owner forgot it; each older one ends where the next begins
+    (`superseded_by` = the next value's first wording); an edited wording points at its edit.
+    Forgotten claims are left as they are. Returns the claims that became current again.
+    """
+    rows = _subject(conn, claim_id)
+    values, rewordings = _values(rows)
+    want = {old: (edit, None) for old, edit in rewordings.items()}
+    for (_, _, row), newer in zip(values, [*values[1:], None]):
+        if not _forgotten(row):
+            want[row["id"]] = (newer[1], newer[0]) if newer else (None, None)
+    restored = []
+    for row in rows:
+        if row["id"] not in want:
+            continue
+        by, until = want[row["id"]]
+        if row["id"] in rewordings:
+            if row["superseded_by"] == by:
+                continue  # a wording keeps the end it was given
+            until = conn.execute("SELECT valid_from FROM claims WHERE id = ?", (by,)).fetchone()[0]
+        elif (row["superseded_by"], row["valid_to"]) == (by, until):
+            continue
+        conn.execute("UPDATE claims SET superseded_by = ?, valid_to = ?, superseded_at = ? WHERE id = ?",
+                     (by, until, now if by else None, row["id"]))
+        if by is None:
+            _event(conn, row["id"], "restored", actor, now, **detail)
+            restored.append(row["id"])
+        else:
+            _event(conn, row["id"], "superseded", actor, now, by=by)
+    return restored
+
+
+def _changed(conn, row) -> bool:
+    """The owner changed this accepted claim since: forgot it, or edited it."""
+    return _forgotten(row) or conn.execute(
+        "SELECT 1 FROM claims WHERE supersedes = ? AND proposer = 'review_edit'"
+        " AND review_status = 'accepted'", (row["id"],)).fetchone() is not None
+
+
 # An auto-added claim the owner has not reviewed yet: accepted, out of the core until reviewed.
-# Superseded and history values count; a forgotten one (valid_to without a successor) does not.
+# Past values count; one the owner forgot or edited (its edit is reviewed) does not.
 _UNREVIEWED = ("review_status = 'accepted' AND auto_accepted = 1 AND reviewed_at IS NULL"
-               " AND (valid_to IS NULL OR superseded_by IS NOT NULL)")
+               f" AND NOT {_FORGOTTEN} AND NOT EXISTS (SELECT 1 FROM claims e WHERE"
+               " e.supersedes = claims.id AND e.proposer = 'review_edit' AND e.review_status = 'accepted')")
 
 
 def _unreviewed(conn, claim_id) -> sqlite3.Row | None:
     return conn.execute(f"SELECT * FROM claims WHERE id = ? AND {_UNREVIEWED}", (claim_id,)).fetchone()
-
-
-def _is_history(row) -> bool:
-    """An older value recorded after the newer one it targets: kept under it, never replacing it."""
-    return row["superseded_by"] is not None and row["superseded_by"] == row["supersedes"]
 
 
 # ---------------------------------------------------------------- review
@@ -340,22 +430,14 @@ def _accept(conn, claim_id, actor, now, note, *, auto=False, batch=None):
     conn.execute("UPDATE claims SET review_status = 'accepted', reviewed_at = ?, review_note = ?,"
                  " auto_accepted = ?, valid_from = coalesce(valid_from, ?) WHERE id = ?",
                  (None if auto else now, note, int(auto), now, claim_id))
-    start = row["valid_from"] or now
     if row["supersedes"] is not None:
-        target = conn.execute("SELECT * FROM claims WHERE id = ?", (row["supersedes"],)).fetchone()
-        if target["superseded_by"] is None and target["valid_to"] is None:
-            if target["review_status"] == "accepted" and _earlier(start, target["valid_from"]):
-                # Older than the value it targets: kept as that value's history; the target stays.
-                conn.execute("UPDATE claims SET valid_to = ?, superseded_at = ?, superseded_by = ?"
-                             " WHERE id = ?", (target["valid_from"], now, target["id"], claim_id))
-                _event(conn, claim_id, "recorded_as_history", actor, now, of=target["id"])
-            else:
-                status = "expired" if target["review_status"] == "pending" else target["review_status"]
-                conn.execute("UPDATE claims SET review_status = ?, valid_to = ?, superseded_at = ?,"
-                             " superseded_by = ? WHERE id = ?",
-                             (status, start if status == "accepted" else None, now, claim_id, target["id"]))
-                _event(conn, target["id"], "superseded", actor, now, by=claim_id)
+        # A pending claim this one replaces (or rewords) leaves review.
+        if conn.execute("UPDATE claims SET review_status = 'expired', superseded_at = ?, superseded_by = ?"
+                        f" WHERE id = ? AND review_status = 'pending' AND {_CURRENT}",
+                        (now, claim_id, row["supersedes"])).rowcount:
+            _event(conn, row["supersedes"], "superseded", actor, now, by=claim_id)
     _event(conn, claim_id, "auto_accepted" if auto else "accepted", actor, now, **_batch(batch))
+    _settle(conn, claim_id, actor, now)
 
 
 def accept(conn, claim_id: int, actor: str = "owner", note: str | None = None, now: str | None = None,
@@ -396,8 +478,8 @@ def _reject(conn, claim_id, actor, now, note, batch, duplicate_of) -> dict:
         _pending(conn, claim_id)
     conn.execute("UPDATE claims SET review_status = 'rejected', reviewed_at = ?, review_note = ?"
                  " WHERE id = ?", (now, note, claim_id))
-    if auto is not None and auto["superseded_by"] is None:
-        _restore_superseded(conn, claim_id, actor, now, dropped=claim_id)
+    if auto is not None:
+        _reopen(conn, claim_id, actor, now, dropped=claim_id)
     _event(conn, claim_id, "rejected", actor, now, **_batch(batch),
            **({"duplicate_of": duplicate_of} if duplicate_of is not None else {}),
            **({"was_auto": True} if auto is not None else {}))
@@ -588,7 +670,9 @@ def _restore_duplicates_of(conn, target: int, actor, now, batch) -> list[int]:
 def edit(conn, claim_id: int, *, text: str | None = None, kind: str | None = None,
          actor: str = "owner", note: str | None = None, now: str | None = None,
          batch: str | None = None) -> dict:
-    """The owner rewrites a pending or accepted claim: a new accepted claim supersedes it."""
+    """The owner rewrites a pending or accepted claim: a new accepted claim rewords it.
+
+    The same value in new words, true since the same date; the old wording leaves review."""
     now = now or _now()
     with _tx(conn):
         old = conn.execute(f"SELECT * FROM claims WHERE id = ? AND {_CURRENT}", (claim_id,)).fetchone()
@@ -600,7 +684,6 @@ def edit(conn, claim_id: int, *, text: str | None = None, kind: str | None = Non
             raise LedgerRejected("text_length")
         if new_kind not in KINDS:
             raise LedgerRejected("kind_required" if new_kind == "unclassified" else "unknown_kind")
-        # The same value in new words: true since the same date. Editing reviews the old wording.
         cur = conn.execute(
             "INSERT INTO claims(text, kind, origin, proposer, subject_key, reason, evidence_quote,"
             " evidence_locator, quote_verified, confidence, scope, supersedes, valid_from, recorded_at)"
@@ -608,8 +691,6 @@ def edit(conn, claim_id: int, *, text: str | None = None, kind: str | None = Non
             (new_text, new_kind, old["origin"], "review_edit", old["subject_key"], old["reason"],
              old["evidence_quote"], old["evidence_locator"], old["quote_verified"],
              old["confidence"], old["scope"], claim_id, old["valid_from"], now))
-        if old["review_status"] == "accepted":
-            conn.execute("UPDATE claims SET reviewed_at = coalesce(reviewed_at, ?) WHERE id = ?", (now, claim_id))
         _event(conn, cur.lastrowid, "edited_from", actor, now, previous=claim_id, **_batch(batch))
         _accept(conn, cur.lastrowid, actor, now, note, batch=batch)
     return get(conn, cur.lastrowid)
@@ -630,57 +711,30 @@ def forget(conn, claim_id: int, reason: str, actor: str = "owner", now: str | No
 
 def undo_auto_accept(conn, claim_id: int, actor: str = "owner", now: str | None = None,
                      batch: str | None = None) -> dict:
-    """Return an auto-accepted claim to review and restore the claim it superseded."""
+    """Return an auto-accepted claim to review; the value it replaced stands again."""
     now = now or _now()
     with _tx(conn):
         row = conn.execute("SELECT * FROM claims WHERE id = ?", (claim_id,)).fetchone()
-        if row is None or not row["auto_accepted"] or row["review_status"] != "accepted" or (
-                (row["valid_to"] is not None or row["superseded_by"] is not None) and not _is_history(row)):
+        if row is None or not row["auto_accepted"] or row["review_status"] != "accepted" or _changed(conn, row):
             raise LedgerRejected("not_auto_accepted")
         conn.execute("UPDATE claims SET review_status = 'pending', reviewed_at = NULL, auto_accepted = 0,"
                      " valid_to = NULL, superseded_at = NULL, superseded_by = NULL WHERE id = ?", (claim_id,))
-        _restore_superseded(conn, claim_id, actor, now, undo_of=claim_id)
+        _reopen(conn, claim_id, actor, now, undo_of=claim_id)
         _event(conn, claim_id, "auto_accept_undone", actor, now, **_batch(batch))
     return get(conn, claim_id)
 
 
-def _restore_superseded(conn, claim_id, actor, now, **detail) -> list[int]:
-    """Undo what accepting `claim_id` retired: the claim it superseded comes back (past a value
-    the owner dropped, to the one before), and expired pending claims return to review. Older
-    values kept as history of `claim_id` move to what stands now: the newest of them and the
-    restored claim is current, the rest its past."""
-    restored, gone, back = [], [claim_id], None
-    for g in gone:  # `gone` grows with each dropped value the walk passes through
-        own = conn.execute("SELECT supersedes FROM claims WHERE id = ?", (g,)).fetchone()[0]
-        for target in conn.execute("SELECT * FROM claims WHERE superseded_by = ?"
-                                   " AND (review_status = 'expired' OR id = ?)", (g, own)).fetchall():
-            if target["review_status"] == "rejected":
-                gone.append(target["id"])
-                continue
-            status = "pending" if target["review_status"] == "expired" else target["review_status"]
-            conn.execute("UPDATE claims SET review_status = ?, valid_to = NULL, superseded_at = NULL,"
-                         " superseded_by = NULL WHERE id = ?", (status, target["id"]))
-            _event(conn, target["id"], "restored", actor, now, **detail)
-            restored.append(target["id"])
-            if target["id"] == own and status == "accepted":
-                back = target
-    marks = ",".join("?" * len(gone))
-    held = conn.execute(f"SELECT * FROM claims WHERE superseded_by IN ({marks}) AND supersedes = superseded_by"
-                        " AND review_status = 'accepted'", gone).fetchall()
-    if held:
-        rows = [*held, *([back] if back else [])]
-        top = max(rows, key=lambda r: (r["valid_from"] or "", r["id"]))
-        for row in rows:
-            if row["id"] != top["id"]:  # a past value under the newest one
-                conn.execute("UPDATE claims SET superseded_by = ?, valid_to = ?, superseded_at = ?,"
-                             " supersedes = CASE WHEN supersedes = superseded_by THEN ? ELSE supersedes END"
-                             " WHERE id = ?", (top["id"], top["valid_from"], now, top["id"], row["id"]))
-        if top is not back:  # a history value becomes the current one, after the restored claim if any
-            conn.execute("UPDATE claims SET valid_to = NULL, superseded_at = NULL, superseded_by = NULL,"
-                         " supersedes = ? WHERE id = ?", (back["id"] if back else None, top["id"]))
-            conn.execute("UPDATE claims SET supersedes = ? WHERE id = ?", (top["id"], claim_id))
-            _event(conn, top["id"], "restored", actor, now, **detail)
-    return restored
+def _reopen(conn, claim_id, actor, now, **detail) -> list[int]:
+    """`claim_id` left accepted memory: the pending claims its arrival expired return to review,
+    and its subject is settled again (what it replaced stands again). Returns what came back."""
+    restored = []
+    for (target,) in conn.execute("SELECT id FROM claims WHERE superseded_by = ? AND review_status = 'expired'",
+                                  (claim_id,)).fetchall():
+        conn.execute("UPDATE claims SET review_status = 'pending', superseded_at = NULL, superseded_by = NULL"
+                     " WHERE id = ?", (target,))
+        _event(conn, target, "restored", actor, now, **detail)
+        restored.append(target)
+    return restored + _settle(conn, claim_id, actor, now, **detail)
 
 
 def expirable(conn, max_age_days: float = 30, now: str | None = None) -> list[int]:
@@ -923,18 +977,16 @@ def undo_batch(conn, batch: str, *, actor: str = "owner", via: str | None = None
         for claim_id, decision in decisions:
             row = conn.execute("SELECT * FROM claims WHERE id = ?", (claim_id,)).fetchone()
             if decision == "rejected":
-                # A dropped past value (an auto-added one that a newer value replaced or that was
-                # kept as history) returns to its place, unreviewed, while that newer value stands.
-                past = row["superseded_by"] is not None
-                newer = conn.execute("SELECT review_status FROM claims WHERE id = ?",
-                                     (row["superseded_by"],)).fetchone() if past else None
-                if row["review_status"] != "rejected" or (past and (
-                        not row["auto_accepted"] or newer["review_status"] != "accepted")):
+                # A dropped auto-added claim returns to memory, unreviewed, in its place by date.
+                dropped_auto = bool(row["auto_accepted"])
+                if row["review_status"] != "rejected" or (not dropped_auto and row["superseded_by"] is not None):
                     errors.append({"id": claim_id, "error": "changed_since"})
                     continue
-                status = "accepted" if past else "pending"
+                status = "accepted" if dropped_auto else "pending"
                 conn.execute("UPDATE claims SET review_status = ?, reviewed_at = NULL,"
                              " review_note = NULL WHERE id = ?", (status, claim_id))
+                if dropped_auto:
+                    _settle(conn, claim_id, actor, now, undo_of=batch)
                 _event(conn, claim_id, "review_undone", actor, now, undo_of=batch, was="rejected", **_via(via))
                 results.append({"id": claim_id, "undone": "rejected", "review_status": status})
                 continue
@@ -947,8 +999,7 @@ def undo_batch(conn, batch: str, *, actor: str = "owner", via: str | None = None
                 _event(conn, claim_id, "review_undone", actor, now, undo_of=batch, was="reviewed", **_via(via))
                 results.append({"id": claim_id, "undone": "reviewed", "review_status": "accepted"})
                 continue
-            if row["review_status"] != "accepted" or (
-                    (row["valid_to"] is not None or row["superseded_by"] is not None) and not _is_history(row)):
+            if row["review_status"] != "accepted" or _changed(conn, row):
                 errors.append({"id": claim_id, "error": "changed_since"})
                 continue
             edited = row["proposer"] == "review_edit" and row["supersedes"] is not None
@@ -961,7 +1012,7 @@ def undo_batch(conn, batch: str, *, actor: str = "owner", via: str | None = None
                 conn.execute("UPDATE claims SET review_status = 'pending', reviewed_at = NULL, review_note = NULL,"
                              " valid_to = NULL, superseded_at = NULL, superseded_by = NULL WHERE id = ?",
                              (claim_id,))
-            restored = _restore_superseded(conn, claim_id, actor, now, undo_of=batch)
+            restored = _reopen(conn, claim_id, actor, now, undo_of=batch)
             was = "edited" if edited else "accepted"
             _event(conn, claim_id, "review_undone", actor, now, undo_of=batch, was=was, **_via(via))
             results.append({"id": claim_id, "undone": was, "restored": restored,
@@ -1151,75 +1202,33 @@ def servable(conn, claim_ids: Iterable[int]) -> list[dict]:
     return out
 
 
-MAX_HISTORY_STEPS = 32  # supersede and edit links walked back from one current claim
+MAX_HISTORY_STEPS = 32  # past values returned for one current claim
 
 
 def history(conn, claim_ids: Iterable[int], *, max_steps: int = MAX_HISTORY_STEPS) -> dict[int, list[dict]]:
     """The past values of accepted current claims: {claim id: [past value, newest first]}.
 
-    One recursive query walks back from each claim over `superseded_by` links (what each claim
-    replaced, plus older values recorded later as its history). Along the way:
-
-    - an owner's edit (`proposer = review_edit`) rewords the same value: its predecessor is
-      never a past value of its own, and the value's start is the earliest wording's;
-    - an older claim that was accepted (and so has a `valid_to`), never forgotten, is a past
-      value; a dropped auto-added claim is skipped and the walk goes on past it. Anything else
-      (pending, expired, forgotten) ends that branch.
-
-    Past values are ordered by when they became true (`valid_from`, newest first). Each is the
-    claim's view (its latest wording) plus `valid_from`, `valid_to` and `superseded_by` (the next
-    newer value and when it started; for the newest, the claim that replaced it) and
-    `history_of` (the current claim asked about). Claims that are not accepted and current get
-    no entry. Read-only.
+    The values of the claim's subject dated before it (`_values`, the source `_settle` uses):
+    an owner's edit rewords a value, so its old wordings are not past values of their own and
+    the value starts when its first wording did; forgotten values, and values that ended the
+    moment they began (a same-date rewording by a re-run), are left out. Each past value is the
+    claim's view (its latest wording) plus `valid_from`, `valid_to`, `superseded_by` (the next
+    newer value's first wording) and `history_of` (the current claim asked about). Claims that
+    are not accepted and current get no entry. Read-only.
     """
-    ids = sorted({int(i) for i in claim_ids})
-    if not ids:
-        return {}
-    marks = ",".join("?" * len(ids))
-    rows = conn.execute(
-        "WITH RECURSIVE tree(anchor, id, depth) AS ("
-        f" SELECT id, id, 0 FROM claims WHERE id IN ({marks})"
-        " UNION SELECT tree.anchor, c.id, tree.depth + 1 FROM tree"
-        " JOIN claims c ON c.superseded_by = tree.id WHERE tree.depth < ?)"
-        " SELECT tree.anchor AS anchor, claims.* FROM tree JOIN claims ON claims.id = tree.id"
-        " ORDER BY tree.anchor, tree.depth, claims.id", (*ids, max_steps)).fetchall()
-    trees: dict[int, list] = {}
-    for row in rows:
-        trees.setdefault(row["anchor"], []).append(row)
     out: dict[int, list[dict]] = {}
-    for anchor, nodes in trees.items():
-        head = next(r for r in nodes if r["id"] == anchor)
-        if head["review_status"] != "accepted" or head["valid_to"] is not None \
-                or head["superseded_by"] is not None:
+    for anchor in sorted({int(i) for i in claim_ids}):
+        if conn.execute(f"SELECT 1 FROM claims WHERE id = ? AND review_status = 'accepted' AND {_CURRENT}",
+                        (anchor,)).fetchone() is None:
             continue
-        older_than: dict[int, list] = {}
-        for r in nodes:
-            if r["id"] != anchor:
-                older_than.setdefault(r["superseded_by"], []).append(r)
-        past: list[dict] = []  # {row, start, link}: one per value, its latest wording
-        stack = [(head, None)]  # (claim, index of the past value it words; None: the current one)
-        while stack:
-            newer, value = stack.pop()
-            for older in older_than.get(newer["id"], ()):
-                if newer["proposer"] == "review_edit" and newer["supersedes"] == older["id"]:
-                    if value is not None and older["valid_from"] and (
-                            not past[value]["start"] or older["valid_from"] < past[value]["start"]):
-                        past[value]["start"] = older["valid_from"]  # an earlier wording of that value
-                    stack.append((older, value))
-                elif older["review_status"] == "rejected":
-                    stack.append((older, None))  # dropped by the owner: skip it, keep walking
-                elif older["review_status"] == "accepted" and older["valid_to"] is not None \
-                        and not older["forget_reason"]:
-                    past.append({"row": older, "start": older["valid_from"], "link": newer["id"]})
-                    stack.append((older, len(past) - 1))
-        past.sort(key=lambda p: (p["start"] or "", p["row"]["id"]), reverse=True)
-        values = []
-        for i, p in enumerate(past):
-            until, by = (p["row"]["valid_to"], p["link"]) if i == 0 else (past[i - 1]["start"], past[i - 1]["row"]["id"])
-            values.append(_view(p["row"]) | {"valid_from": p["start"], "valid_to": until, "superseded_by": by,
-                                             "history_of": anchor, "current": False})
-        if values:
-            out[anchor] = values
+        values, _ = _values(_subject(conn, anchor))
+        before = next(i for i, v in enumerate(values) if v[2]["id"] == anchor)
+        past = [_view(row) | {"valid_from": start, "valid_to": row["valid_to"], "superseded_by": row["superseded_by"],
+                              "history_of": anchor, "current": False}
+                for start, _, row in reversed(values[:before])
+                if not _forgotten(row) and start != row["valid_to"]][:max_steps]
+        if past:
+            out[anchor] = past
     return out
 
 

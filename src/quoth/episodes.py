@@ -81,8 +81,6 @@ TICK_LOCK = threading.Lock()
 LOCK_WANTED = threading.Event()
 YIELD_WAIT_SECONDS = 30.0  # how long a tick waits for live traffic to pass before giving up
 MAX_K = 20
-MAX_LIST = 50  # messages per page of `messages`
-MAX_LIST_CHARS = 4000  # text per listed message
 MAX_QUERY = 2048
 
 _MIGRATIONS = (
@@ -553,29 +551,6 @@ class Episodes:
                     if len(hits) >= k:
                         break
         return {"origin": origin, "answer_use": answer_use, "model": self.model, "hits": hits}
-
-    def messages(self, since: float, until: float, *, limit: int = MAX_LIST, offset: int = 0) -> dict:
-        """This lane's messages written in [since, until) (epoch seconds), oldest first, a page at a time.
-
-        Each is {locator, timestamp, text}; text is capped at MAX_LIST_CHARS (`truncated`).
-        `next_offset` is set while more remain. Read-only.
-        """
-        if type(limit) is not int or not 1 <= limit <= MAX_LIST or type(offset) is not int or offset < 0:
-            raise ValueError("episodes page out of range")
-        origin, authority, answer_use = LANES[self.role]
-        with self.lock:
-            rows = self.conn.execute(
-                "SELECT session_id, message_id, ts, text FROM episode_messages WHERE ts >= ? AND ts < ?"
-                " ORDER BY ts, id LIMIT ? OFFSET ?", (since, until, limit + 1, offset)).fetchall()
-        out = []
-        for row in rows[:limit]:
-            item = {"locator": f"hermes:{row['session_id']}:{row['message_id']}",
-                    "timestamp": _iso(row["ts"]), "text": row["text"][:MAX_LIST_CHARS]}
-            if len(row["text"]) > MAX_LIST_CHARS:
-                item["truncated"] = True
-            out.append(item)
-        return {"origin": origin, "authority": authority, "answer_use": answer_use, "messages": out,
-                "next_offset": offset + limit if len(rows) > limit else None}
 
     # ------------------------------------------------------------ status
 

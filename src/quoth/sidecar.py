@@ -55,8 +55,8 @@ import numpy as np
 
 from . import __version__, paths
 from .ledger import core as ledger
-from .ledger.authored import (LOCATOR_RE, StateDbVerifier, approval, find_authored, is_assent, is_undo,
-                              message_time, previous_authored)
+from .ledger.authored import (StateDbVerifier, approval, find_authored, is_assent, is_undo,
+                              message_time, owner_messages, previous_authored)
 from .claim_index import ClaimIndex
 from .ledger.compile import compile_core, core_freshness, publish_core, published_core
 from . import history
@@ -180,14 +180,11 @@ def _opt_bool(body: dict, key: str) -> bool | None:
 
 
 def _when(value: str | None) -> datetime | None:
-    """A date or an ISO time (UTC unless it says otherwise) from a request field."""
-    if value is None:
-        return None
+    """A date or an ISO time (`ledger.parse_time`) from a request field."""
     try:
-        moment = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+        return None if value is None else ledger.parse_time(value)
     except ValueError:
         raise SidecarError("invalid_date") from None
-    return moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
 
 
 def _ids(body: dict, *, single: bool = True) -> list[int]:
@@ -285,12 +282,6 @@ class Quoth:
             raise SidecarError(f"{field}_not_found")
         return locator
 
-    def _verify(self, locator: str, quote: str) -> bool:
-        """The owner's words: a chat message in state.db (`hermes:…`), else a note in the snapshot."""
-        if LOCATOR_RE.fullmatch(locator or ""):
-            return self.state_db is not None and StateDbVerifier(self.state_db)(locator, quote)
-        return self._note_quote(locator, quote) is not None
-
     def _note_quote(self, path: str, quote: str) -> dict | None:
         if self.evidence is None or not hasattr(self.evidence, "quote_in_note"):
             return None
@@ -299,14 +290,6 @@ class Quoth:
             return self.evidence.quote_in_note(path, quote)
         except SnapshotUnavailable as exc:
             raise SidecarError("evidence_unavailable", 503) from exc
-
-    def _source_date(self, locator: str | None, quote: str | None) -> str | None:
-        """When the cited message was sent, or the cited note's validated writing date."""
-        if not locator:
-            return None
-        if LOCATOR_RE.fullmatch(locator):
-            return message_time(self.state_db, locator) if self.state_db else None
-        return (self._note_quote(locator, quote or "") or {}).get("note_date")
 
     def _approval(self, session_id: str, quote: str | None, action: str, n_ids: int) -> str:
         """Locator of the owner's message approving `action` in this turn (`turn_approval` rules)."""
@@ -1078,15 +1061,29 @@ class Quoth:
             reason = f"The owner agreed ({locator}): {reason or ''}".rstrip(": ")
         else:
             locator, origin = None, "assistant_proposal"
-        # When the fact became true: as given, else when the cited message or note was written.
-        valid_from = _opt_str(body, "valid_from") or self._source_date(locator, quote)
+        # The source is checked by its field: a note against the snapshot, a message in state.db.
+        # When the fact became true: as given, else when the cited note or message was written.
+        valid_from, refused = _opt_str(body, "valid_from"), None
+        if origin == "owner_note":
+            note = self._note_quote(locator, quote)
+            verifier = lambda _locator, _quote: note is not None  # noqa: E731
+            if note and fields["auto"] and note["explicit"]:
+                fields["auto"], refused = False, "private_note"  # a private note's words wait for review
+            if note and fields["auto"] and not (valid_from or note["note_date"]):
+                raise SidecarError("valid_from_required")  # never "since today" by default
+            valid_from = valid_from or (note or {}).get("note_date")
+        else:
+            verifier = StateDbVerifier(self.state_db) if self.state_db else None
+            if locator and self.state_db and not valid_from:
+                valid_from = message_time(self.state_db, locator)
         with self.lock:
             result = ledger.propose(
                 self.conn, origin=origin, reason=reason, evidence_quote=quote or None,
-                evidence_locator=locator, verifier=self._verify, valid_from=valid_from, **fields)
+                evidence_locator=locator, verifier=verifier, valid_from=valid_from, **fields)
+        refused = result.get("auto_refused", refused)
         out = {"decision": result["decision"], "auto_accepted": result["auto_accepted"],
-               "claim": _claim_view(result["claim"]),
-               "closest": result["closest"], **({"auto_refused": result["auto_refused"]} if "auto_refused" in result else {})}
+               "claim": _claim_view(result["claim"]), "closest": result["closest"],
+               **({"auto_refused": refused} if refused else {})}
         if result["auto_accepted"]:
             # Accepted memory changed without a review: publish the core like a review would.
             core = self._republish_core()
@@ -1172,8 +1169,9 @@ class Quoth:
                 out = ledger.undo_batch(self.conn, target, via=locator) if target else None
             if out is None:
                 raise SidecarError("nothing_to_undo")
-            # Reverted accepts leave the published core stale: `_with_core` publishes it again.
-            stale = any(r["undone"] in ("accepted", "edited") for r in out["results"])
+            # Reverted accepts and reviews, and dropped auto-added claims back in memory, leave
+            # the published core stale: `_with_core` publishes it again.
+            stale = any(r["undone"] != "rejected" or r["review_status"] == "accepted" for r in out["results"])
             reply = {"action": action, "approval_locator": locator, **out, "core_stale": stale}
             return self._with_core(reply, stale)
         note = f"approved via {locator}" + (f": {note_extra}" if note_extra else "")
@@ -1399,21 +1397,17 @@ class Quoth:
 
     def owner_messages(self, body: dict) -> dict:
         """`owner_messages`: what the owner wrote from `since` until before `until` (dates or ISO
-        times, UTC; `until` defaults to a day after `since`), oldest first, a page at a time. The
-        owner lane holds only owner-authored text (runtime and injected turns are never stored),
-        so each locator with a quote from its text passes `propose_claim`'s quote check."""
-        if self.owner_lane is None:
-            raise SidecarError("episodes_unconfigured", 503)
+        times, UTC; `until` defaults to a day after `since`), oldest first, a page at a time, read
+        from state.db with the quote check's rules (`authored.owner_messages`): each locator with
+        a quote from its text passes `propose_claim`'s quote check."""
+        if self.state_db is None:
+            raise SidecarError("state_db_unconfigured", 503)
         since = _when(_opt_str(body, "since"))
         if since is None:
             raise SidecarError("since_required")
         until = _when(_opt_str(body, "until")) or since + timedelta(days=1)
-        try:
-            result = self.owner_lane.episodes.messages(
-                since.timestamp(), until.timestamp(), limit=_int(body, "limit", 20, 1, 50),
-                offset=_int(body, "offset", 0, 0, sys.maxsize))
-        except ValueError as exc:
-            raise SidecarError("invalid_episodes_request") from exc
+        result = owner_messages(self.state_db, since.timestamp(), until.timestamp(),
+                                limit=_int(body, "limit", 20, 1, 50), offset=_int(body, "offset", 0, 0, sys.maxsize))
         return {"since": since.isoformat(), "until": until.isoformat(), **result}
 
     def _submit_lanes(self, query: str, session_id: str, k_candidates: int = 0) -> list:
@@ -1836,8 +1830,10 @@ def links_fragment(hit: dict) -> str:
     return f" (links: {', '.join(names)})" if names else ""
 
 
-CLAIMS_HEADER = "Accepted memory (current; [inferred] = your reviewed inference):"
-CLAIMS_HEADER_PAST = ("Accepted memory (current; [inferred] = your reviewed inference; an indented"
+CLAIMS_HEADER = ("Accepted memory (current; [inferred] = your reviewed inference; [unreviewed] = taken from"
+                 " your own words, not reviewed yet):")
+CLAIMS_HEADER_PAST = ("Accepted memory (current; [inferred] = your reviewed inference; [unreviewed] = taken from"
+                      " your own words, not reviewed yet; an indented"
                       " \"previously\" line is a past value that a newer claim replaced, not a current fact;"
                       " its dates are when it held):")
 
@@ -1857,6 +1853,7 @@ def format_recall(claims: list[dict], hits: list[dict], vault_note: str | None =
         lines.append(CLAIMS_HEADER_PAST if past else CLAIMS_HEADER)
         for c in claims:
             tag = " [inferred]" if c["authority"] == "assistant" else ""
+            tag += " [unreviewed]" if c.get("auto_accepted") and not c.get("reviewed_at") else ""
             if c.get("history_of"):
                 lines.append(f"  - #{c['id']} previously ({history.span(c)}; replaced by #{c['superseded_by']},"
                              f" not current): {c['text']}{tag}")

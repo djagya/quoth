@@ -301,10 +301,13 @@ def authored_text(state_db: str | Path, session_id: str, message_id: int) -> str
             (message_id, session_id)).fetchone()
     finally:
         db.close()
-    if row is None:
-        return None
-    text = _clean_text(row[0])
-    if _synthetic_reason(text, str(row[1])) is not None:
+    return None if row is None else _authored(row[0], str(row[1]))
+
+
+def _authored(content: str | None, source: str) -> str | None:
+    """The owner-authored payload of a user message's `content` from a session of `source`."""
+    text = _clean_text(content)
+    if _synthetic_reason(text, source) is not None:
         return None
     try:
         authored, _ = _authored_payload(text)
@@ -346,9 +349,42 @@ def message_time(state_db: str | Path, locator: str) -> str | None:
         return None
     finally:
         db.close()
-    if row is None or not row[0]:
-        return None
-    return datetime.fromtimestamp(float(row[0]), UTC).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+    return _utc(row[0]) if row and row[0] else None
+
+
+def _utc(ts: float) -> str:
+    return datetime.fromtimestamp(float(ts), UTC).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+
+
+MAX_LISTED_CHARS = 4000  # text per listed message
+
+
+def owner_messages(state_db: str | Path, since: float, until: float, *, limit: int, offset: int = 0) -> dict:
+    """The owner's messages written in [since, until) (epoch seconds), oldest first, a page at a time.
+
+    {messages: [{locator, timestamp, text}], next_offset}: what `authored_text` accepts (a user
+    turn of a primary chat, never injected, synthetic or runtime text), each with its authored
+    payload, so a locator with a quote from its text verifies. Short and repeated messages count.
+    Text over MAX_LISTED_CHARS is cut (`truncated`); `next_offset` is set while more remain.
+    """
+    db = sqlite3.connect(f"file:{Path(state_db).resolve()}?mode=ro", uri=True)
+    try:
+        rows = db.execute(
+            "SELECT m.id, m.session_id, m.timestamp, m.content, s.source FROM messages m"
+            " JOIN sessions s ON s.id = m.session_id WHERE m.role = 'user' AND (m.active = 1 OR m.compacted = 1)"
+            " AND m.timestamp >= ? AND m.timestamp < ?" + not_injected_sql(db) + " ORDER BY m.timestamp, m.id",
+            (since, until)).fetchall()
+    finally:
+        db.close()
+    listed = []
+    for message_id, session_id, ts, content, source in rows:
+        locator, text = f"hermes:{session_id}:{message_id}", _authored(content, str(source))
+        if text is not None and LOCATOR_RE.fullmatch(locator):
+            item = {"locator": locator, "timestamp": _utc(ts),
+                    "text": text[:MAX_LISTED_CHARS]}
+            listed.append(item | ({"truncated": True} if len(text) > MAX_LISTED_CHARS else {}))
+    more = len(listed) > offset + limit
+    return {"messages": listed[offset:offset + limit], "next_offset": offset + limit if more else None}
 
 
 def find_authored(state_db: str | Path, session_id: str, quote: str, scan: int = 200) -> str | None:

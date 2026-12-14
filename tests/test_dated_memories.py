@@ -73,8 +73,8 @@ def test_edit_keeps_the_date_the_fact_became_true(conn):
     cid = _fact(conn, "Lives in Quendorf.", "2026-03-01")["claim"]["id"]
     edited = core.edit(conn, cid, text="Lives in Quendorf, by the river.", now=NOW)
     assert edited["valid_from"] == "2026-03-01T00:00:00.000Z" and edited["reviewed_at"] == NOW
-    assert core.get(conn, cid)["reviewed_at"] == NOW  # editing reviews the old wording too
-    assert core.unreviewed(conn) == []
+    assert core.get(conn, cid)["reviewed_at"] is None  # the old wording is reworded, not reviewed
+    assert core.unreviewed(conn) == []  # ...and so not waiting for review either
 
 
 # ------------------------------------------------------------------ order of arrival
@@ -93,7 +93,7 @@ def test_a_later_dated_fact_supersedes_and_the_old_one_ends_at_the_new_date(conn
 def test_an_earlier_dated_fact_arriving_later_is_history_and_never_current(conn):
     current = _fact(conn, "Lives in Zanzibar.", "2026-09-01")["claim"]["id"]
     late = _fact(conn, "Lives in Brask.", "2026-02-01")
-    assert late["decision"] == "add_history"
+    assert late["decision"] == "supersede_proposed"
     brask = core.get(conn, late["claim"]["id"])
     assert brask["review_status"] == "accepted" and not brask["current"]
     assert brask["superseded_by"] == current and brask["valid_to"] == "2026-09-01T00:00:00.000Z"
@@ -172,9 +172,7 @@ def test_removing_a_current_memory_keeps_its_history_attached(conn, remove, befo
     c = _fact(conn, "Lives in Zanzibar.", "2026-09-01", auto=remove is not _undo_accept)["claim"]["id"]
     if remove is _undo_accept:
         core.accept(conn, c, now=NOW, batch="hermes:tg1:77")
-    h = _fact(conn, "Lives in Quendorf.", history_of_it)
-    assert h["decision"] == "add_history"
-    h = h["claim"]["id"]
+    h = _fact(conn, "Lives in Quendorf.", history_of_it)["claim"]["id"]
     remove(conn, c)
     top, other = (h, p) if current_after == "history" else (p, h)
     assert _standing(conn) == [top]
@@ -213,11 +211,115 @@ def test_undone_drop_of_a_past_auto_value_puts_it_back_unreviewed(conn):
         assert dropped in [x["id"] for x in core.history(conn, [c])[c]]  # restored to its place
         assert dropped in [x["id"] for x in core.unreviewed(conn)]
     assert _standing(conn) == [c] and a in [x["id"] for x in core.history(conn, [c])[c]]
-    # Once what replaced it is gone too, the drop cannot be undone any more.
+    # With what replaced it gone too, an undone drop still finds its place by date.
     core.reject(conn, b, now=NOW, batch="hermes:tg1:90")
     core.reject(conn, c, now=NOW)
-    out = core.undo_batch(conn, "hermes:tg1:90", now=NOW)
-    assert out["errors"] == [{"id": b, "error": "changed_since"}] and core.get(conn, b)["review_status"] == "rejected"
+    assert core.undo_batch(conn, "hermes:tg1:90", now=NOW)["errors"] == []
+    assert _standing(conn) == [late] and [x["id"] for x in core.history(conn, [late])[late]] == [b, a]
+
+
+# ------------------------------------------------------------------ one timeline per subject
+
+def _assert_one_timeline(conn, key):
+    """At most one current accepted claim for the key; it is the newest value the owner kept,
+    and its past values run back in date order, each ending where the next newer one begins."""
+    rows = conn.execute("SELECT * FROM claims WHERE subject_key = ? AND review_status = 'accepted'", (key,)).fetchall()
+    current = [r["id"] for r in rows if r["valid_to"] is None and r["superseded_by"] is None]
+    assert len(current) <= 1, current
+    reworded = {r["supersedes"] for r in rows if r["proposer"] == "review_edit"}
+    values = sorted((r for r in rows if r["id"] not in reworded), key=lambda r: (r["valid_from"], r["id"]))
+    for older, newer in zip(values, values[1:]):  # a forgotten value keeps its place: it ended then
+        assert older["forget_reason"] or older["valid_to"] == newer["valid_from"]
+    if not current:
+        assert not values or values[-1]["forget_reason"]
+        return []
+    assert values[-1]["id"] == current[0]
+    past = core.history(conn, current).get(current[0], [])
+    assert [p["id"] for p in past] == [r["id"] for r in reversed(values[:-1]) if not r["forget_reason"]]
+    return current
+
+
+CITY = {"A": ("Lives in Ostrava.", "2026-01-01"), "B": ("Lives in Brask.", "2026-05-01"),
+        "C": ("Lives in Quendorf.", "2026-10-01"), "D": ("Lives in Zanzibar.", "2026-03-01")}
+SHARE = {"N": ("May share calendar.", "2026-10-01"), "O": ("May not share calendar.", "2026-05-01")}
+
+
+# Each step, then the value that must be current after it (None: nothing current yet).
+@pytest.mark.parametrize("facts, steps", [
+    (CITY, [("pending", "C", None), ("auto", "B", "B"), ("accept", "C", "C")]),
+    (CITY, [("pending", "A", None), ("accept", "A", "A"), ("pending", "C", "A"), ("auto", "B", "B"),
+            ("accept", "C", "C")]),
+    (SHARE, [("pending", "N", None), ("pending", "O", None), ("accept", "O", "O"), ("accept", "N", "N")]),
+    (SHARE, [("pending", "N", None), ("pending", "O", None), ("accept", "N", "N"), ("accept", "O", "N")]),
+    (CITY, [("auto", "A", "A"), ("auto", "C", "C"), ("auto", "B", "C"), ("drop", "C", "B"), ("undo", "C", "C"),
+            ("undo_auto", "C", "B"), ("accept", "C", "C"), ("undo", "C", "B"), ("drop", "B", "A")]),
+    (CITY, [("auto", "A", "A"), ("auto", "B", "B"), ("forget", "B", None), ("auto", "D", None),
+            ("auto", "C", "C")]),
+], ids=["S1 newer pending, older auto, accept the pending", "S2 mid-dated auto under a newer pending",
+        "S3 consent accepted in date order", "S3b consent accepted out of date order",
+        "drops and undos", "forgetting keeps its place"])
+def test_one_current_value_per_subject_after_every_step(conn, facts, steps):
+    key = "share" if facts is SHARE else "city"
+    ids = {}
+    for n, (step, name, expected) in enumerate(steps):
+        batch = f"hermes:tg1:{n}"
+        if step in ("pending", "auto"):
+            text, date = facts[name]
+            out = _fact(conn, text, date, key=key, auto=step == "auto", kind="identity" if key == "city" else "consent")
+            ids[name] = out["claim"]["id"]
+            ids["batch", name] = batch
+        elif step == "accept":
+            core.accept(conn, ids[name], now=NOW, batch=batch)
+            ids["batch", name] = batch
+        elif step == "drop":
+            core.reject(conn, ids[name], now=NOW, batch=batch)
+            ids["batch", name] = batch
+        elif step == "undo":
+            assert core.undo_batch(conn, ids["batch", name], now=NOW)["errors"] == []
+        elif step == "undo_auto":
+            core.undo_auto_accept(conn, ids[name], now=NOW)
+        elif step == "forget":
+            core.forget(conn, ids[name], reason="not true any more", now=NOW)
+        current = _assert_one_timeline(conn, key)
+        assert current == ([ids[expected]] if expected else []), (n, step, name)
+
+
+def test_undoing_an_edit_leaves_the_original_unreviewed_and_out_of_the_core(conn):
+    cid = _fact(conn, "Ari lives in Quendorf.", "2026-03-01")["claim"]["id"]
+    edited = core.edit(conn, cid, text="Ari lives in Quendorf, by the river.", now=NOW, batch="hermes:tg1:3")["id"]
+    assert compile_core(conn)["claim_ids"] == [edited] and core.unreviewed(conn) == []
+    out = core.undo_batch(conn, "hermes:tg1:3", now=NOW)
+    assert out["results"][0]["undone"] == "edited" and _assert_one_timeline(conn, "city") == [cid]
+    assert core.get(conn, cid)["reviewed_at"] is None and [c["id"] for c in core.unreviewed(conn)] == [cid]
+    assert compile_core(conn)["claim_ids"] == []
+
+
+def test_words_the_owner_dropped_or_forgot_are_not_auto_added_again(conn):
+    dropped = _fact(conn, "Ari lives in Brask.", "2026-02-01")["claim"]["id"]
+    core.reject(conn, dropped, now=NOW)
+    again = _fact(conn, "Ari lives in Brask!", "2026-02-01")
+    assert again["auto_accepted"] is False and again["auto_refused"] == "dropped_by_owner"
+    assert again["claim"]["review_status"] == "pending" and core.recall(conn, "Brask") == []
+    kept = _fact(conn, "Ari keeps bees.", key=None, auto=False, accept=True)["claim"]["id"]
+    core.forget(conn, kept, reason="sold the hives", now=NOW)
+    bees = _fact(conn, "Ari keeps bees.", key=None)
+    assert bees["auto_refused"] == "dropped_by_owner" and bees["claim"]["review_status"] == "pending"
+
+
+def test_an_auto_claim_never_replaces_a_consent_memory(conn):
+    consent = _fact(conn, "May share Ari's calendar with Mira.", "2026-01-01", key="share", kind="consent",
+                    auto=False, accept=True)["claim"]["id"]
+    out = _fact(conn, "Prefers to keep the calendar private.", "2026-06-01", key="share", kind="preference")
+    assert out["auto_accepted"] is False and out["auto_refused"] == "consent_needs_review"
+    assert _assert_one_timeline(conn, "share") == [consent]
+
+
+def test_a_rewording_on_the_same_date_is_no_past_value(conn):
+    old = _fact(conn, "Lives in Brask.", "2026-01-01")["claim"]["id"]
+    _fact(conn, "Lives in Quendorf.", "2026-12-09")
+    rerun = _fact(conn, "Lives in Quendorf, by the river.", "2026-12-09")["claim"]["id"]
+    assert _standing(conn) == [rerun]
+    assert [(p["id"], p["valid_to"][:10]) for p in core.history(conn, [rerun])[rerun]] == [(old, "2026-12-09")]
 
 
 def test_consent_is_never_auto_added(conn):
@@ -266,7 +368,7 @@ def test_dropping_a_past_value_keeps_the_older_ones_in_history(conn):
     core.reject(conn, b, now=NOW)
     assert core.get(conn, c)["current"]  # a past value's drop changes nothing current
     past = core.history(conn, [c])[c]
-    assert [(p["id"], p["valid_to"][:10]) for p in past] == [(a, "2026-01-01")]
+    assert [(p["id"], p["valid_to"][:10]) for p in past] == [(a, "2026-06-01")]  # it held until c
 
 
 def test_inferences_never_auto_add(conn):
@@ -409,7 +511,7 @@ def test_owner_messages_lists_the_owners_words_by_date_in_pages(app):
     first = app.owner_messages({"since": "2025-12-06", "until": "2025-12-09", "limit": 2})
     assert [m["locator"] for m in first["messages"]] == ["hermes:tg1:1", "hermes:tg2:3"]
     assert first["messages"][0]["text"] == "I moved to Quendorf at the start of March."
-    assert first["next_offset"] == 2 and first["authority"] == "unreviewed"
+    assert first["next_offset"] == 2
     rest = app.owner_messages({"since": "2025-12-06", "until": "2025-12-09", "limit": 2, "offset": 2})
     assert [m["locator"] for m in rest["messages"]] == ["hermes:tg2:6"] and rest["next_offset"] is None
     # Runtime and injected turns and the assistant's words are never listed; every locator verifies.
