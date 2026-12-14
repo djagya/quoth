@@ -139,8 +139,8 @@ def test_auto_add_only_for_owners_verified_words(ledger, state_db):
 def test_undo_auto_accept_restores_superseded(ledger, state_db):
     verify = StateDbVerifier(state_db)
     old = core.propose(ledger, text="Ari lives in Berlin.", kind="identity", origin="assistant_proposal",
-                       proposer="fg", subject_key="owner.city")["claim"]
-    core.accept(ledger, old["id"])
+                       proposer="fg", subject_key="owner.city", valid_from="2026-01-01")["claim"]
+    core.accept(ledger, old["id"])  # an earlier day than the owner's message: a value on the same day would be a tie
     new = _owner(ledger, verify, subject_key="owner.city", auto=True)
     assert new["decision"] == "supersede_proposed" and new["auto_accepted"]
     assert core.get(ledger, old["id"])["valid_to"] is not None

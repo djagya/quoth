@@ -136,19 +136,26 @@ _DATED_BY_STATEMENT = 1
 
 def _date_by_statement(conn) -> None:
     """Date the claims an older release dated by their acceptance by when the owner said them: when their
-    first wording was proposed (an edit carries its original's date, as `edit` does). Only valid_from
-    changes. Once per ledger, marked in user_version: not a migration, so the previous release still
+    first wording was proposed (an edit carries its original's date, as `edit` does), then settle each
+    subject it touched so the current and past values follow statement order. Once per ledger, marked in user_version: not a migration, so the previous release still
     opens it, and a date a caller gave later is never taken for an acceptance instant."""
     if conn.execute("PRAGMA user_version").fetchone()[0] >= _DATED_BY_STATEMENT:
         return
     with _tx(conn):
         if conn.execute("PRAGMA user_version").fetchone()[0] >= _DATED_BY_STATEMENT:
             return  # another process dated it while this one waited for the write lock
+        redated = []
         for row in conn.execute(_DATED_BY_ACCEPTANCE).fetchall():
             first = row
             while first["proposer"] == "review_edit" and first["supersedes"] is not None:
                 first = conn.execute("SELECT * FROM claims WHERE id = ?", (first["supersedes"],)).fetchone()
             conn.execute("UPDATE claims SET valid_from = ? WHERE id = ?", (first["recorded_at"], row["id"]))
+            redated.append(row["id"])
+        settled = set()  # dates changed: each subject touched follows statement order now
+        for claim_id in redated:
+            if claim_id not in settled:
+                settled.update(r["id"] for r in _subject(conn, claim_id))
+                _settle(conn, claim_id, "upgrade", _now())
         conn.execute(f"PRAGMA user_version = {_DATED_BY_STATEMENT}")
 
 
@@ -223,7 +230,8 @@ def propose(conn: sqlite3.Connection, *, text: str, kind: str, origin: str, prop
     claim is served by recall at once and enters the core only after the owner's review
     (`accept`); the owner's `reject` drops it. It stays pending, with `auto_refused`, when it or
     its subject's current value is `consent` ("consent_needs_review"), or as `_identity` finds
-    ("has_history", "same_source").
+    ("has_history", "same_source"), or when its subject's current value has the same date
+    ("same_date": a tie is never settled by which arrived first).
 
     Returns {decision, claim, closest, auto_accepted}. decision is one of
     add | noop_duplicate | replace_pending | supersede_proposed.
@@ -266,7 +274,7 @@ def propose(conn: sqlite3.Connection, *, text: str, kind: str, origin: str, prop
         # Latest-wins collapse: older pending proposals for the key expire; a newer one stays.
         replaced_pending = [r["id"] for r in current if subject_key and r["subject_key"] == subject_key
                             and r["review_status"] == "pending"
-                            and (not valid_from or valid_from >= (r["valid_from"] or r["recorded_at"]))]
+                            and (valid_from or now) >= (r["valid_from"] or r["recorded_at"])]
         cur = conn.execute(
             "INSERT INTO claims(text, kind, origin, proposer, subject_key, reason, evidence_quote,"
             " evidence_locator, quote_verified, confidence, scope, supersedes, valid_from, recorded_at)"
@@ -280,6 +288,9 @@ def propose(conn: sqlite3.Connection, *, text: str, kind: str, origin: str, prop
                     else "replace_pending" if replaced_pending else "add")
         if kind == "consent" or any(r["kind"] == "consent" for r in standing):
             refused = "consent_needs_review"  # consent and boundaries are the owner's call, always reviewed
+        elif refused is None and any(r["id"] != supersedes and (r["valid_from"] or "")[:10] == (valid_from or now)[:10]
+                                     for r in standing):
+            refused = "same_date"  # two values on one day: which came later is the owner's call
         refused, auto = (refused, refused is None) if auto else (None, False)
         _event(conn, claim_id, "proposed", proposer, now, origin=origin, kind=kind, decision=decision)
         for old in replaced_pending:
@@ -431,7 +442,7 @@ def _identity(conn, key, locator, valid_from, subject_key, supersedes) -> tuple[
     if removed:
         return None, "has_history"  # these words or this source have a history: the owner decides
     if supersedes is None and subject_key and valid_from and any(
-            r["live"] and r["subject_key"] == subject_key and r["valid_from"] == valid_from for r in cited):
+            r["live"] and r["subject_key"] == subject_key and (r["valid_from"] or "")[:10] == valid_from[:10] for r in cited):
         return None, "same_source"  # a second value or a rewording: the owner tells which
     return None, None
 

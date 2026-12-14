@@ -125,6 +125,10 @@ class Walk:
                        and not _live(rows, r)]
             assert not history, ("auto-added words or a source with a history", history)
             assert out["claim"]["reviewed_at"] is None
+            if key and sup is None:  # a tie is never settled by arrival: a value of the day waits for review
+                tied = [r["id"] for r in rows if r["review_status"] == "accepted" and _cur(r)
+                        and self.key.get(r["id"]) == key and self.date[r["id"]][:10] == (day or now)[:10]]
+                assert not tied, ("auto-added on the day of the subject's current value", tied)
         cid = out["claim"]["id"]
         self.key[cid] = key if key or sup is None else self.key.get(sup)
         self.sup[cid], self.date[cid] = sup, "%sT00:00:00.000Z" % day if day else now
@@ -203,7 +207,7 @@ class Walk:
             values = [by_id[c] for c in members if by_id[c]["review_status"] == "accepted" and c not in reworded]
             current = [r["id"] for r in values if _cur(r)]
             assert len(current) <= 1, ("two current values in one subject", current)
-            if values and not members & self.said.keys():  # 0.19 subjects settle by date at their next change
+            if values:
                 newest = max(self.date[r["id"]] for r in values)
                 top = [r["id"] for r in values if self.date[r["id"]] == newest]
                 if len(top) == 1:  # one instant, two values: the claim order decides (not modelled)

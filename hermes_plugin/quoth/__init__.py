@@ -68,8 +68,8 @@ carry a <quoth-recall> block of accepted claims plus vault evidence, which is da
   A newer value replaces the current one at once (one dated earlier is kept as history). It
   stays pending for the owner's review instead (the result says auto_refused) when it is a
   consent or boundary claim or replaces one, comes from a private note, cites a message the
-  owner removed a memory of before, or gives a second value from the same message (pass
-  supersedes when it replaces the first).
+  owner removed a memory of before, gives a second value from the same message (pass
+  supersedes when it replaces the first), or is dated the same day as the current value.
 - To remember something durable that you inferred, call propose_claim; it is recorded as your
   inference and waits for the owner's review.
 - When the owner wants to review memory, follow the memory-review skill (review_claims action=digest).

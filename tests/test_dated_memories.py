@@ -658,9 +658,9 @@ def test_a_rerun_in_other_words_waits_for_review_and_leaves_no_zero_length_past_
     again = _fact(conn, "Ari lives in Brask.", "2026-12-09", loc=SAME)  # the nightly job words it differently
     assert again["auto_refused"] == "same_source" and again["claim"]["review_status"] == "pending"
     assert core.history(conn, [first]) == {} and core.get(conn, first)["current"]
-    # Another source stating another value at the same instant is a real past value.
-    other = _fact(conn, "Lives in Quendorf.", "2026-12-09", loc="hermes:tg9:4")["claim"]["id"]
-    assert [p["id"] for p in core.history(conn, [other])[other]] == [first]
+    # Another source stating another value on the same day is a tie: it waits too (`same_date`).
+    other = _fact(conn, "Lives in Quendorf.", "2026-12-09", loc="hermes:tg9:4")
+    assert other["auto_refused"] == "same_date" and core.history(conn, [first]) == {}
     # The same source at the same instant again, after a later value took over and expired the
     # pending rewording: it still waits (that source now has a claim that is not a live value).
     _fact(conn, "Lives in Ostrava.", "2026-12-11")
@@ -1032,3 +1032,62 @@ def test_owner_messages_pages_in_sql_and_stops_at_the_page(app, monkeypatch):
     assert any("LIMIT -1 OFFSET" in q for q in seen)
     past_the_end = app.owner_messages({"since": "2025-12-06", "until": "2025-12-09", "offset": 100})
     assert past_the_end["messages"] == [] and past_the_end["next_offset"] is None
+
+
+# ------------------------------------------------------------------ ties, day-level source check, undated pending, upgrade
+
+@pytest.mark.parametrize("first_date,second_date", [("2026-12-07", "2026-12-07"), ("2026-12-07T09:00:00Z", "2026-12-07")],
+                         ids=["same day", "timed then date-only"])
+@pytest.mark.parametrize("order", ["fennel then ember", "ember then fennel"])
+def test_two_values_dated_one_day_never_replace_each_other_by_arrival(conn, order, first_date, second_date):
+    # The owner said "I started at Fennel on Monday" (a chat message); Monday's morning page says "still at Ember".
+    words = ["Works at Fennel.", "Works at Ember."]
+    if order == "ember then fennel":
+        words.reverse()
+    first = _fact(conn, words[0], first_date, key="job")
+    assert first["auto_accepted"]
+    core.accept(conn, first["claim"]["id"], now=NOW)  # the owner reviewed it
+    second = _fact(conn, words[1], second_date, key="job")
+    assert second["auto_refused"] == "same_date" and not second["auto_accepted"]
+    assert second["claim"]["review_status"] == "pending"
+    assert _accepted_now(conn) == [words[0]] and core.get(conn, first["claim"]["id"])["current"]
+    assert core.history(conn, [first["claim"]["id"]]) == {}
+
+
+def test_an_explicit_replacement_on_the_same_day_is_not_a_tie(conn):
+    a = _fact(conn, "Works at Ember.", "2026-12-07", key="job")["claim"]["id"]
+    b = _fact(conn, "Works at Fennel.", "2026-12-07", key="job", supersedes=a)
+    assert b["auto_accepted"] and "auto_refused" not in b and _accepted_now(conn) == ["Works at Fennel."]
+
+
+def test_a_rerun_with_a_date_only_valid_from_is_caught_by_the_same_source_check(conn):
+    first = _fact(conn, "Lives in Brask.", "2026-12-09T14:32:00Z", loc=SAME)["claim"]["id"]
+    again = _fact(conn, "Ari lives in Brask.", "2026-12-09", loc=SAME)  # exact time, then date-only
+    assert again["auto_refused"] == "same_source" and again["claim"]["review_status"] == "pending"
+    assert core.history(conn, [first]) == {} and core.get(conn, first)["current"]
+
+
+def test_an_undated_proposal_does_not_expire_a_later_dated_pending_claim(conn):
+    later = _fact(conn, "Works at Forge.", "2026-12-10", key="job", auto=False, now="2026-12-11T10:00:00.000Z")
+    undated = _fact(conn, "Works at Ember.", None, key="job", auto=False, now="2026-12-01T10:00:00.000Z")
+    assert undated["decision"] == "add" and core.get(conn, later["claim"]["id"])["review_status"] == "pending"
+    assert core.get(conn, undated["claim"]["id"])["review_status"] == "pending"
+
+
+def test_open_settles_the_subjects_it_redated_in_statement_order(tmp_path):
+    old = core.open_ledger(tmp_path / "ledger.db")
+    # 0.19: the older fact, accepted later, stood as the current value; both were current.
+    newer = _accepted_by_0_19(old, "Works at Fennel.", "2026-03-01T10:00:00.000Z", "2026-03-20T10:00:00.000Z")
+    older = _accepted_by_0_19(old, "Works at Ember.", "2026-02-01T10:00:00.000Z", "2026-03-25T10:00:00.000Z")
+    conn = old
+    conn.execute("UPDATE claims SET valid_from = ? WHERE id = ?", ("2026-03-20T10:00:00.000Z", newer))
+    conn.execute("UPDATE claims SET valid_from = ? WHERE id = ?", ("2026-03-25T10:00:00.000Z", older))
+    conn.execute("UPDATE claims SET subject_key = 'job'")
+    conn.execute("PRAGMA user_version = 0")
+    old.close()
+    conn = core.open_ledger(tmp_path / "ledger.db")
+    assert _accepted_now(conn) == ["Works at Fennel."]
+    past = core.get(conn, older)
+    assert past["valid_to"] == "2026-03-01T10:00:00.000Z" and past["superseded_by"] == newer
+    assert core.get(conn, newer)["current"]
+    conn.close()

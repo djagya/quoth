@@ -43,7 +43,8 @@ Without either, it is the time the claim was proposed (`recorded_at`). It is sto
 `recorded_at` (when memory recorded it) and `evidence_locator`, an edit keeps it, and recall
 shows it ("since 2026-12-09"). Earlier releases dated a claim by its acceptance; opening
 such a ledger dates those claims once by when they were proposed (an edit by its original),
-changing nothing else; SQLite's `user_version` marks that it ran (older releases ignore it).
+then settling each subject it touched by those dates (only `valid_from` and the current and past
+values change); SQLite's `user_version` marks that it ran (older releases ignore it).
 
 A claim belongs to a **subject**: the claims sharing its `subject_key`, plus any linked by
 `supersedes` (an explicit replacement joins its target's subject, and keeps its own
@@ -64,7 +65,8 @@ So for facts with their own dates, the order in which they arrive, are accepted,
 undone does not matter: a backfill of old notes after today's chat leaves today's value current
 and files the old ones under it by date, and when the current value leaves memory, the newest
 remaining one stands. An earlier-dated proposal never expires a later-dated pending one with
-the same key (a pending claim without a date counts as dated when it was recorded). Two values
+the same key (a pending claim without a date counts as dated when it was recorded, and a proposal without
+one as dated when it is proposed: it never expires a later-dated pending claim). Two values
 one source gives a subject at one instant are the exception: the second is the current value
 only when it names the first in `supersedes`; otherwise it waits for review (below).
 
@@ -87,7 +89,11 @@ final punctuation folded) or the same source (`evidence_locator`), whatever thei
 - **The same source gave the same subject another live value at the same instant**, in other
   words, and the proposal names no `supersedes`: stored, pending (`same_source`). Quoth cannot
   tell a rewording from a second value, so the owner decides; nothing is dropped. With an
-  explicit `supersedes` it is a new value like any other.
+  explicit `supersedes` it is a new value like any other. The instant is compared by day
+  ("2026-12-09" and "2026-12-09T14:32" are one instant).
+- **Another value of the subject dated the same day as its current value** (any source), and the
+  proposal names no `supersedes` for it: stored, pending (`same_date`). Which of two values on one
+  day is later is not in the dates, so arrival order never settles it: the owner decides.
 - Otherwise it is a new claim (the decisions under "Write-time reconcile").
 
 ## Auto-add
@@ -99,8 +105,8 @@ snapshot. Inferences and imports with `auto` are refused (`auto_needs_owner_word
 unverified quote is refused (`quote_not_verified`); an `owner_note` with a quote is verified
 even without `auto`. The claim stays pending whatever `auto` says, and the result carries
 `auto_refused`, when it is a `consent` claim or its subject's current value is one
-(`consent_needs_review`: a consent memory grants permission to act), for `has_history`
-and `same_source` (see "The same fact again"), or, in the sidecar, when the
+(`consent_needs_review`: a consent memory grants permission to act), for `has_history`,
+`same_source` and `same_date` (see "The same fact again"), or, in the sidecar, when the
 note is of the explicit recall tier (`private_note`). The sidecar refuses `auto` for a cited
 note without a checked date unless `valid_from` is given (`valid_from_required`). Duplicates
 go through the reconcile below first.
