@@ -118,40 +118,38 @@ def open_ledger(path: str | Path) -> sqlite3.Connection:
                 raise RuntimeError(f"ledger migration {version} breaks a foreign key")
             conn.execute("INSERT INTO ledger_migrations(version, name) VALUES (?, ?)", (version, name))
     # Subjects follow `supersedes` links both ways and the changed-claim checks look up the claims that
-    # replaced one; without these a scan runs per row. Not a migration: the previous release still opens it.
+    # replaced one; without these a scan runs per row.
     conn.execute("CREATE INDEX IF NOT EXISTS claims_supersedes ON claims(supersedes)")
     conn.execute("CREATE INDEX IF NOT EXISTS claims_superseded_by ON claims(superseded_by)")
     _upgrade(conn)
-    _place_unplaced(conn)
     conn.execute("PRAGMA foreign_keys = ON")
     return conn
 
 
-# Claims an older release accepted: its `_accept` set valid_from to the instant of the accept event it
-# wrote beside it, and nothing else wrote valid_from.
+# Claims 0.19 accepted: its `_accept` set valid_from to the instant of the accept event it wrote beside it,
+# and nothing else wrote valid_from.
 _DATED_BY_ACCEPTANCE = ("SELECT * FROM claims c WHERE EXISTS (SELECT 1 FROM ledger_events e WHERE e.claim_id = c.id"
                         " AND e.action IN ('accepted', 'auto_accepted') AND e.at = c.valid_from)")
-# SQLite's user_version once `_upgrade` ran: 1 dated claims by statement, 2 placed values that start at one instant.
-# Older releases neither set nor read it.
-_DATED_BY_STATEMENT, _PLACED = 1, 2
 
 
 def _upgrade(conn) -> None:
-    """Once per ledger, marked in user_version (not a migration, so the previous release still opens it):
-    date the claims an older release dated by their acceptance by when the owner said them (when their
-    first wording was proposed; an edit carries its original's date, as `edit` does), so a date a caller
-    gave later is never taken for an acceptance instant; file the values of each instant in the order
-    they stood, the current one last (`day_place`, a column the previous release ignores); then settle each subject
-    redated so the current and past values follow statement order."""
-    if conn.execute("PRAGMA user_version").fetchone()[0] >= _PLACED:
+    """Once per ledger, marked in SQLite's user_version: date the claims 0.19 dated by their acceptance by when
+    the owner said them (when their first wording was proposed; an edit carries its original's date, as `edit`
+    does), so a date a caller gave later is never taken for an acceptance instant; file the values of each
+    instant in the order they stood, the current one last (`day_place`); then settle each subject redated so
+    the current and past values follow statement order."""
+    if conn.execute("PRAGMA user_version").fetchone()[0]:
         return
     with _tx(conn):
-        version = conn.execute("PRAGMA user_version").fetchone()[0]
-        if version >= _PLACED:
+        if conn.execute("PRAGMA user_version").fetchone()[0]:
             return  # another process upgraded it while this one waited for the write lock
-        if "day_place" not in {r[1] for r in conn.execute("PRAGMA table_info(claims)")}:
-            conn.execute("ALTER TABLE claims ADD COLUMN day_place INTEGER")
-        redated = _redate(conn) if version < _DATED_BY_STATEMENT else []
+        redated = []
+        for row in conn.execute(_DATED_BY_ACCEPTANCE).fetchall():
+            first = row
+            while first["proposer"] == "review_edit" and first["supersedes"] is not None:
+                first = conn.execute("SELECT * FROM claims WHERE id = ?", (first["supersedes"],)).fetchone()
+            conn.execute("UPDATE claims SET valid_from = ? WHERE id = ?", (first["recorded_at"], row["id"]))
+            redated.append(row["id"])
         accepted = conn.execute(f"SELECT *, {_FORGOTTEN} AS forgotten FROM claims WHERE review_status = 'accepted'").fetchall()
         values, by_id = _values(accepted)[0], {r["id"]: r for r in accepted}
         stood = sorted(values, key=lambda v: (v[2]["superseded_by"] is None and v[2]["valid_to"] is None, v[0], v[1]))
@@ -159,68 +157,12 @@ def _upgrade(conn) -> None:
             while row is not None:  # each wording of the value: an undone edit leaves the one before it
                 conn.execute("UPDATE claims SET day_place = ? WHERE id = ?", (place, row["id"]))
                 row = by_id.get(row["supersedes"]) if row["proposer"] == "review_edit" else None
-        _settle_redated(conn, redated)
-        conn.execute(f"PRAGMA user_version = {_PLACED}")
-
-
-def _redate(conn, where: str = "") -> list[int]:
-    """Date the claims an older release dated by their acceptance (`_DATED_BY_ACCEPTANCE`, narrowed by
-    `where`) by when the owner said them: when their first wording was proposed. Returns their ids."""
-    redated = []
-    for row in conn.execute(_DATED_BY_ACCEPTANCE + where).fetchall():
-        first = row
-        while first["proposer"] == "review_edit" and first["supersedes"] is not None:
-            first = conn.execute("SELECT * FROM claims WHERE id = ?", (first["supersedes"],)).fetchone()
-        conn.execute("UPDATE claims SET valid_from = ? WHERE id = ?", (first["recorded_at"], row["id"]))
-        redated.append(row["id"])
-    return redated
-
-
-def _settle_redated(conn, redated) -> None:
-    """Dates changed: settle each subject touched once, so it follows statement order."""
-    settled = set()
-    for claim_id in redated:
-        if claim_id not in settled:
-            settled.update(r["id"] for r in _subject(conn, claim_id))
-            _settle(conn, claim_id, "upgrade", _now())
-
-
-def _place_unplaced(conn) -> None:
-    """At every open: a release that ignores `day_place` (0.19, after a rollback) leaves accepted rows
-    without one, dated by their acceptance. Date those by when they were said and settle their subjects
-    (`_redate`, as `_upgrade` does), then file each such value as `_upgrade` would: one nothing replaced
-    (the current one, or one the owner forgot) last of its instant, an older one below the instant's
-    filed values (newest first, so statement order holds), so a later accept at that instant never ties
-    a NULL. A reworded value keeps the place its earlier wording has."""
-    query = ("SELECT id, valid_from, superseded_by IS NULL AS current FROM claims"
-             " WHERE review_status = 'accepted' AND day_place IS NULL AND NOT EXISTS (SELECT 1"
-             " FROM claims e WHERE e.supersedes = claims.id AND e.proposer = 'review_edit'"
-             " AND e.review_status = 'accepted')")
-    if conn.execute(query).fetchone() is None:
-        return
-    with _tx(conn):
-        _settle_redated(conn, _redate(conn, " AND c.review_status = 'accepted' AND c.day_place IS NULL"))
-        unplaced = conn.execute(query).fetchall()
-        past = sorted((r for r in unplaced if not r["current"]), key=lambda r: (r["valid_from"] or "", r["id"]), reverse=True)
-        for claim_id in [r["id"] for r in past + sorted((r for r in unplaced if r["current"]),
-                                                         key=lambda r: (r["valid_from"] or "", r["id"]))]:
-            rows = _subject(conn, claim_id)
-            by_id = {r["id"]: r for r in rows if r["review_status"] == "accepted"}
-            if by_id[claim_id]["day_place"] is not None:
-                continue  # a wording of a value filed already in this pass
-            chain, row = [], by_id[claim_id]
-            while row is not None:  # the value's accepted wordings, newest first
-                chain.append(row)
-                row = by_id.get(row["supersedes"]) if row["proposer"] == "review_edit" else None
-            placed = [r["day_place"] for r in chain if r["day_place"] is not None]
-            if placed:
-                place = placed[0]
-            else:
-                at = chain[-1]["valid_from"]
-                places = [r["day_place"] for r in rows if r["day_place"] is not None and r["valid_from"] == at]
-                place = max(places, default=-1) + 1 if chain[0]["superseded_by"] is None else min(places, default=1) - 1
-            for r in chain:
-                conn.execute("UPDATE claims SET day_place = ? WHERE id = ? AND day_place IS NULL", (place, r["id"]))
+        settled = set()
+        for claim_id in redated:  # dates changed: settle each subject touched once
+            if claim_id not in settled:
+                settled.update(r["id"] for r in _subject(conn, claim_id))
+                _settle(conn, claim_id, "upgrade", _now())
+        conn.execute("PRAGMA user_version = 1")
 
 
 def _statements(sql: str) -> Iterable[str]:
@@ -295,7 +237,7 @@ def propose(conn: sqlite3.Connection, *, text: str, kind: str, origin: str, prop
     (`accept`); the owner's `reject` drops it. It stays pending, with `auto_refused`, when it or
     its subject's current value is `consent` ("consent_needs_review"), or as `_identity` finds
     ("has_history", "same_source"), when its subject's current value has the same date and time
-    ("same_date": a tie is never settled by which arrived first), or when it names in `supersedes`
+    ("same_date": a tie is never settled by which arrived first; a date-only value ties its whole day), or when it names in `supersedes`
     a claim dated after it ("dated_before_named": the owner confirms such a correction).
 
     Returns {decision, claim, closest, auto_accepted}. decision is one of
@@ -356,8 +298,8 @@ def propose(conn: sqlite3.Connection, *, text: str, kind: str, origin: str, prop
                     else "replace_pending" if replaced_pending else "add")
         if kind == "consent" or any(r["kind"] == "consent" for r in standing):
             refused = "consent_needs_review"  # consent and boundaries are the owner's call, always reviewed
-        elif refused is None and any(r["id"] != supersedes and r["valid_from"] == (valid_from or now) for r in standing):
-            refused = "same_date"  # two values at one instant: which came later is the owner's call
+        elif refused is None and any(r["id"] != supersedes and _tie(r["valid_from"], valid_from or now) for r in standing):
+            refused = "same_date"  # two values at one instant (or a date-only one on a day): the owner's call
         elif refused is None and supersedes is not None and (
                 (valid_from or now) < (target["valid_from"] or target["recorded_at"])):
             refused = "dated_before_named"  # it replaces a value dated after it: the owner confirms the correction
@@ -440,6 +382,12 @@ def subject(conn, claim_id: int) -> list[dict]:
 def _day(moment: str | None) -> str:
     """The day of a ledger time: a re-run of a day's source may state its time or only its date."""
     return (moment or "")[:10]
+
+
+def _tie(a: str | None, b: str) -> bool:
+    """Two ledger times that cannot be told apart: one instant, or one day when either is only a date
+    (stored as that day's midnight, so a chat message at 00:30 would otherwise beat its day's note)."""
+    return a == b or (_day(a) == _day(b) and "00:00:00.000Z" in (a[11:], b[11:]))
 
 
 def _values(rows) -> tuple[list[tuple[str, int, sqlite3.Row]], dict[int, sqlite3.Row]]:

@@ -35,6 +35,11 @@ OPS = ["prop"] * 5 + ["propsup", "propsup", "tie", "accept", "reject", "edit", "
                       "expire", "reopen"]
 
 
+def _tied(a, b):
+    """Two dates the owner must tell apart: one instant, or one day of which either is only a date (midnight)."""
+    return a == b or (a[:10] == b[:10] and "T00:00:00.000Z" in (a[10:], b[10:]))
+
+
 def _live(rows, r):
     """A claim that still stands: pending and current, or accepted and neither forgotten nor reworded."""
     if r["review_status"] == "pending":
@@ -144,9 +149,9 @@ class Walk:
                        and not _live(rows, r)]
             assert not history, ("auto-added words or a source with a history", history)
             assert out["claim"]["reviewed_at"] is None
-            if key and sup is None:  # a tie is never settled by arrival: a value of the instant waits for review
+            if key and sup is None:  # a tie is never settled by arrival: a value of the instant (or of a date-only day) waits for review
                 tied = [r["id"] for r in rows if r["review_status"] == "accepted" and _cur(r)
-                        and self.key.get(r["id"]) == key and self.date[r["id"]] == at]
+                        and self.key.get(r["id"]) == key and _tied(self.date[r["id"]], at)]
                 assert not tied, ("auto-added at the instant of the subject's current value", tied)
         cid = out["claim"]["id"]
         self.key[cid] = key if key or sup is None else self.key.get(sup)

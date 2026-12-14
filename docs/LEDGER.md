@@ -44,10 +44,11 @@ Without either, it is the time the claim was proposed (`recorded_at`). It is sto
 shows it ("since 2026-12-09"). Earlier releases dated a claim by its acceptance; opening
 such a ledger dates those claims once by when they were proposed (an edit by its original),
 files the values of each instant in the order they stood (the current one last, in `day_place`, a
-column older releases ignore), then settles each subject it touched by those dates (only
+column migration 5 adds), then settles each subject it touched by those dates (only
 `valid_from`, `day_place` and the current and past values change); SQLite's `user_version` marks
-that it ran (older releases ignore it). Joined subjects keep one current value: that settle can
-retire values 0.19 kept current side by side where links join them.
+that it ran. The upgrade is one way: back up the ledger first, because 0.19 does not open it again.
+Joined subjects keep one current value: that settle can retire values 0.19 kept current side by
+side where links join them.
 
 A claim belongs to a **subject**: the claims sharing its `subject_key`, plus any linked by
 `supersedes` (an explicit replacement joins its target's subject, and keeps its own
@@ -80,10 +81,7 @@ among that instant's values, and are rewritten from it after every change (accep
   the value that stands. The values it is filed against include ones an undo returned to
   review (they hold their place). Nothing later re-decides it: dropping or undoing a later value,
   forgetting the one that stood, or accepting a value again after an undo never lets arrival
-  order pick between two values of one instant. Opening a ledger also takes accepted rows a
-  rolled-back release wrote without a place: it dates those that release dated by their acceptance
-  by when they were proposed and settles their subjects, as the upgrade does, then files them (one
-  nothing replaced, the current or a forgotten one, last).
+  order pick between two values of one instant.
 
 So for facts with their own dates, the order in which they arrive, are accepted, dropped or
 undone does not matter: a backfill of old notes after today's chat leaves today's value current
@@ -116,10 +114,12 @@ final punctuation folded) or the same source (`evidence_locator`), whatever thei
   tell a rewording from a second value, so the owner decides; nothing is dropped. With an
   explicit `supersedes` it is a new value like any other. The instant is compared by day
   ("2026-12-09" and "2026-12-09T14:32" are one instant).
-- **Another value of the subject dated at the same instant as its current value** (any source:
-  two values dated by the same day, for one), and the proposal names no `supersedes` for it: stored,
-  pending (`same_date`). Which of the two is later is not in the dates, so arrival order never
-  settles it: the owner decides. A date-only value of the day of a timed one is earlier (midnight). When
+- **Another value of the subject dated at the same instant as its current value, or on the same
+  UTC day when either is only a date** (any source: a morning page's date and a chat message of
+  that day, for one), and the proposal names no `supersedes` for it: stored, pending
+  (`same_date`). Which of the two is later is not in the dates (a date is its midnight, so a
+  message at 00:30 would otherwise beat the page by a rounding), so arrival order never
+  settles it: the owner decides. Two timed values of one day follow the clock. When
   the owner accepts it (or edits it, then accepts), it is filed under the value that stands,
   which stays current, and kept as history from that day, unless it names the current value in
   `supersedes` (then it is filed last and replaces it).
