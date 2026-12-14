@@ -42,7 +42,8 @@ PAGE = "ME/mornings pages/{}.md".format
 NOW = datetime(2026, 12, 13, 10, 0, tzinfo=ZoneInfo("Europe/Berlin"))  # a Sunday
 LATER = datetime(2026, 12, 17, 9, 0, tzinfo=ZoneInfo("Europe/Berlin"))  # "last week" is 7-13 December
 
-# Captured from main (a5e65b7), before date ranking: "path:line_start via [named]" per hit, k=6.
+# Captured before date ranking: "path:line_start via [named]" per hit, k=6. Dense: from main
+# (a5e65b7). Hybrid: from the cosine-plus-bonus fusion with date resolution off.
 MAIN_UNDATED = {
     "dense": {
         "tomatoes basil": [
@@ -78,41 +79,52 @@ MAIN_UNDATED = {
     },
     "hybrid": {
         "tomatoes basil": [
-            "PROJECTS/Long.md:3 dense+bm25+trigram", "PROJECTS/Garden.md:1 dense+bm25+trigram",
-            "PROJECTS/Long.md:7 dense+bm25+trigram", "ME/mornings pages/2026-12-11.md:4 dense",
-            "ME/mornings pages/2026-12-09.md:1 dense", "ME/mornings pages/2026-12-12.md:4 dense",
+            "PROJECTS/Garden.md:1 dense+bm25+trigram",
+            "PROJECTS/Long.md:3 dense+bm25+trigram",
+            "PROJECTS/Long.md:7 dense+bm25+trigram",
+            "ME/mornings pages/2026-12-11.md:4 dense",
+            "ME/mornings pages/2026-12-09.md:1 dense",
+            "ME/mornings pages/2026-12-12.md:4 dense",
         ],
         "Voice guide exclamation": [
             "PROJECTS/Voice/Voice guide.md:4 dense+bm25+trigram+named named",
             "PROJECTS/Voice/Overview.md:1 dense+bm25+trigram",
-            "PROJECTS/Voice/Overview.md:5 dense+bm25+trigram", "Vault Conventions.md:9 dense",
-            "JOURNAL/Session 1.md:1 dense", "Vault Conventions.md:13 dense",
+            "Vault Conventions.md:9 dense",
+            "JOURNAL/Session 1.md:1 dense",
+            "PROJECTS/Voice/Overview.md:5 dense+bm25+trigram",
+            "Vault Conventions.md:13 dense",
         ],
         "what does the tone of voice note say": [
             "PROJECTS/Voice/Voice guide.md:4 dense+bm25+trigram+named named",
-            "PROJECTS/Voice/Overview.md:1 dense+bm25+trigram", "PRIVATE/notes.md:1 dense+bm25+trigram",
+            "PROJECTS/Voice/Overview.md:1 dense+bm25+trigram",
             "ME/mornings pages/2026-12-10.md:4 dense+bm25+trigram",
-            "ME/mornings pages/2026-12-11.md:4 dense+bm25+trigram",
-            "PROJECTS/Voice/Overview.md:5 dense+bm25+trigram",
+            "PRIVATE/notes.md:1 dense+bm25+trigram",
+            "Vault Conventions.md:13 dense",
+            "COPY/Garden copy.md:1 dense+bm25+trigram",
         ],
         "Atlas evaluation budget": [
-            "PROJECTS/Atlas/Plan.md:1 dense+bm25+trigram", "WORK/Atlas/Plan.md:1 dense+bm25+trigram",
-            "JOURNAL/Session 1.md:1 dense", "ME/mornings pages/2026-12-09.md:1 dense",
-            "ME/mornings pages/2026-12-10.md:4 dense", "PROJECTS/Voice/Voice guide.md:4 dense",
+            "PROJECTS/Atlas/Plan.md:1 dense+bm25+trigram",
+            "WORK/Atlas/Plan.md:1 dense+bm25+trigram",
+            "JOURNAL/Session 1.md:1 dense",
+            "ME/mornings pages/2026-12-09.md:1 dense",
+            "ME/mornings pages/2026-12-10.md:4 dense",
+            "PROJECTS/Voice/Voice guide.md:4 dense",
         ],
         "rain coffee morning list": [
             "ME/mornings pages/2026-12-10.md:4 dense+bm25+trigram",
             "ME/mornings pages/2026-12-09.md:1 dense+bm25+trigram",
             "ME/mornings pages/2026-12-12.md:4 dense+bm25+trigram",
             "ME/mornings pages/2026-12-11.md:4 dense+bm25+trigram",
-            "ME/morning pages/day1.md:1 dense+bm25+trigram", "PROJECTS/Voice/Voice guide.md:4 dense",
+            "ME/morning pages/day1.md:1 dense+bm25+trigram",
+            "PROJECTS/Voice/Voice guide.md:4 dense",
         ],
         "a quiet morning page": [
             "ME/mornings pages/2026-12-09.md:1 dense+bm25+trigram",
             "ME/morning pages/day1.md:1 dense+bm25+trigram",
             "ME/mornings pages/2026-12-12.md:4 dense+bm25+trigram",
+            "ME/mornings pages/2026-12-10.md:4 dense+bm25+trigram",
             "ME/mornings pages/2026-12-11.md:4 dense+bm25+trigram",
-            "ME/mornings pages/2026-12-10.md:4 dense+bm25+trigram", "PROJECTS/Atlas/Plan.md:1 dense+bm25",
+            "PROJECTS/Long.md:19 dense+bm25",
         ],
     },
 }
@@ -166,7 +178,7 @@ def _ranked(ev, query, k=6, **kw):
         return [(st.catalog().where(r["chunk_id"])[0], r["via"], r["named"]) for r in out]
 
 
-def test_undated_queries_rank_exactly_as_on_main(evidence):
+def test_undated_queries_rank_as_with_the_date_feature_off(evidence):
     for query, expected in MAIN_UNDATED[evidence.retrieval].items():
         hits = evidence.bundle(query, 6, "hash-ngram", with_scores=True)["hits"]
         assert [f"{h['path']}:{h['line_start']} {h['via']}" + (" named" if h["named"] else "")

@@ -21,6 +21,7 @@ import time
 from pathlib import Path
 
 from . import paths
+from .recall_defaults import RETRIEVAL, RETRIEVAL_MODES
 
 EVIDENCE_DB = "memory.db"
 
@@ -287,7 +288,7 @@ def build_parser() -> argparse.ArgumentParser:
     pmc.add_argument("--db", default=None,
                      help=f"snapshot DB, or a symlink to one (default $QUOTH_HOME/{EVIDENCE_DB})")
     pmc.add_argument("--vault", default=None, help="live vault root (read-only): per-hit freshness")
-    pmc.add_argument("--retrieval", choices=("hybrid", "dense"), default="hybrid")
+    pmc.add_argument("--retrieval", choices=RETRIEVAL_MODES, default=RETRIEVAL)
     pmc.set_defaults(func=_cmd_mcp)
     return p
 

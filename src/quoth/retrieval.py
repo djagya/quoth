@@ -3,11 +3,11 @@ both rank through `retrieve`.
 
 - **dense** (default, `recall_defaults.RETRIEVAL`): bge-m3 cosine order over the admitted
   snapshot's matrix.
-- **hybrid** (opt-in): reciprocal-rank fusion (RRF, k=60) of the dense list, the BM25
-  (unicode61) and trigram FTS5 lists (`search.lexical_lists`) and the *named* list: the
-  chunks of notes the query names exactly (title, frontmatter alias or vault path,
-  `named_paths`), in cosine order. On the golden sets equal-weight fusion lets the keyword
-  lists outvote dense, so it stays off by default.
+- **hybrid** (opt-in): cosine plus a bonus (`fuse`) from each other list holding the chunk:
+  the BM25 (unicode61) and trigram FTS5 lists (`search.lexical_lists`) and the *named* list,
+  the chunks of notes the query names exactly (a title, frontmatter alias or vault path of
+  two or more words, or one token mixing letters and digits such as "RTX5090", `named_paths`). Word matches nudge near-ties and add candidates; they
+  never lift a weak match over a clearly better one.
 
 Every hit keeps its real cosine (computed from the matrix for lexical-only hits), so the
 relevance gate still judges cosine. Filters (`Filter`: a folder prefix, excluded recall
@@ -18,7 +18,7 @@ hits of one note come before any repeat (`ranking.diversify`).
 A query that names dates ("yesterday", "last week", "on December 11", `quoth.when`) adds
 one bounded bonus (`recall_defaults.DATE_BONUS`, cosine units) to the ranking score of the
 chunks of notes written in that range (validated note date, `quoth.dated`), in both modes
-(in hybrid, through the dense list). A date only nudges: it never names a note, and the
+(in hybrid, as part of the base score `fuse` adds its bonuses to). A date only nudges: it never names a note, and the
 gate judges the real cosine. A query without a date phrase ranks exactly as before.
 """
 from __future__ import annotations
@@ -33,7 +33,7 @@ import numpy as np
 
 from . import recall_defaults as D
 from .ranking import diversify
-from .search import RRF_K, lexical_lists
+from .search import lexical_lists
 from .serving_cache import top
 from .when import span
 
@@ -116,12 +116,13 @@ def fold(text: str) -> str:
 
 
 def is_name(folded: str) -> bool:
-    """A name specific enough to count as the query naming a note: two or more words, or
-    one word of 6+ letters or with a digit (dates). "Plan" or "Notes" alone never name one."""
+    """A name specific enough to count as the query naming a note: two or more words
+    ("voice guide", "rtx 5090", "2026 01 01"), or one word mixing letters and digits
+    ("rtx5090", "h100", "qwen3"). A plain word or a bare number ("garden", "2026") never
+    names a note: on the golden sets those one-word matches named a note other than the answer."""
     words = folded.split()
-    if len(words) >= 2:
-        return True
-    return bool(words) and (len(words[0]) >= 6 or any(ch.isdigit() for ch in words[0]))
+    return len(words) >= 2 or (len(words) == 1 and words[0].isalnum()
+                               and any(c.isdigit() for c in words[0]) and not words[0].isdigit())
 
 
 def note_names(conn) -> dict[str, frozenset[str]]:
@@ -188,21 +189,12 @@ def retrieve(st, model: str, qvec: np.ndarray, query: str, k: int, *, mode: str 
         order = [cid for cid, _ in dense]
         lists = {cid: ["dense"] for cid in order}
     else:
-        ranked = {"dense": [cid for cid, _ in dense]}
         where, params = filt.sql()
-        ranked.update(lexical_lists(st.conn, query, D.HYBRID_DEPTH, where=where, params=params))
         named_ids = [cid for p in named for cid in catalog.by_path.get(p, ()) if filt.allows(p, catalog.where(cid)[1])]
-        def by_cosine(c: int):
-            cos = _cosine(ids, sims, c)
-            return (-(cos if cos is not None else -2.0), c)
-        ranked["named"] = sorted(named_ids, key=by_cosine)[:D.HYBRID_DEPTH]
-        score: dict[int, float] = {}
-        lists: dict[int, list[str]] = {}
-        for name, chunk_ids in ranked.items():
-            for rank, cid in enumerate(chunk_ids, 1):
-                score[cid] = score.get(cid, 0.0) + 1.0 / (RRF_K + rank)
-                lists.setdefault(cid, []).append(name)
-        order = sorted(score, key=lambda c: (-score[c], c))
+        ranked = {"dense": [cid for cid, _ in dense],
+                  **lexical_lists(st.conn, query, D.HYBRID_DEPTH, where=where, params=params),
+                  "named": sorted(named_ids, key=lambda c: (-_cosine_or_floor(ids, sims, c), c))[:D.HYBRID_DEPTH]}
+        order, lists = fuse(ranked, lambda c: _cosine_or_floor(ids, by, c))
     # Same excerpt at another path (a copy, a template): keep the first only.
     order = _distinct(st.conn, order)
     if per_note is not None:
@@ -214,6 +206,27 @@ def retrieve(st, model: str, qvec: np.ndarray, query: str, k: int, *, mode: str 
         out.append({"chunk_id": cid, "cosine": _cosine(ids, sims, cid),
                     "via": "+".join(lists[cid] + ["dated"] * (path in dated)), "named": path in named})
     return out
+
+
+def fuse(ranked: dict[str, list[int]], cosine) -> tuple[list[int], dict[int, list[str]]]:
+    """(chunk ids best first, {chunk id: names of the lists that found it}) over the union of
+    `ranked` ({list name: chunk ids best first}). A chunk scores its `cosine(chunk id)` plus,
+    for each list holding it, the list's `HYBRID_BONUS` weight (cosine units; dense has none)
+    falling off with rank: full at the top, half at rank `HYBRID_FALLOFF`. So a word match
+    reorders near-ties and adds candidates but never lifts a weak match over a clearly better one."""
+    score: dict[int, float] = {}
+    lists: dict[int, list[str]] = {}
+    for name, chunk_ids in ranked.items():
+        weight = D.HYBRID_BONUS.get(name, 0.0)
+        for rank, cid in enumerate(chunk_ids):
+            score[cid] = score.get(cid, cosine(cid)) + weight * D.HYBRID_FALLOFF / (D.HYBRID_FALLOFF + rank)
+            lists.setdefault(cid, []).append(name)
+    return sorted(score, key=lambda c: (-score[c], c)), lists
+
+
+def _cosine_or_floor(ids: np.ndarray, sims: np.ndarray, chunk_id: int) -> float:
+    cos = _cosine(ids, sims, chunk_id)
+    return -1.0 if cos is None else cos
 
 
 def _cosine(ids: np.ndarray, sims: np.ndarray, chunk_id: int) -> float | None:

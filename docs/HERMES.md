@@ -235,16 +235,29 @@ against it.
 
 One function (`quoth.retrieval.retrieve`) ranks vault hits for prefetch's pool and for
 `evidence_bundle`, so the two never rank differently. With `--retrieval hybrid` (opt-in; the
-default `dense` ranks by cosine alone) it fuses four lists by reciprocal rank (RRF, k = 60), each up to 50 deep: BGE-M3 cosine over
-the snapshot's vectors, BM25 over the `unicode61` FTS5 index (title, heading, text), the
-trigram FTS5 index (substrings and inflections), and the *named* list, the chunks of notes the
-query names. `--retrieval dense` ranks by cosine alone (the 0.16 behaviour), for comparison.
+default `dense` ranks by cosine alone) it draws from four lists, each up to 50 deep: BGE-M3
+cosine over the snapshot's vectors, BM25 over the `unicode61` FTS5 index (title, heading,
+text), the trigram FTS5 index (substrings and inflections), and the *named* list, the chunks
+of notes the query names. A hit scores its cosine plus a bonus from each other list that holds
+it (`HYBRID_BONUS`: 0.03 for a word list's top entry, 0.3 for the top entry of the named list, which holds the chunks of every named note,
+half of that at rank 10), so word matches reorder near-ties and a named note outranks
+look-alikes, but a weak word match never passes a clearly better meaning match.
+Dense (cosine alone) is the default; `--retrieval hybrid` opts in.
+
+Hybrid stays opt-in. It finds more answers in the top 10 and injects a few more of them on
+the golden sets, and finds notes the query names by title far more often (on the public bench
+dev split hit@10 .983 to .994, MRR .875 to .874). But on the maintainer's small set of real
+questions its vault MRR is a few points lower than dense's (past the nightly 0.02 tolerance;
+a set that small cannot separate that from noise). Dense stays the default until more real
+questions are labelled and the two are measured again.
 
 - **Cosine stays the gate's input.** Every hit keeps its real cosine, computed from the
   vectors for a hit only the lexical lists found.
 - **The name rule.** A note is *named* when its title (file stem), a frontmatter alias or
-  its vault path appears in the query as a whole phrase of two or more words, or one word of
-  6+ letters or with a digit ("Plan" or "Notes" alone never name a note). A named hit passes
+  its vault path appears in the query as a whole phrase of two or more words, or as one token
+  that mixes letters and digits ("RTX5090", "H100", "qwen3"). A plain word or a bare number
+  never names a note ("Garden", a year): on the golden sets every one-word match named a note other
+  than the answer. A named hit passes
   the cosine floor and gap (gate reason `name`); every other lexical-only hit must clear the
   floor and gap like a dense one. This is what lets an exact name or path reach the block
   when its cosine is low, without letting a stray word match in.
@@ -252,8 +265,8 @@ query names. `--retrieval dense` ranks by cosine alone (the 0.16 behaviour), for
   "yesterday", "this week", "last week", "this month", "last month", "on December 11",
   "11.12.2025", "2026-12-11", and the Russian "сегодня", "вчера", "на этой неделе",
   "11 декабря") adds `DATE_BONUS` (`recall_defaults`, in cosine units) to the ranking score of
-  the chunks of notes written in that range; in hybrid it reaches the fusion through the dense
-  list. A note's date is its validated note date (filename date equal to frontmatter
+  the chunks of notes written in that range; in hybrid it is part of the cosine score the list
+  bonuses are added to. A note's date is its validated note date (filename date equal to frontmatter
   `created`, `quoth.dated`), never an event date or mtime. `via` says `dated`. A date never
   names a note: the gate judges the hit's real cosine like any other, so a date-only question
   ("what did I write yesterday") ranks the day's page near the top of `evidence_bundle`, but
