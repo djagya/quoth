@@ -43,12 +43,15 @@ Without either, it is the time the claim was proposed (`recorded_at`). It is sto
 `recorded_at` (when memory recorded it) and `evidence_locator`, an edit keeps it, and recall
 shows it ("since 2026-12-09"). Earlier releases dated a claim by its acceptance; opening
 such a ledger dates those claims once by when they were proposed (an edit by its original),
-changing nothing else.
+changing nothing else; SQLite's `user_version` marks that it ran (older releases ignore it).
 
 A claim belongs to a **subject**: the claims sharing its `subject_key`, plus any linked by
 `supersedes` (an explicit replacement joins its target's subject, and keeps its own
 `subject_key` when it has one; an edit rewords a value of
-its subject). A subject's current value and past values follow from one source, its accepted
+its subject). Only claims that stand join subjects together: accepted ones the owner has not
+forgotten, and a pending claim the owner's accepted edit rewords. A pending claim's link waits
+for the owner, and a dropped, expired or forgotten claim joins nothing, so removing a
+replacement that linked two subjects leaves each settled on its own. A subject's current value and past values follow from one source, its accepted
 claims ordered by `valid_from`, and are rewritten from it after every change (accept, drop,
 edit, undo):
 

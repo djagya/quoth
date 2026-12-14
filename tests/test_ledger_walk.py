@@ -88,6 +88,7 @@ class Walk:
             core.accept(conn, cid, now=accepted)
             self.key[cid], self.said[cid] = key, said
         conn.execute("UPDATE claims SET valid_from = ? WHERE id = ?", (accepted, cid))  # what 0.19's _accept wrote
+        conn.execute("PRAGMA user_version = 0")  # nor did 0.19 mark the redate as run
 
     def reopen(self):
         before = _rows(self.conn)

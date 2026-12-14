@@ -127,23 +127,27 @@ def open_ledger(path: str | Path) -> sqlite3.Connection:
 
 
 # Claims an older release accepted: its `_accept` set valid_from to the instant of the accept event it
-# wrote beside it, and nothing else wrote valid_from. This release's valid_from is a caller's date (never
-# the instant of a later accept), a copy of one, or recorded_at (then the first wording's date already).
+# wrote beside it, and nothing else wrote valid_from.
 _DATED_BY_ACCEPTANCE = ("SELECT * FROM claims c WHERE EXISTS (SELECT 1 FROM ledger_events e WHERE e.claim_id = c.id"
                         " AND e.action IN ('accepted', 'auto_accepted') AND e.at = c.valid_from)")
+# SQLite's user_version once `_date_by_statement` ran; older releases neither set nor read it.
+_DATED_BY_STATEMENT = 1
 
 
 def _date_by_statement(conn) -> None:
     """Date the claims an older release dated by their acceptance by when the owner said them: when their
     first wording was proposed (an edit carries its original's date, as `edit` does). Only valid_from
-    changes, and a redated claim never matches again. Not a migration, like the indexes."""
-    for row in conn.execute(_DATED_BY_ACCEPTANCE).fetchall():
-        first = row
-        while first["proposer"] == "review_edit" and first["supersedes"] is not None:
-            first = conn.execute("SELECT * FROM claims WHERE id = ?", (first["supersedes"],)).fetchone()
-        if first["recorded_at"] != row["valid_from"]:
-            conn.execute("UPDATE claims SET valid_from = ? WHERE id = ? AND valid_from = ?",
-                         (first["recorded_at"], row["id"], row["valid_from"]))
+    changes. Once per ledger, marked in user_version: not a migration, so the previous release still
+    opens it, and a date a caller gave later is never taken for an acceptance instant."""
+    if conn.execute("PRAGMA user_version").fetchone()[0] >= _DATED_BY_STATEMENT:
+        return
+    with _tx(conn):
+        for row in conn.execute(_DATED_BY_ACCEPTANCE).fetchall():
+            first = row
+            while first["proposer"] == "review_edit" and first["supersedes"] is not None:
+                first = conn.execute("SELECT * FROM claims WHERE id = ?", (first["supersedes"],)).fetchone()
+            conn.execute("UPDATE claims SET valid_from = ? WHERE id = ?", (first["recorded_at"], row["id"]))
+        conn.execute(f"PRAGMA user_version = {_DATED_BY_STATEMENT}")
 
 
 def _statements(sql: str) -> Iterable[str]:

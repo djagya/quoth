@@ -940,7 +940,19 @@ def _accepted_by_0_19(conn, text, said, accepted, *, edit_of=None):
          said)).lastrowid
     conn.execute("INSERT INTO ledger_events(claim_id, action, actor, at) VALUES (?, 'accepted', 'owner', ?)",
                  (cid, accepted))
+    conn.execute("PRAGMA user_version = 0")  # 0.19 never marked the redate as run
     return cid
+
+
+def test_a_caller_date_equal_to_its_acceptance_instant_stays_once_the_redate_ran(tmp_path):
+    conn = core.open_ledger(tmp_path / "ledger.db")
+    cid = _fact(conn, "Works at Ember.", "2026-12-14T10:00:00Z", key="job", auto=False,
+                now="2026-12-14T09:00:00.000Z")["claim"]["id"]
+    core.accept(conn, cid, now="2026-12-14T10:00:00.000Z")  # accepted at the very instant the caller gave
+    conn.close()
+    conn = core.open_ledger(tmp_path / "ledger.db")
+    assert core.get(conn, cid)["valid_from"] == "2026-12-14T10:00:00.000Z"
+    conn.close()
 
 
 def test_a_claim_dated_by_its_acceptance_is_dated_by_when_it_was_said_at_open(tmp_path):
