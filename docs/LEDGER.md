@@ -136,7 +136,8 @@ even without `auto`. The claim stays pending whatever `auto` says, and the resul
 `auto_refused`, when it is a `consent` claim or its subject's current value is one
 (`consent_needs_review`: a consent memory grants permission to act), for `has_history`,
 `same_source` and `same_date` (see "The same fact again"), for `dated_before_named` (it names
-in `supersedes` a claim dated after it: the owner confirms the correction), or, in the sidecar, when the
+in `supersedes` a claim dated after it: the owner confirms the correction), for `date_differs` (the same words
+as a live claim, said true since an earlier day: the owner picks the date), or, in the sidecar, when the
 note is of the explicit recall tier (`private_note`). The sidecar refuses `auto` for a cited
 note without a checked date unless `valid_from` is given (`valid_from_required`). Duplicates
 go through the reconcile below first.

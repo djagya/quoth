@@ -238,7 +238,8 @@ def propose(conn: sqlite3.Connection, *, text: str, kind: str, origin: str, prop
     its subject's current value is `consent` ("consent_needs_review"), or as `_identity` finds
     ("has_history", "same_source"), when its subject's current value has the same date and time
     ("same_date": a tie is never settled by which arrived first; a date-only value ties its whole day), or when it names in `supersedes`
-    a claim dated after it ("dated_before_named": the owner confirms such a correction).
+    a claim dated after it ("dated_before_named": the owner confirms such a correction), or when
+    it restates a live claim's words as true since an earlier day ("date_differs": the owner picks the date).
 
     Returns {decision, claim, closest, auto_accepted}. decision is one of
     add | noop_duplicate | replace_pending | supersede_proposed.
@@ -257,7 +258,7 @@ def propose(conn: sqlite3.Connection, *, text: str, kind: str, origin: str, prop
         raise LedgerRejected("confidence_range")
     valid_from = _valid_from(valid_from, now)
     verified = 0
-    if origin == "owner_statement" or (origin == "owner_note" and (auto or evidence_quote)):
+    if origin == "owner_statement" or (origin == "owner_note" and (auto or evidence_quote and verifier)):
         if not evidence_quote or not evidence_locator:
             raise LedgerRejected("quote_required")
         if verifier is None or not verifier(evidence_locator, evidence_quote):
@@ -269,6 +270,8 @@ def propose(conn: sqlite3.Connection, *, text: str, kind: str, origin: str, prop
         raise LedgerRejected("auto_needs_owner_words")  # inferences and imports always wait
     with _tx(conn):
         same, refused = _identity(conn, normalize(text), evidence_locator, valid_from, subject_key, supersedes)
+        if same is not None and valid_from and _day(valid_from) < _day(same["valid_from"] or same["recorded_at"]):
+            same, refused = None, "date_differs"  # the same words said true since earlier: the owner picks the date
         if same is not None:
             _event(conn, same["id"], "re_proposed", proposer, now, origin=origin)
             return {"decision": "noop_duplicate", "claim": _view(same), "closest": [], "auto_accepted": False}

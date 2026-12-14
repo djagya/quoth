@@ -443,3 +443,13 @@ def test_0004_migrates_stored_identity_values_in_place(tmp_path):
 
 def _by_id(conn):
     return lambda claim_id: core.get(conn, claim_id)
+
+
+def test_cli_records_an_owner_note_with_a_quote_as_pending(tmp_path, capsys):
+    # The CLI has no note snapshot to verify against: a quoted note proposal waits unverified, as before.
+    from quoth.ledger.cli import main
+    db = str(tmp_path / "l.db")
+    assert main(["--ledger", db, "propose", "--origin", "owner_note", "--kind", "taste", "--text", "Ari likes rain.",
+                 "--locator", "ME/Diary.md", "--quote", "I like rain"]) == 0
+    claim = json.loads(capsys.readouterr().out)["claim"]
+    assert claim["review_status"] == "pending"

@@ -135,15 +135,20 @@ class Walk:
                            subject_key=key, valid_from=day, supersedes=sup, auto=rnd.random() < 0.8, now=now)
         after = _rows(self.conn)
         words = normalize(text)
+        at = day if day and "T" in day else "%sT00:00:00.000Z" % day if day else now  # a date is its midnight
+
         if out["decision"] == "noop_duplicate":
             assert len(after) == len(rows), "a no-op stored a claim"
             target = next(r for r in rows if r["id"] == out["claim"]["id"])
             assert _live(rows, target), ("a no-op onto a claim that no longer stands", target)
+            assert next(r for r in after if r["id"] == target["id"])["valid_from"] == target["valid_from"], \
+                ("a no-op changed a date", target)
             return None
         assert len(after) == len(rows) + 1, "a proposal stored no claim, or more than one"
-        assert not any(normalize(r["text"]) == words and _cur(r) and _live(rows, r) for r in rows), \
+        same = [r for r in rows if normalize(r["text"]) == words and _cur(r) and _live(rows, r)]
+        assert not same or any(day and at[:10] < self.date[r["id"]][:10] for r in same), \
             "a live current same fact did not no-op"
-        at = day if day and "T" in day else "%sT00:00:00.000Z" % day if day else now  # a date is its midnight
+        assert not same or out["claim"]["review_status"] == "pending", ("an earlier date the owner never saw was added", same)
         if out["auto_accepted"]:
             history = [r for r in rows if (normalize(r["text"]) == words or r["evidence_locator"] == loc)
                        and not _live(rows, r)]

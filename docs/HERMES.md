@@ -132,7 +132,7 @@ sent, or the cited note's validated writing date), `auto` (add at once, unreview
 the owner's verified words, refused for inferences with `auto_needs_owner_words`; the claim
 stays pending and the result says `auto_refused` for consent (`consent_needs_review`), words or a source
 with a claim that is not a live value (dropped, expired, forgotten or corrected: `has_history`), another value the same source gave the
-same subject at the same instant (compared by day) without `supersedes` (`same_source`), another value of the subject dated at the same instant as its current one, or on the same day when either is only a date (a date is its midnight), without `supersedes` (`same_date`), a `supersedes` naming a claim dated after it (`dated_before_named`) or a note of the explicit recall tier
+same subject at the same instant (compared by day) without `supersedes` (`same_source`), another value of the subject dated at the same instant as its current one, or on the same day when either is only a date (a date is its midnight), without `supersedes` (`same_date`), a `supersedes` naming a claim dated after it (`dated_before_named`), the same words as a live claim said true since an earlier day (`date_differs`) or a note of the explicit recall tier
 (`private_note`); a note without a checked date needs `valid_from`, `valid_from_required`),
 `subject_key` (a stable slot such as `home_city`), `supersedes` (claim id), `confidence`
 (0–1). Returns the reconcile `decision` (`add`, `noop_duplicate`, `replace_pending`,
