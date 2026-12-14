@@ -132,12 +132,11 @@ verify it: an `owner_statement` (the quote is in an owner-authored chat message)
 `owner_note` whose quote lies within one indexed passage of that note in the serving
 snapshot. Inferences and imports with `auto` are refused (`auto_needs_owner_words`); an
 unverified quote is refused (`quote_not_verified`); an `owner_note` with a quote is verified
-even without `auto`. The claim stays pending whatever `auto` says, and the result carries
+even without `auto` when the caller can check notes (the sidecar; the CLI records it unverified). The claim stays pending whatever `auto` says, and the result carries
 `auto_refused`, when it is a `consent` claim or its subject's current value is one
 (`consent_needs_review`: a consent memory grants permission to act), for `has_history`,
 `same_source` and `same_date` (see "The same fact again"), for `dated_before_named` (it names
-in `supersedes` a claim dated after it: the owner confirms the correction), for `date_differs` (the same words
-as a live claim, said true since an earlier day: the owner picks the date), or, in the sidecar, when the
+in `supersedes` a claim dated after it: the owner confirms the correction), or, in the sidecar, when the
 note is of the explicit recall tier (`private_note`). The sidecar refuses `auto` for a cited
 note without a checked date unless `valid_from` is given (`valid_from_required`). Duplicates
 go through the reconcile below first.

@@ -807,7 +807,7 @@ ROUTES = {
     "edit then forget, accepted": (lambda c: _edited(c, True, forget=True), ("wait", "wait", "wait")),
     "live edit": (lambda c: _edited(c, True), ("noop", "wait", "wait")),  # case B
     "undo of an edit": (lambda c: _edited(c, True, undo=True), ("wait", "wait", "wait")),
-    "undo of a reject": (_undone_reject, ("noop", "noop", "date")),  # an earlier date: the owner picks
+    "undo of a reject": (_undone_reject, ("noop", "noop", "noop")),
     "expiry by latest-wins": (_expired, ("wait", "wait", "wait")),
 }
 
@@ -825,8 +825,7 @@ def test_auto_adds_only_when_the_words_and_the_source_have_no_history_but_a_live
         assert out["decision"] == "noop_duplicate" and out["claim"]["id"] == live
         assert conn.execute("SELECT count(*) FROM claims").fetchone()[0] == count
     else:
-        reason = "date_differs" if expected[list(SOURCES).index(source)] == "date" else "has_history"
-        assert out["auto_refused"] == reason and out["claim"]["review_status"] == "pending"
+        assert out["auto_refused"] == "has_history" and out["claim"]["review_status"] == "pending"
 
 
 def test_a_live_same_fact_is_a_no_op(conn):
@@ -1491,19 +1490,6 @@ def test_sidecar_health_counts_unreviewed_memories(app):
     _propose(app, text="Ari lives in Zanzibar.", quote="moved to Quendorf", locator="hermes:tg1:1", auto=True,
              valid_from="2026-09-01", subject_key="city")
     assert app.health()["ledger"]["unreviewed"] == 1
-
-
-@pytest.mark.parametrize("reviewed", [False, True], ids=["auto-added", "owner reviewed"])
-def test_the_same_words_said_true_since_earlier_wait_for_the_owner(conn, reviewed):
-    # Sera adds "Lives in Paris." at the message time; then the owner's "since March" arrives: the
-    # earlier date is not dropped, it waits for the owner beside the value it would redate.
-    paris = _fact(conn, "Lives in Paris.", "2026-12-10T10:00:00Z", key="home_city")["claim"]["id"]
-    if reviewed:
-        core.accept(conn, paris, now=NOW)
-    again = _fact(conn, "Lives in Paris.", "2026-03-01", key="home_city", loc="hermes:tg1:2")
-    assert again["auto_refused"] == "date_differs" and again["claim"]["review_status"] == "pending"
-    assert again["claim"]["valid_from"] == "2026-03-01T00:00:00.000Z"
-    assert core.get(conn, paris)["valid_from"] == "2026-12-10T10:00:00.000Z" and _current_texts(conn) == ["Lives in Paris."]
 
 
 def test_a_later_date_for_the_same_words_is_a_plain_restatement(conn):
