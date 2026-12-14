@@ -178,14 +178,17 @@ def _opt_bool(body: dict, key: str) -> bool | None:
 
 def _now(body: dict) -> datetime | None:
     """`now`, an ISO date or datetime, for a dry run (the eval harness passes a question's
-    `asked_at`): the moment its relative dates resolve against. Live requests use the clock."""
+    `asked_at`): the moment its relative dates resolve against. Live requests use the clock.
+    A moment with an offset is moved into the server's zone, as the live clock is: a UTC
+    capture time just after midnight in Berlin is that Berlin day."""
     raw = _opt_str(body, "now") if body.get("dry_run") else None
     if raw is None:
         return None
     try:
-        return datetime.fromisoformat(raw)
+        when = datetime.fromisoformat(raw)
     except ValueError:
         raise SidecarError("invalid_now") from None
+    return when.astimezone() if when.tzinfo else when
 
 
 def _ids(body: dict, *, single: bool = True) -> list[int]:

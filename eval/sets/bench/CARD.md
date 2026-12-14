@@ -129,8 +129,9 @@ no-memory set.
 - `false_premise` rows count any injection as false, but injecting the note that contradicts
   the premise can help an answerer correct it. Read that reason's rate as "how often the
   gate fires on a contradicted question", not as harm.
-- `context` (follow-ups) and `asked_at` are recorded but `eval run` ignores them: a
-  follow-up is retrieved on its own words, as the sidecar does today.
+- `context` (follow-ups) is recorded but `eval run` ignores it: a follow-up is retrieved
+  on its own words, as the sidecar does today. `asked_at` is the moment a row's relative
+  dates ("last month", "yesterday") resolve against.
 - Temporal questions ("last March", "this August") assume 2026-11-01 (`asked_at`).
 - The split is by topic, so the two splits are not equally hard (dev hit@1 0.82, test 0.91):
   compare a change on the same split, never dev against test.

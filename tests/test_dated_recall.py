@@ -3,8 +3,9 @@
 without a date phrase ranks exactly as before. Synthetic vault, hash-ngram vectors."""
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 import json
+import time
 from zoneinfo import ZoneInfo
 
 import numpy as np
@@ -254,3 +255,15 @@ def test_now_in_a_request_counts_only_in_a_dry_run_and_must_be_iso():
     for bad in ("yesterday", "", 5):
         with pytest.raises(sidecar.SidecarError, match="invalid_now"):
             sidecar._now({"dry_run": True, "now": bad})
+
+
+def test_a_utc_capture_time_resolves_in_the_servers_zone(monkeypatch):
+    """A miss captured at 23:30 UTC on 13 Dec was asked at 00:30 on 14 Dec in Berlin."""
+    monkeypatch.setenv("TZ", "Europe/Berlin")
+    time.tzset()
+    try:
+        now = sidecar._now({"dry_run": True, "now": "2026-12-13T23:30:00+00:00"})
+        assert now.date() == date(2026, 12, 14)
+    finally:
+        monkeypatch.undo()
+        time.tzset()
