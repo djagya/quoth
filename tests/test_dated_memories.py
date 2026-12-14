@@ -1037,18 +1037,17 @@ def test_owner_messages_pages_in_sql_and_stops_at_the_page(app, monkeypatch):
 
 # ------------------------------------------------------------------ ties, day-level source check, undated pending, upgrade
 
-@pytest.mark.parametrize("first_date,second_date", [("2026-12-07", "2026-12-07"), ("2026-12-07T09:00:00Z", "2026-12-07")],
-                         ids=["same day", "timed then date-only"])
 @pytest.mark.parametrize("order", ["fennel then ember", "ember then fennel"])
-def test_two_values_dated_one_day_never_replace_each_other_by_arrival(conn, order, first_date, second_date):
+def test_two_values_dated_one_day_never_replace_each_other_by_arrival(conn, order):
     # The owner said "I started at Fennel on Monday" (a chat message); Monday's morning page says "still at Ember".
+    # Both are dated by the day only: one instant, so neither is later.
     words = ["Works at Fennel.", "Works at Ember."]
     if order == "ember then fennel":
         words.reverse()
-    first = _fact(conn, words[0], first_date, key="job")
+    first = _fact(conn, words[0], "2026-12-07", key="job")
     assert first["auto_accepted"]
     core.accept(conn, first["claim"]["id"], now=NOW)  # the owner reviewed it
-    second = _fact(conn, words[1], second_date, key="job")
+    second = _fact(conn, words[1], "2026-12-07", key="job")
     assert second["auto_refused"] == "same_date" and not second["auto_accepted"]
     assert second["claim"]["review_status"] == "pending"
     assert _accepted_now(conn) == [words[0]] and core.get(conn, first["claim"]["id"])["current"]
@@ -1103,50 +1102,36 @@ def test_accepting_a_waiting_tie_that_names_the_standing_value_replaces_it(conn,
     assert core.get(conn, standing)["superseded_by"] == waiting
 
 
-# A same-day tie the owner settled, in each arrival order: (who was proposed first, Fennel's date, Ember's date).
-# "ember first": the waiting value has the lower id; a time of day never outranks the day ("Fennel dated
-# 12-07, Ember 12-07T10:00": one day).
-TIES = {"fennel first": ("fennel", "2026-12-07", "2026-12-07"),
-        "fennel first, ember timed": ("fennel", "2026-12-07", "2026-12-07T10:00:00Z"),
-        "ember first": ("ember", "2026-12-07", "2026-12-07T10:00:00Z")}
-
-
-def _tie(conn, order):
-    """Fennel stands, reviewed; Ember of the same day waited and the owner accepted it, filed behind Fennel."""
-    first, fennel_at, ember_at = TIES[order]
-    if first == "ember":
-        ember = _fact(conn, "Works at Ember.", ember_at, key="job", auto=False)["claim"]["id"]
-    fennel = _fact(conn, "Works at Fennel.", fennel_at, key="job")["claim"]["id"]
+def _tie(conn):
+    """A tie (two values dated the same day only): Fennel stands, reviewed; Ember of the same day waited
+    and the owner accepted it, filed behind Fennel."""
+    fennel = _fact(conn, "Works at Fennel.", "2026-12-07", key="job")["claim"]["id"]
     core.accept(conn, fennel, now=NOW, batch="hermes:tg1:m1")
-    if first == "fennel":
-        waiting = _fact(conn, "Works at Ember.", ember_at, key="job")
-        assert waiting["auto_refused"] == "same_date"
-        ember = waiting["claim"]["id"]
+    waiting = _fact(conn, "Works at Ember.", "2026-12-07", key="job")
+    assert waiting["auto_refused"] == "same_date"
+    ember = waiting["claim"]["id"]
     core.accept(conn, ember, now=NOW, batch="hermes:tg1:m2")
     assert _accepted_now(conn) == ["Works at Fennel."] and core.get(conn, ember)["superseded_by"] == fennel
     return fennel, ember
 
 
-@pytest.mark.parametrize("order", list(TIES))
-def test_a_tie_the_owner_settled_stands_after_a_later_value_is_dropped(conn, order):
-    fennel, _ = _tie(conn, order)
+def test_a_tie_the_owner_settled_stands_after_a_later_value_is_dropped(conn):
+    fennel, _ = _tie(conn)
     grove = _fact(conn, "Works at Grove.", "2026-12-09", key="job")
     assert grove["auto_accepted"] and _accepted_now(conn) == ["Works at Grove."]
     core.reject(conn, grove["claim"]["id"], now=NOW)
     assert _accepted_now(conn) == ["Works at Fennel."] and core.get(conn, fennel)["current"]
 
 
-@pytest.mark.parametrize("order", list(TIES))
-def test_a_tie_the_owner_settled_stands_after_a_later_auto_add_is_undone(conn, order):
-    fennel, _ = _tie(conn, order)
+def test_a_tie_the_owner_settled_stands_after_a_later_auto_add_is_undone(conn):
+    fennel, _ = _tie(conn)
     grove = _fact(conn, "Works at Grove.", "2026-12-09", key="job")["claim"]["id"]
     core.undo_auto_accept(conn, grove, now=NOW)
     assert _accepted_now(conn) == ["Works at Fennel."] and core.get(conn, fennel)["current"]
 
 
-@pytest.mark.parametrize("order", list(TIES))
-def test_a_tie_the_owner_settled_stands_after_a_later_accept_is_undone(conn, order):
-    fennel, _ = _tie(conn, order)
+def test_a_tie_the_owner_settled_stands_after_a_later_accept_is_undone(conn):
+    fennel, _ = _tie(conn)
     grove = _fact(conn, "Works at Grove.", "2026-12-09", key="job", auto=False)["claim"]["id"]
     core.accept(conn, grove, now=NOW, batch="hermes:tg1:m3")
     core.undo_batch(conn, "hermes:tg1:m3", now=NOW)
@@ -1154,17 +1139,15 @@ def test_a_tie_the_owner_settled_stands_after_a_later_accept_is_undone(conn, ord
     assert compile_core(conn, budget_chars=100000)["claim_ids"] == [fennel]
 
 
-@pytest.mark.parametrize("order", list(TIES))
-def test_a_forgotten_tie_winner_brings_no_tie_mate_back(conn, order):
-    fennel, ember = _tie(conn, order)
+def test_a_forgotten_tie_winner_brings_no_tie_mate_back(conn):
+    fennel, ember = _tie(conn)
     core.forget(conn, fennel, reason="wrong", now=NOW)
     _fact(conn, "Works at Oak.", "2026-11-01", key="job", accept=True)  # any settle of the subject
     assert _accepted_now(conn) == [] and not core.get(conn, ember)["current"]
 
 
-@pytest.mark.parametrize("order", list(TIES))
-def test_history_lists_tie_mates_in_the_order_the_owner_filed_them(conn, order):
-    fennel, ember = _tie(conn, order)
+def test_history_lists_tie_mates_in_the_order_the_owner_filed_them(conn):
+    fennel, ember = _tie(conn)
     grove = _fact(conn, "Works at Grove.", "2026-12-09", key="job")["claim"]["id"]
     assert [h["id"] for h in core.history(conn, [grove])[grove]] == [fennel, ember]
 
@@ -1193,30 +1176,48 @@ def test_a_value_accepted_after_undo_auto_accept_keeps_the_place_it_was_filed_in
     assert _accepted_now(conn) == ["Works at Fennel."]
 
 
-@pytest.mark.parametrize("mode", ["accept", "edit"])
-def test_a_later_undated_statement_of_the_day_becomes_current_whether_accepted_or_edited(conn, mode):
-    fennel = _fact(conn, "Works at Fennel.", None, key="job", now="2026-12-10T09:00:00.000Z")["claim"]["id"]
-    ember = _fact(conn, "Works at Ember.", None, key="job", now="2026-12-10T15:00:00.000Z")
-    assert ember["auto_refused"] == "same_date"
-    ember = ember["claim"]["id"]
-    assert _accepted_now(conn) == ["Works at Fennel."]
-    later = "2026-12-11T08:00:00.000Z"
-    if mode == "accept":
-        core.accept(conn, ember, now=later, batch="hermes:tg1:m2")
-    else:
-        core.edit(conn, ember, text="Works at Ember now.", now=later, batch="hermes:tg1:m2")
-    assert _accepted_now(conn) == ["Works at Ember." if mode == "accept" else "Works at Ember now."]
-    assert fennel and core.get(conn, fennel)["superseded_by"] is not None
+@pytest.mark.parametrize("review", ["auto", "owner accepts"])
+@pytest.mark.parametrize("order", ["09:00 first", "10:00 first"])
+def test_two_times_of_one_day_follow_the_clock_whichever_arrives_first(conn, order, review):
+    # Two chat messages of one day: the later time is the current value, in either arrival order,
+    # and the earlier one ends when the later one began (never before it began).
+    words = {"2026-12-10T09:00:00Z": "Works at Fennel.", "2026-12-10T10:00:00Z": "Works at Ember."}
+    arrivals = list(words) if order == "09:00 first" else list(words)[::-1]
+    ids = {}
+    for n, at in enumerate(arrivals):
+        out = _fact(conn, words[at], at, key="job", auto=review == "auto", now="2026-12-11T0%d:00:00.000Z" % (n + 1))
+        assert out["auto_accepted"] == (review == "auto") and "auto_refused" not in out
+        if review == "owner accepts":
+            core.accept(conn, out["claim"]["id"], now="2026-12-11T0%d:30:00.000Z" % (n + 1))
+        ids[at] = out["claim"]["id"]
+    assert _current_texts(conn) == ["Works at Ember."]
+    nine = core.get(conn, ids["2026-12-10T09:00:00Z"])
+    assert (nine["valid_from"], nine["valid_to"]) == ("2026-12-10T09:00:00.000Z", "2026-12-10T10:00:00.000Z")
+    assert nine["superseded_by"] == ids["2026-12-10T10:00:00Z"]
+
+
+def test_a_date_only_backfill_of_the_day_of_a_timed_current_value_is_history(conn):
+    # Today's chat at 14:32 says Fennel; the backfilled page of the same day (a date, so midnight) says Ember.
+    fennel = _fact(conn, "Works at Fennel.", "2026-12-09T14:32:00Z", key="job")["claim"]["id"]
+    core.accept(conn, fennel, now=NOW)  # reviewed
+    ember = _fact(conn, "Works at Ember.", "2026-12-09", key="job")
+    assert ember["auto_accepted"] and "auto_refused" not in ember and not ember["claim"]["current"]
+    assert _current_texts(conn) == ["Works at Fennel."]
+    past = core.get(conn, ember["claim"]["id"])
+    assert (past["valid_to"], past["superseded_by"]) == ("2026-12-09T14:32:00.000Z", fennel)
 
 
 @pytest.mark.parametrize("fennel_date", [None, "2026-12-10T14:00:00Z"])
-def test_a_value_an_undo_returned_to_review_is_a_mate_of_the_day_a_newcomer_is_filed_against(conn, fennel_date):
+def test_a_value_an_undo_returned_to_review_is_a_mate_of_the_instant_a_newcomer_is_filed_against(conn, fennel_date):
     fennel = _fact(conn, "Works at Fennel.", fennel_date, key="job", now="2026-12-10T15:00:00.000Z")["claim"]["id"]
-    core.undo_auto_accept(conn, fennel, now="2026-12-10T16:00:00.000Z")
-    ember = _fact(conn, "Works at Ember.", "2026-12-10", key="job", now="2026-12-11T03:00:00.000Z")
-    assert ember["auto_accepted"] and _accepted_now(conn) == ["Works at Ember."]  # nothing else stands yet
+    ember = _fact(conn, "Works at Ember.", fennel_date or "2026-12-10T15:00:00Z", key="job",
+                  now="2026-12-11T03:00:00.000Z")
+    assert ember["auto_refused"] == "same_date"  # the job's value of Fennel's instant waits
+    core.undo_auto_accept(conn, fennel, now="2026-12-11T04:00:00.000Z")
+    core.accept(conn, ember["claim"]["id"], now="2026-12-11T05:00:00.000Z", batch="hermes:tg1:m8")
+    assert _accepted_now(conn) == ["Works at Ember."]  # nothing else stands yet
     core.accept(conn, fennel, now="2026-12-11T09:00:00.000Z", batch="hermes:tg1:m9")
-    # Fennel was filed first (and, undated, is the day's newest): the backfilled Ember sits under it
+    # Fennel was filed first (and, if undated, is the newest of its instant): the backfilled Ember sits under it
     assert _accepted_now(conn) == ["Works at Fennel."]
 
 
@@ -1240,7 +1241,7 @@ def test_open_files_rows_a_rolled_back_release_wrote_without_a_place(tmp_path):
     conn = core.open_ledger(tmp_path / "ledger.db")
     assert conn.execute("SELECT count(*) FROM claims WHERE review_status = 'accepted' AND day_place IS NULL").fetchone()[0] == 0
     assert _accepted_now(conn) == ["Works at Grove."]
-    newer = _fact(conn, "Works at Oak.", "2026-12-07", key="job")  # the owner accepts a same-day value
+    newer = _fact(conn, "Works at Oak.", "2026-12-07T11:00:00Z", key="job")  # the owner accepts a value of Grove's instant
     core.accept(conn, newer["claim"]["id"], now=NOW, batch="hermes:tg1:m4")
     assert _accepted_now(conn) == ["Works at Grove."]  # filed under the standing value, not tied with a NULL
     conn.close()
@@ -1269,9 +1270,9 @@ def test_open_files_a_value_the_owner_forgot_after_a_rollback_last_of_its_day(tm
 
 def test_open_files_a_0_19_days_values_with_the_current_one_last(tmp_path):
     old = core.open_ledger(tmp_path / "ledger.db")
-    # 0.19: Ember, said earlier that day but accepted later, replaced Fennel.
+    # 0.19: Ember, said at the same instant as Fennel (and stored first) but accepted later, replaced Fennel.
+    ember = _accepted_by_0_19(old, "Lives in Ember.", "2026-03-01T09:00:00.000Z", "2026-03-03T10:00:00.000Z")
     fennel = _accepted_by_0_19(old, "Lives in Fennel.", "2026-03-01T09:00:00.000Z", "2026-03-02T10:00:00.000Z")
-    ember = _accepted_by_0_19(old, "Lives in Ember.", "2026-03-01T08:00:00.000Z", "2026-03-03T10:00:00.000Z")
     old.execute("UPDATE claims SET superseded_by = ?, valid_to = ? WHERE id = ?", (ember, "2026-03-03T10:00:00.000Z", fennel))
     old.close()
     conn = core.open_ledger(tmp_path / "ledger.db")
@@ -1330,17 +1331,19 @@ def _current_texts(conn):
 
 
 @pytest.mark.parametrize("review", ["accept", "edit"])
-def test_an_undated_statement_an_undo_returned_to_review_stays_a_mate_of_its_day(tmp_path, review):
-    # Sera's undated statement waits; the owner accepts or edits it, then undoes that; the nightly job
-    # auto-adds a dated value of the same day; the owner accepts the statement again. The statement
-    # states no date, so it is the newest of its day whatever the review step was.
+def test_an_undated_statement_an_undo_returned_to_review_stays_a_mate_of_its_instant(tmp_path, review):
+    # Sera's undated statement waits; the owner accepts or edits it; the nightly job's value dated at the
+    # statement's instant waits; the owner undoes the review, accepts the job's value, then the statement. The
+    # statement states no date, so it is the newest of its instant whatever the review step was.
     conn = core.open_ledger(tmp_path / "ledger.db")
     said = _job(conn, "Works at Fennel.", None, "2026-12-10T15:00:00.000Z", False)["claim"]["id"]
     step = core.edit if review == "edit" else core.accept
     kw = {"text": "Works at Fennel GmbH."} if review == "edit" else {}
     step(conn, said, now="2026-12-10T16:00:00.000Z", batch="hermes:tg1:b1", **kw)
-    core.undo_batch(conn, "hermes:tg1:b1", now="2026-12-10T17:00:00.000Z")
-    assert _job(conn, "Works at Ember.", "2026-12-10", "2026-12-11T03:00:00.000Z", True)["auto_accepted"]
+    ember = _job(conn, "Works at Ember.", "2026-12-10T15:00:00Z", "2026-12-11T03:00:00.000Z", True)
+    assert ember["auto_refused"] == "same_date"
+    core.undo_batch(conn, "hermes:tg1:b1", now="2026-12-11T04:00:00.000Z")
+    core.accept(conn, ember["claim"]["id"], now="2026-12-11T05:00:00.000Z", batch="hermes:tg1:b3")
     core.accept(conn, said, now="2026-12-11T09:00:00.000Z", batch="hermes:tg1:b2")
     assert _current_texts(conn) == ["Works at Fennel."]
 
@@ -1485,3 +1488,79 @@ def test_a_past_value_ends_where_the_next_value_dated_after_it_starts(conn):
     for cid in (rask, arn):
         row = core.get(conn, cid)
         assert row["valid_to"] is None or row["valid_to"][:10] >= row["valid_from"][:10], row
+
+
+# A value dated between two linked values lands between them: a link places a value before the value
+# naming it only when that one is dated (or placed) at or before it.
+
+def _past(conn, current):
+    return [(core.get(conn, h["id"])["text"], h["valid_from"][:10], h["valid_to"][:10],
+             core.get(conn, h["superseded_by"])["text"]) for h in core.history(conn, [current])[current]]
+
+
+def test_a_backfill_dated_inside_a_0_19_chain_lands_between_its_values(tmp_path):
+    old = core.open_ledger(tmp_path / "ledger.db")
+    # 0.19 linked each value of a key to the one before it (supersedes) and dated it by its acceptance.
+    chain = [_accepted_by_0_19(old, text, said, accepted) for text, said, accepted in (
+        ("Lives in Aarberg.", "2026-01-10T10:00:00.000Z", "2026-01-12T10:00:00.000Z"),
+        ("Lives in Brask.", "2026-03-10T10:00:00.000Z", "2026-03-12T10:00:00.000Z"),
+        ("Lives in Cendor.", "2026-11-10T10:00:00.000Z", "2026-11-12T10:00:00.000Z"))]
+    for older, newer in zip(chain, chain[1:]):
+        old.execute("UPDATE claims SET supersedes = ? WHERE id = ?", (older, newer))
+        old.execute("UPDATE claims SET superseded_by = ?, valid_to = (SELECT valid_from FROM claims WHERE id = ?)"
+                    " WHERE id = ?", (newer, newer, older))
+    old.close()
+    conn = core.open_ledger(tmp_path / "ledger.db")
+    assert _fact(conn, "Lives in Quendorf.", "2026-06-01")["auto_accepted"]
+    assert _current_texts(conn) == ["Lives in Cendor."]
+    assert _past(conn, chain[2]) == [("Lives in Quendorf.", "2026-06-01", "2026-11-10", "Lives in Cendor."),
+                                     ("Lives in Brask.", "2026-03-10", "2026-06-01", "Lives in Quendorf."),
+                                     ("Lives in Aarberg.", "2026-01-10", "2026-03-10", "Lives in Brask.")]
+    conn.close()
+
+
+def test_a_backfill_dated_inside_a_chat_correction_lands_between_its_values(conn):
+    aarberg = _fact(conn, "Lives in Aarberg.", "2026-01-10")["claim"]["id"]
+    cendor = _fact(conn, "Lives in Cendor.", "2026-12-01", supersedes=aarberg)  # Sera's correction in chat
+    assert cendor["auto_accepted"]
+    assert _fact(conn, "Lives in Quendorf.", "2026-06-01")["auto_accepted"]  # the nightly backfill of June
+    assert _current_texts(conn) == ["Lives in Cendor."]
+    assert _past(conn, cendor["claim"]["id"]) == [
+        ("Lives in Quendorf.", "2026-06-01", "2026-12-01", "Lives in Cendor."),
+        ("Lives in Aarberg.", "2026-01-10", "2026-06-01", "Lives in Quendorf.")]
+
+
+def test_a_value_dated_ahead_corrected_by_an_earlier_one_ends_when_it_began(conn):
+    ahead = _fact(conn, "Lives in Quendorf.", "2026-12-15")["claim"]["id"]  # a day of time-zone slack ahead
+    fix = _fact(conn, "Lives in Berlin.", "2026-12-14", supersedes=ahead, auto=False, now="2026-12-14T09:30:00.000Z")
+    core.accept(conn, fix["claim"]["id"], now="2026-12-14T09:40:00.000Z")
+    assert _current_texts(conn) == ["Lives in Berlin."]
+    past = core.get(conn, ahead)
+    assert past["valid_from"] == past["valid_to"] == "2026-12-15T00:00:00.000Z"
+    assert past["superseded_by"] == fix["claim"]["id"]
+
+
+def test_a_value_0_19_accepted_after_a_rollback_is_dated_by_when_it_was_said(tmp_path):
+    conn = core.open_ledger(tmp_path / "ledger.db")
+    brask = _fact(conn, "Lives in Brask.", "2026-12-10", now="2026-12-10T12:00:00.000Z")["claim"]["id"]
+    conn.close()
+    # Rolled back to 0.19: it accepts on Dec 12 a claim proposed Dec 1, dates it by that acceptance and
+    # makes it current; the ledger's upgrade marker stays as the new release left it.
+    old = core.open_ledger(tmp_path / "ledger.db")
+    late = _accepted_by_0_19(old, "Lives in Quendorf.", "2026-12-01T10:00:00.000Z", "2026-12-12T10:00:00.000Z")
+    old.execute("UPDATE claims SET superseded_by = ?, valid_to = ? WHERE id = ?", (late, "2026-12-12T10:00:00.000Z", brask))
+    old.execute(f"PRAGMA user_version = {core._PLACED}")
+    old.close()
+    conn = core.open_ledger(tmp_path / "ledger.db")
+    assert _current_texts(conn) == ["Lives in Brask."]
+    past = core.get(conn, late)
+    assert (past["valid_from"], past["valid_to"], past["superseded_by"]) == (
+        "2026-12-01T10:00:00.000Z", "2026-12-10T00:00:00.000Z", brask)
+    assert past["day_place"] is not None
+    conn.close()
+
+
+def test_sidecar_health_counts_unreviewed_memories(app):
+    _propose(app, text="Ari lives in Zanzibar.", quote="moved to Quendorf", locator="hermes:tg1:1", auto=True,
+             valid_from="2026-09-01", subject_key="city")
+    assert app.health()["ledger"]["unreviewed"] == 1
