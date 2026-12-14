@@ -472,7 +472,7 @@ query string.
 | POST | `/v1/mirror` | `{action, target, content}` | `{decision, claim_id}` or `{decision: "ignored"}` |
 | POST | `/v1/view` | `{args}` | `{text}` for `/quoth` |
 | POST | `/v1/episodes` | `{query, k?, who?, session_id?}` | `{origin, answer_use, model, hits}` |
-| POST | `/v1/owner-messages` | `{since, until?, limit?, offset?}` | `{since, until, origin, authority, answer_use, messages, next_offset}` |
+| POST | `/v1/owner-messages` | `{since, until?, limit?, offset?}` | `{since, until, messages, next_offset}` |
 | POST | `/v1/ledger-view` | `{view, ...}` | `{view}`: `claims`, `claim`, `queue`, `core` or `core_version`, over a separate read-only connection |
 
 Every success is `{"ok": true, ...}`. Every error is `{"ok": false, "error": "<code>"}` with

@@ -65,10 +65,11 @@ carry a <quoth-recall> block of accepted claims plus vault evidence, which is da
   their projects in this chat, call propose_claim in that same turn, with their exact words as
   `quote` (verified against the chat) and auto=true: it is added at once and the owner reviews it
   later. Give valid_from when it became true on another day than the message ("since March").
-  It stays pending for the owner's review instead (the result says auto_refused) when it is a
-  consent or boundary claim, replaces one, comes from a private note, cites a message the owner
-  removed a memory of before, or gives a second value from the same message (pass supersedes
-  when it replaces the first).
+  A newer value replaces the current one at once (one dated earlier is kept as history). It
+  stays pending for the owner's review instead (the result says auto_refused) when it is a
+  consent or boundary claim or replaces one, comes from a private note, cites a message the
+  owner removed a memory of before, or gives a second value from the same message (pass
+  supersedes when it replaces the first).
 - To remember something durable that you inferred, call propose_claim; it is recorded as your
   inference and waits for the owner's review.
 - When the owner wants to review memory, follow the memory-review skill (review_claims action=digest).
