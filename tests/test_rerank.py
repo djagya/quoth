@@ -543,7 +543,7 @@ def test_only_the_claims_a_turn_serves_are_scored(tmp_path, state_db, monkeypatc
         for cid, text in ((gid, green), (pid, pending)):  # a stale index still holds the pending one
             app.claim_index._vectors[cid] = (text, np.ones(4, dtype=np.float32))
         monkeypatch.setattr(app, "_dense_work",
-                            lambda q, k, k_claims: {"hits": [], "claims": [(pid, 0.9), (gid, 0.8)]})
+                            lambda q, k, k_claims, now=None: {"hits": [], "claims": [(pid, 0.9), (gid, 0.8)]})
         out = app.prefetch({"query": "which tea", "dry_run": True})
         assert green in model.calls and pending not in model.calls
         assert out["claims"] == 1 and green in out["text"]
@@ -689,7 +689,7 @@ def test_a_claim_forgotten_mid_turn_does_not_break_prefetch(tmp_path, state_db, 
             core.accept(app.conn, cid, actor="t")
         app.claim_index._vectors[cid] = (text, np.ones(4, dtype=np.float32))
         monkeypatch.setattr(app, "_dense_work",
-                            lambda q, k, k_claims: {"hits": [dict(h) for h in HITS[:k]], "claims": [(cid, 0.8)]})
+                            lambda q, k, k_claims, now=None: {"hits": [dict(h) for h in HITS[:k]], "claims": [(cid, 0.8)]})
 
         forgotten = []
 
