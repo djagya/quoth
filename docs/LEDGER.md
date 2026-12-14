@@ -72,11 +72,12 @@ final punctuation folded) or the same source (`evidence_locator`), whatever thei
   edits to its last wording): `noop_duplicate`, and nothing is stored. A re-run of a day, or the
   owner saying it again, adds nothing, and a re-run of the words an owner's edit replaced leaves
   the edit standing.
-- **Words or a source the owner removed** (a claim with the same words, or one citing the same
-  source, was dropped, forgotten, or reworded by an edit that was itself removed; any words, any
-  subject): the proposal is stored but stays pending (`auto_refused` = `dropped_by_owner`). Nothing
-  the owner removed comes back unreviewed, from a re-run or from another message. A claim the
-  owner reworded with an edit that is still live does not count as removed.
+- **Words or a source with any other history** (a claim with the same words, or one citing the
+  same source, is not a live value: rejected, expired, forgotten, or a wording an owner's edit
+  replaced, whether or not the edit still stands; any words, any subject): the proposal is stored
+  but stays pending (`auto_refused` = `dropped_by_owner`). Auto adds only when nothing about these
+  words or this source has a history other than a live value; anything else waits for review,
+  from a re-run, another message or a backfill. An owner's correction counts as a removal.
 - **The same source gave the same subject another live value at the same instant**, in other
   words, and the proposal names no `supersedes`: stored, pending (`same_source`). Quoth cannot
   tell a rewording from a second value, so the owner decides; nothing is dropped. With an
