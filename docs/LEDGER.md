@@ -43,10 +43,11 @@ Without either, it is the time the claim was proposed (`recorded_at`). It is sto
 `recorded_at` (when memory recorded it) and `evidence_locator`, an edit keeps it, and recall
 shows it ("since 2026-12-09"). Earlier releases dated a claim by its acceptance; opening
 such a ledger dates those claims once by when they were proposed (an edit by its original),
-then settling each subject it touched by those dates (only `valid_from` and the current and past
-values change); SQLite's `user_version` marks that it ran (older releases ignore it). Joined
-subjects keep one current value: that settle can retire values 0.19 kept current side by side
-where links join them.
+files each day's values in the order they stood (the current one last, in `day_place`, a
+column older releases ignore), then settles each subject it touched by those dates (only
+`valid_from`, `day_place` and the current and past values change); SQLite's `user_version` marks
+that it ran (older releases ignore it). Joined subjects keep one current value: that settle can
+retire values 0.19 kept current side by side where links join them.
 
 A claim belongs to a **subject**: the claims sharing its `subject_key`, plus any linked by
 `supersedes` (an explicit replacement joins its target's subject, and keeps its own
@@ -55,13 +56,20 @@ its subject). Only claims that stand join subjects together: accepted ones the o
 forgotten, and a pending claim the owner's accepted edit rewords. A pending claim's link waits
 for the owner, and a dropped, expired or forgotten claim joins nothing, so removing a
 replacement that linked two subjects leaves each settled on its own. A subject's current value and past values follow from one source, its accepted
-claims ordered by `valid_from`, and are rewritten from it after every change (accept, drop,
-edit, undo):
+claims ordered by the day of `valid_from` (a time of day never outranks the day: "2026-12-09"
+and "2026-12-09T14:32" are one day), then by their place among that day's values, and are
+rewritten from it after every change (accept, drop, edit, undo):
 
 - the newest value is current; each older one is a past value whose `valid_to` is the next
   newer value's `valid_from` and whose `superseded_by` is that value's first wording;
 - an owner's edit rewords a value: the old wording is not a value of its own;
-- a value the owner forgot keeps its place: nothing older comes back, and it is never shown.
+- a value the owner forgot keeps its place: nothing older comes back, and it is never shown;
+- a value's place among its day's values is filed once, when it is accepted (`day_place`), and
+  kept by each of its wordings: last (the newest of the day) when it names one of them in
+  `supersedes`, states no date (the clock dates it, so it is the newest) or the day's last value
+  was forgotten; otherwise first, under the value that stands. Nothing later re-decides it, so
+  dropping or undoing a later value, or forgetting the one that stood, never lets arrival order
+  pick between two values of one day.
 
 So for facts with their own dates, the order in which they arrive, are accepted, dropped or
 undone does not matter: a backfill of old notes after today's chat leaves today's value current
@@ -96,9 +104,9 @@ final punctuation folded) or the same source (`evidence_locator`), whatever thei
 - **Another value of the subject dated the same day as its current value** (any source), and the
   proposal names no `supersedes` for it: stored, pending (`same_date`). Which of two values on one
   day is later is not in the dates, so arrival order never settles it: the owner decides. When
-  the owner accepts it (or edits it, then accepts), the value that stands stays current and the
-  accepted one is kept as history from that day, unless it names the current value in
-  `supersedes` (then it replaces it).
+  the owner accepts it (or edits it, then accepts), it is filed under the value that stands,
+  which stays current, and kept as history from that day, unless it names the current value in
+  `supersedes` (then it is filed last and replaces it).
 - Otherwise it is a new claim (the decisions under "Write-time reconcile").
 
 ## Auto-add

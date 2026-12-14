@@ -621,6 +621,7 @@ def test_an_existing_ledger_gets_the_link_indexes_at_open(tmp_path):
     # An index, not a migration: the ledger still reads as the previous release left it.
     assert [r[0] for r in conn.execute("SELECT version FROM ledger_migrations ORDER BY 1")] == [1, 2, 3, 4]
     assert conn.execute("SELECT text FROM claims").fetchall()[0][0] == "Kept."
+    assert "day_place" in {r[1] for r in conn.execute("PRAGMA table_info(claims)")}  # a column, added in place
     conn.close()
 
 
@@ -1100,6 +1101,85 @@ def test_accepting_a_waiting_tie_that_names_the_standing_value_replaces_it(conn,
         waiting = core.edit(conn, waiting, text="Works at Fennel now.", now=NOW)["id"]
     assert _accepted_now(conn) == [core.get(conn, waiting)["text"]] and core.get(conn, waiting)["current"]
     assert core.get(conn, standing)["superseded_by"] == waiting
+
+
+# A same-day tie the owner settled, in each arrival order: (who was proposed first, Fennel's date, Ember's date).
+# "ember first": the waiting value has the lower id; a time of day never outranks the day ("Fennel dated
+# 12-07, Ember 12-07T10:00": one day).
+TIES = {"fennel first": ("fennel", "2026-12-07", "2026-12-07"),
+        "fennel first, ember timed": ("fennel", "2026-12-07", "2026-12-07T10:00:00Z"),
+        "ember first": ("ember", "2026-12-07", "2026-12-07T10:00:00Z")}
+
+
+def _tie(conn, order):
+    """Fennel stands, reviewed; Ember of the same day waited and the owner accepted it, filed behind Fennel."""
+    first, fennel_at, ember_at = TIES[order]
+    if first == "ember":
+        ember = _fact(conn, "Works at Ember.", ember_at, key="job", auto=False)["claim"]["id"]
+    fennel = _fact(conn, "Works at Fennel.", fennel_at, key="job")["claim"]["id"]
+    core.accept(conn, fennel, now=NOW, batch="hermes:tg1:m1")
+    if first == "fennel":
+        waiting = _fact(conn, "Works at Ember.", ember_at, key="job")
+        assert waiting["auto_refused"] == "same_date"
+        ember = waiting["claim"]["id"]
+    core.accept(conn, ember, now=NOW, batch="hermes:tg1:m2")
+    assert _accepted_now(conn) == ["Works at Fennel."] and core.get(conn, ember)["superseded_by"] == fennel
+    return fennel, ember
+
+
+@pytest.mark.parametrize("order", list(TIES))
+def test_a_tie_the_owner_settled_stands_after_a_later_value_is_dropped(conn, order):
+    fennel, _ = _tie(conn, order)
+    grove = _fact(conn, "Works at Grove.", "2026-12-09", key="job")
+    assert grove["auto_accepted"] and _accepted_now(conn) == ["Works at Grove."]
+    core.reject(conn, grove["claim"]["id"], now=NOW)
+    assert _accepted_now(conn) == ["Works at Fennel."] and core.get(conn, fennel)["current"]
+
+
+@pytest.mark.parametrize("order", list(TIES))
+def test_a_tie_the_owner_settled_stands_after_a_later_auto_add_is_undone(conn, order):
+    fennel, _ = _tie(conn, order)
+    grove = _fact(conn, "Works at Grove.", "2026-12-09", key="job")["claim"]["id"]
+    core.undo_auto_accept(conn, grove, now=NOW)
+    assert _accepted_now(conn) == ["Works at Fennel."] and core.get(conn, fennel)["current"]
+
+
+@pytest.mark.parametrize("order", list(TIES))
+def test_a_tie_the_owner_settled_stands_after_a_later_accept_is_undone(conn, order):
+    fennel, _ = _tie(conn, order)
+    grove = _fact(conn, "Works at Grove.", "2026-12-09", key="job", auto=False)["claim"]["id"]
+    core.accept(conn, grove, now=NOW, batch="hermes:tg1:m3")
+    core.undo_batch(conn, "hermes:tg1:m3", now=NOW)
+    assert _accepted_now(conn) == ["Works at Fennel."]
+    assert compile_core(conn, budget_chars=100000)["claim_ids"] == [fennel]
+
+
+@pytest.mark.parametrize("order", list(TIES))
+def test_a_forgotten_tie_winner_brings_no_tie_mate_back(conn, order):
+    fennel, ember = _tie(conn, order)
+    core.forget(conn, fennel, reason="wrong", now=NOW)
+    _fact(conn, "Works at Oak.", "2026-11-01", key="job", accept=True)  # any settle of the subject
+    assert _accepted_now(conn) == [] and not core.get(conn, ember)["current"]
+
+
+@pytest.mark.parametrize("order", list(TIES))
+def test_history_lists_tie_mates_in_the_order_the_owner_filed_them(conn, order):
+    fennel, ember = _tie(conn, order)
+    grove = _fact(conn, "Works at Grove.", "2026-12-09", key="job")["claim"]["id"]
+    assert [h["id"] for h in core.history(conn, [grove])[grove]] == [fennel, ember]
+
+
+def test_open_files_a_0_19_days_values_with_the_current_one_last(tmp_path):
+    old = core.open_ledger(tmp_path / "ledger.db")
+    # 0.19: Ember, said earlier that day but accepted later, replaced Fennel.
+    fennel = _accepted_by_0_19(old, "Lives in Fennel.", "2026-03-01T09:00:00.000Z", "2026-03-02T10:00:00.000Z")
+    ember = _accepted_by_0_19(old, "Lives in Ember.", "2026-03-01T08:00:00.000Z", "2026-03-03T10:00:00.000Z")
+    old.execute("UPDATE claims SET superseded_by = ?, valid_to = ? WHERE id = ?", (ember, "2026-03-03T10:00:00.000Z", fennel))
+    old.close()
+    conn = core.open_ledger(tmp_path / "ledger.db")
+    assert _accepted_now(conn) == ["Lives in Ember."]
+    assert [h["id"] for h in core.history(conn, [ember])[ember]] == [fennel]
+    conn.close()
 
 
 def test_an_explicit_replacement_on_the_same_day_is_not_a_tie(conn):
