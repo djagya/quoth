@@ -241,7 +241,7 @@ def propose(conn: sqlite3.Connection, *, text: str, kind: str, origin: str, prop
         # Latest-wins collapse: older pending proposals for the key expire; a newer one stays.
         replaced_pending = [r["id"] for r in current if subject_key and r["subject_key"] == subject_key
                             and r["review_status"] == "pending"
-                            and (not valid_from or not r["valid_from"] or valid_from >= r["valid_from"])]
+                            and (not valid_from or valid_from >= (r["valid_from"] or r["recorded_at"]))]
         cur = conn.execute(
             "INSERT INTO claims(text, kind, origin, proposer, subject_key, reason, evidence_quote,"
             " evidence_locator, quote_verified, confidence, scope, supersedes, valid_from, recorded_at)"
@@ -329,7 +329,8 @@ def _values(rows) -> tuple[list[tuple[str, int, sqlite3.Row]], dict[int, sqlite3
 
     A value is an accepted claim no accepted edit rewords: (start, first wording's id, the
     claim), oldest first; `start` is when its first wording became true. `rewordings` maps
-    each reworded claim to the edit that rewords it.
+    each reworded claim to the edit that rewords it. A claim citing the same source and
+    starting at the same instant as the one before it (a re-run with new wording) rewords it.
     """
     accepted = {r["id"]: r for r in rows if r["review_status"] == "accepted"}
     rewordings = {r["supersedes"]: r for r in accepted.values()
@@ -343,7 +344,13 @@ def _values(rows) -> tuple[list[tuple[str, int, sqlite3.Row]], dict[int, sqlite3
             first = accepted[first["supersedes"]]
         values.append((first["valid_from"] or "", first["id"], row))
     values.sort(key=lambda v: (v[0], v[1]))
-    return values, rewordings
+    merged = []
+    for value in values:  # the same source restating a subject at the same instant: the later wording wins
+        if (merged and merged[-1][0] == value[0] and value[2]["evidence_locator"]
+                and merged[-1][2]["evidence_locator"] == value[2]["evidence_locator"]):
+            rewordings[merged.pop()[2]["id"]] = value[2]
+        merged.append(value)
+    return merged, rewordings
 
 
 def _settle(conn, claim_id, actor, now, **detail) -> list[int]:

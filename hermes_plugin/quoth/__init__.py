@@ -96,7 +96,8 @@ PROPOSE_SCHEMA = {
         "the owner reviews it; with auto=true and the owner's verified words (quote, from this chat, "
         "a cited message or a note) it is added at once, unreviewed. Returns the decision (add, "
         "noop_duplicate, replace_pending, supersede_proposed) and the closest existing claims, so you "
-        "can supersede instead of duplicating."),
+        "can supersede instead of duplicating. claim.current=false means the claim was added as "
+        "history: it is dated earlier than the memory that holds now, which stays current."),
     "parameters": {
         "type": "object",
         "properties": {
@@ -245,7 +246,7 @@ OWNER_MESSAGES_SCHEMA = {
         "List what the owner wrote in their chats in a date range, oldest first (their own words, "
         "unreviewed; runtime and injected turns excluded). Each message has a hermes:<session>:<message> "
         "locator and timestamp: to keep a fact from it, call propose_claim with its exact words as quote "
-        "and that locator. Pages with offset (next_offset)."),
+        "and that locator. Pages: pass next_offset back as offset."),
     "parameters": {
         "type": "object",
         "properties": {

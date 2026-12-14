@@ -365,26 +365,32 @@ def owner_messages(state_db: str | Path, since: float, until: float, *, limit: i
     {messages: [{locator, timestamp, text}], next_offset}: what `authored_text` accepts (a user
     turn of a primary chat, never injected, synthetic or runtime text), each with its authored
     payload, so a locator with a quote from its text verifies. Short and repeated messages count.
-    Text over MAX_LISTED_CHARS is cut (`truncated`); `next_offset` is set while more remain.
+    Text over MAX_LISTED_CHARS is cut (`truncated`). `offset` is a position in the day's user
+    rows, not a count of messages: pass `next_offset` back for the next page. SQLite skips to
+    it and the page stops at `limit` messages; `next_offset` is None when no more remain.
     """
     db = sqlite3.connect(f"file:{Path(state_db).resolve()}?mode=ro", uri=True)
     try:
         rows = db.execute(
             "SELECT m.id, m.session_id, m.timestamp, m.content, s.source FROM messages m"
             " JOIN sessions s ON s.id = m.session_id WHERE m.role = 'user' AND (m.active = 1 OR m.compacted = 1)"
-            " AND m.timestamp >= ? AND m.timestamp < ?" + not_injected_sql(db) + " ORDER BY m.timestamp, m.id",
-            (since, until)).fetchall()
+            " AND m.timestamp >= ? AND m.timestamp < ?" + not_injected_sql(db)
+            + " ORDER BY m.timestamp, m.id LIMIT -1 OFFSET ?", (since, until, offset))
+        listed, position, next_offset = [], offset, None
+        for message_id, session_id, ts, content, source in rows:
+            locator, text = f"hermes:{session_id}:{message_id}", _authored(content, str(source))
+            if text is None or not LOCATOR_RE.fullmatch(locator):
+                position += 1
+                continue
+            if len(listed) == limit:  # one more message exists past this page
+                next_offset = position
+                break
+            position += 1
+            item = {"locator": locator, "timestamp": _utc(ts), "text": text[:MAX_LISTED_CHARS]}
+            listed.append(item | ({"truncated": True} if len(text) > MAX_LISTED_CHARS else {}))
     finally:
         db.close()
-    listed = []
-    for message_id, session_id, ts, content, source in rows:
-        locator, text = f"hermes:{session_id}:{message_id}", _authored(content, str(source))
-        if text is not None and LOCATOR_RE.fullmatch(locator):
-            item = {"locator": locator, "timestamp": _utc(ts),
-                    "text": text[:MAX_LISTED_CHARS]}
-            listed.append(item | ({"truncated": True} if len(text) > MAX_LISTED_CHARS else {}))
-    more = len(listed) > offset + limit
-    return {"messages": listed[offset:offset + limit], "next_offset": offset + limit if more else None}
+    return {"messages": listed, "next_offset": next_offset}
 
 
 def find_authored(state_db: str | Path, session_id: str, quote: str, scan: int = 200) -> str | None:

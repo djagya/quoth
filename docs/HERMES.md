@@ -135,7 +135,8 @@ owner dropped before (`dropped_by_owner`) or a note of the explicit recall tier
 (`private_note`); a note without a checked date needs `valid_from`, `valid_from_required`),
 `subject_key` (a stable slot such as `home_city`), `supersedes` (claim id), `confidence`
 (0–1). Returns the reconcile `decision` (`add`, `noop_duplicate`, `replace_pending`,
-`supersede_proposed`), `auto_accepted`, the claim (with `valid_from`) and up
+`supersede_proposed`), `auto_accepted`, the claim (with `valid_from`; `current` is false when it was added as history, dated earlier
+than the memory that holds now) and up
 to 3 `closest` claims. Kinds: `identity`, `preference`,
 `consent`, `correction`, `environment`, `person`, `taste`, `project_state`, `episode`,
 `pointer`. See [LEDGER.md](LEDGER.md).
@@ -186,7 +187,7 @@ default, or `owner`). Returns `{origin, answer_use, model, hits}`; each hit has 
 (`hermes:<session>:<message>`), `session_id`, `message_id`, `timestamp`, `score` and `text`.
 
 **`owner_messages`**: `since` (`YYYY-MM-DD` or an ISO time, UTC), `until` (exclusive; default
-a day after `since`), `limit` (1–50, default 20), `offset`. Lists the owner's messages
+a day after `since`), `limit` (1–50, default 20), `offset` (a position in the range: pass `next_offset` back). Lists the owner's messages
 written in that range, oldest first, read from Hermes `state.db` with the quote check's rules:
 `{since, until, messages, next_offset}`, each message `{locator, timestamp, text}` (the
 authored text, cut at 4,000 characters, `truncated` when cut). Runtime, injected and

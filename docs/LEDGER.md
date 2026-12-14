@@ -51,13 +51,16 @@ edit, undo):
 
 - the newest value is current; each older one is a past value whose `valid_to` is the next
   newer value's `valid_from` and whose `superseded_by` is that value's first wording;
-- an owner's edit rewords a value: the old wording is not a value of its own;
+- an owner's edit rewords a value: the old wording is not a value of its own; so does a later
+  claim that cites the same source (`evidence_locator`) and starts at the same instant (a
+  re-run with new wording), so a re-run leaves no zero-length past value;
 - a value the owner forgot keeps its place: nothing older comes back, and it is never shown.
 
 So the order in which facts arrive, are accepted, dropped or undone does not matter: a
 backfill of old notes after today's chat leaves today's value current and files the old ones
 under it by date, and when the current value leaves memory, the newest remaining one stands.
-An earlier-dated proposal never expires a later-dated pending one with the same key.
+An earlier-dated proposal never expires a later-dated pending one with the same key (a
+pending claim without a date counts as dated when it was recorded).
 
 ## Auto-add
 

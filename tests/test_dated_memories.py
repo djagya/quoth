@@ -546,8 +546,8 @@ def test_owner_messages_lists_the_owners_words_by_date_in_pages(app):
     first = app.owner_messages({"since": "2025-12-06", "until": "2025-12-09", "limit": 2})
     assert [m["locator"] for m in first["messages"]] == ["hermes:tg1:1", "hermes:tg2:3"]
     assert first["messages"][0]["text"] == "I moved to Quendorf at the start of March."
-    assert first["next_offset"] == 2
-    rest = app.owner_messages({"since": "2025-12-06", "until": "2025-12-09", "limit": 2, "offset": 2})
+    assert first["next_offset"] is not None
+    rest = app.owner_messages({"since": "2025-12-06", "until": "2025-12-09", "limit": 2, "offset": first["next_offset"]})
     assert [m["locator"] for m in rest["messages"]] == ["hermes:tg2:6"] and rest["next_offset"] is None
     # Runtime and injected turns and the assistant's words are never listed; every locator verifies.
     verify = StateDbVerifier(app.state_db)
@@ -582,3 +582,116 @@ def test_the_nightly_job_flow_through_the_plugin(app, monkeypatch, tmp_path):
         server.shutdown()
         server.server_close()
         shutil.rmtree(short, ignore_errors=True)
+
+
+# ------------------------------------------------------------------ r4 fixes
+
+def _plan(conn, sql, *args):
+    return " | ".join(r[3] for r in conn.execute("EXPLAIN QUERY PLAN " + sql, args))
+
+
+def test_the_changed_claim_checks_look_replacements_up_by_index(conn):
+    # `_CHANGED` asks, per accepted claim, whether an edit replaced it: that must not scan `claims`.
+    for sql in (f"SELECT * FROM claims WHERE {core._UNREVIEWED}",
+                f"SELECT text FROM claims WHERE review_status = 'rejected' OR (review_status = 'accepted'"
+                f" AND {core._CHANGED})"):
+        plan = _plan(conn, sql)
+        assert "USING INDEX claims_supersedes" in plan or "USING COVERING INDEX claims_supersedes" in plan, plan
+        assert "SCAN e" not in plan, plan
+
+
+def test_an_existing_ledger_gets_the_link_indexes_at_open(tmp_path):
+    path = tmp_path / "old.db"
+    old = sqlite3.connect(path, isolation_level=None)
+    old.execute("CREATE TABLE ledger_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL,"
+                " applied_at TEXT NOT NULL DEFAULT 'x')")
+    for version, name, sql in core._migrations()[:4]:  # a ledger as 0.19 left it
+        for statement in core._statements(sql):
+            old.execute(statement)
+        old.execute("INSERT INTO ledger_migrations(version, name) VALUES (?, ?)", (version, name))
+    old.execute("INSERT INTO claims(id, text, kind, origin, proposer) VALUES (1, 'Kept.', 'identity', 'owner_note', 'job')")
+    old.close()
+    conn = core.open_ledger(path)
+    names = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'index'")}
+    assert {"claims_supersedes", "claims_superseded_by"} <= names
+    assert conn.execute("SELECT text FROM claims").fetchall()[0][0] == "Kept."
+    conn.close()
+
+
+def test_auto_propose_health_and_digest_do_not_scan_per_claim(conn):
+    # 3,000 unreviewed auto claims. Counts SQLite VM steps (deterministic), not seconds: without the
+    # indexes each of these runs ~54 million steps, with them well under 1 million.
+    conn.executemany(
+        "INSERT INTO claims(text, kind, origin, proposer, review_status, auto_accepted, valid_from, recorded_at,"
+        " evidence_quote, evidence_locator, quote_verified, subject_key)"
+        " VALUES (?, 'identity', 'owner_statement', 'job', 'accepted', 1, ?, ?, 'quoted words', ?, 1, ?)",
+        [(f"Fact number {i}.", "2026-01-01T00:00:00.000Z", NOW, f"hermes:s:{i}", f"k{i}") for i in range(3000)])
+    steps = [0]
+
+    def tick():
+        steps[0] += 1
+    conn.set_progress_handler(tick, 1000)
+    out = _fact(conn, "A brand new fact.", "2026-02-01", key="fresh")
+    health, digest = core.health(conn), core.unreviewed(conn)
+    conn.set_progress_handler(None, 0)
+    assert out["auto_accepted"] and health["unreviewed"] == 3001 and len(digest) == 3001
+    assert steps[0] * 1000 < 5_000_000, steps[0] * 1000
+
+
+def test_a_rerun_with_new_wording_from_the_same_source_leaves_no_zero_length_past_value(conn):
+    first = _fact(conn, "Lives in Brask.", "2026-12-09")["claim"]["id"]
+    again = _fact(conn, "Ari lives in Brask.", "2026-12-09")["claim"]["id"]
+    assert core.history(conn, [again]) == {}  # no "previously" row dated the same instant
+    assert core.get(conn, again)["current"] and not core.get(conn, first)["current"]
+    assert core.get(conn, first)["superseded_by"] == again
+    core.reject(conn, again, now=NOW)  # the owner drops the new wording: the first one stands again
+    assert core.get(conn, first)["current"]
+    # Another source stating another value at the same instant is a real past value, not a rewording.
+    other = core.propose(conn, text="Lives in Quendorf.", kind="identity", origin="owner_statement",
+                         proposer="job", evidence_quote="quoted words", evidence_locator="hermes:tg9:4",
+                         verifier=lambda loc, q: True, subject_key="city", valid_from="2026-12-09", auto=True,
+                         now=NOW)["claim"]["id"]
+    assert [p["id"] for p in core.history(conn, [other])[other]] == [first]
+
+
+def test_an_older_dated_proposal_does_not_expire_an_undated_pending_claim(conn):
+    undated = _fact(conn, "Works at Ember.", None, key="job", auto=False, now="2026-12-01T10:00:00.000Z")["claim"]["id"]
+    assert core.get(conn, undated)["valid_from"] is None
+    older = _fact(conn, "Works at Quill.", "2026-02-01", key="job", auto=False, now="2026-12-02T10:00:00.000Z")
+    assert older["decision"] == "add" and core.get(conn, undated)["review_status"] == "pending"
+    newer = _fact(conn, "Works at Forge.", "2026-12-10", key="job", auto=False, now="2026-12-11T10:00:00.000Z")
+    assert newer["decision"] == "replace_pending" and core.get(conn, undated)["review_status"] == "expired"
+
+
+def test_a_value_dated_earlier_than_the_current_one_says_it_landed_as_history(app, monkeypatch):
+    _propose(app, text="Ari lives in Zanzibar.", quote="moved to Quendorf", locator="hermes:tg1:1", auto=True,
+             valid_from="2026-09-01", subject_key="city")
+    late = _propose(app, text="Ari lived in Brask.", quote="moved to Quendorf", locator="hermes:tg1:1", auto=True,
+                    valid_from="2026-02-01", subject_key="city")
+    assert late["decision"] == "supersede_proposed" and late["claim"]["review_status"] == "accepted"
+    assert late["claim"]["current"] is False
+    newer = _propose(app, text="Ari lives in Ostrava.", quote="moved to Quendorf", locator="hermes:tg1:1", auto=True,
+                     valid_from="2026-11-01", subject_key="city")
+    assert newer["claim"]["current"] is True
+    plugin = _load_plugin(monkeypatch, REPO / "hermes_plugin" / "quoth")
+    assert "claim.current=false" in plugin.PROPOSE_SCHEMA["description"]
+
+
+def test_owner_messages_pages_in_sql_and_stops_at_the_page(app, monkeypatch):
+    seen = []
+    real = sqlite3.connect
+
+    def spy(*a, **kw):
+        c = real(*a, **kw)
+        c.set_trace_callback(seen.append)
+        return c
+    monkeypatch.setattr("quoth.ledger.authored.sqlite3.connect", spy)
+    pages, offset = [], 0
+    while offset is not None:
+        page = app.owner_messages({"since": "2025-12-06", "until": "2025-12-09", "limit": 1, "offset": offset})
+        pages.append([m["locator"] for m in page["messages"]])
+        offset = page["next_offset"]
+    assert pages == [["hermes:tg1:1"], ["hermes:tg2:3"], ["hermes:tg2:6"]]  # runtime and injected rows skipped
+    assert any("LIMIT -1 OFFSET" in q for q in seen)
+    past_the_end = app.owner_messages({"since": "2025-12-06", "until": "2025-12-09", "offset": 100})
+    assert past_the_end["messages"] == [] and past_the_end["next_offset"] is None

@@ -217,7 +217,7 @@ def _claim_view(c: dict) -> dict:
     return {k: c[k] for k in ("id", "text", "kind", "origin", "authority", "review_status",
                               "auto_accepted", "reviewed_at", "recorded_at", "valid_from", "valid_to",
                               "reason", "supersedes", "superseded_by", "evidence_locator",
-                              "quote_verified", "confidence") if k in c}
+                              "quote_verified", "confidence", "current") if k in c}
 
 
 class Quoth:
