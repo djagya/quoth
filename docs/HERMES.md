@@ -189,7 +189,7 @@ default, or `owner`). Returns `{origin, answer_use, model, hits}`; each hit has 
 a day after `since`), `limit` (1–50, default 20), `offset`. Lists the owner's messages
 written in that range, oldest first, read from Hermes `state.db` with the quote check's rules:
 `{since, until, messages, next_offset}`, each message `{locator, timestamp, text}` (the
-authored text, capped at 4,000 characters, `truncated` when cut). Runtime, injected and
+authored text, cut at 4,000 characters, `truncated` when cut). Runtime, injected and
 synthetic turns never appear; short and repeated messages do, at once. A quote copied from a
 message's text with its `locator` passes `propose_claim`'s check. Needs `state.db`
 (`503 state_db_unconfigured` without it); read-only. This is how a nightly job in

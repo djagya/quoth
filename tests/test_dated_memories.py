@@ -314,14 +314,6 @@ def test_an_auto_claim_never_replaces_a_consent_memory(conn):
     assert _assert_one_timeline(conn, "share") == [consent]
 
 
-def test_a_rewording_on_the_same_date_is_no_past_value(conn):
-    old = _fact(conn, "Lives in Brask.", "2026-01-01")["claim"]["id"]
-    _fact(conn, "Lives in Quendorf.", "2026-12-09")
-    rerun = _fact(conn, "Lives in Quendorf, by the river.", "2026-12-09")["claim"]["id"]
-    assert _standing(conn) == [rerun]
-    assert [(p["id"], p["valid_to"][:10]) for p in core.history(conn, [rerun])[rerun]] == [(old, "2026-12-09")]
-
-
 def test_consent_is_never_auto_added(conn):
     out = _fact(conn, "Never share Ari's address.", kind="consent", key=None)
     assert out["auto_accepted"] is False and out["auto_refused"] == "consent_needs_review"

@@ -1192,9 +1192,8 @@ def history(conn, claim_ids: Iterable[int]) -> dict[int, list[dict]]:
 
     The values of the claim's subject dated before it (`_values`, the source `_settle` uses):
     an owner's edit rewords a value, so its old wordings are not past values of their own and
-    the value starts when its first wording did; forgotten values, and values that ended the
-    moment they began (a same-date rewording by a re-run), are left out. Each past value is the
-    claim's view (its latest wording) plus `valid_from`, `valid_to`, `superseded_by` (the next
+    the value starts when its first wording did; forgotten values are left out. Each past value
+    is the claim's view (its latest wording) plus `valid_from`, `valid_to`, `superseded_by` (the next
     newer value's first wording) and `history_of` (the current claim asked about). Claims that
     are not accepted and current get no entry. Read-only.
     """
@@ -1207,8 +1206,7 @@ def history(conn, claim_ids: Iterable[int]) -> dict[int, list[dict]]:
         before = next(i for i, v in enumerate(values) if v[2]["id"] == anchor)
         past = [_view(row) | {"valid_from": start, "valid_to": row["valid_to"], "superseded_by": row["superseded_by"],
                               "history_of": anchor, "current": False}
-                for start, _, row in reversed(values[:before])
-                if not row["forgotten"] and start != row["valid_to"]][:MAX_HISTORY_STEPS]
+                for start, _, row in reversed(values[:before]) if not row["forgotten"]][:MAX_HISTORY_STEPS]
         if past:
             out[anchor] = past
     return out
