@@ -8,12 +8,13 @@ latest one not after today (11 December asked on 5 January is last year's). Week
 Monday. A query that names two different dates, or a span of days ("from 1 to 5 December",
 "с 1 по 5 декабря"), names none: guessing which one was meant would nudge the wrong notes.
 
-Numbers that merely look like dates are not dates: a bare "11.12" (no year) is never read
-("Ubuntu 22.04", "12.05 EUR"), only "11.12.2025" and "2025-12-11"; four digits after a day
-and month are its year, and one outside 1990..2100 makes it no date ("born 12 May 1985");
-"may" is the month only as "May" or after "on"/"in". A misread costs little: recall only
-adds a small bonus to the notes written on the date (`quoth.retrieval`), so "5 мая 2000
-рублей" read as 5 May 2000 matches no note.
+Numbers that merely look like dates are not dates: a bare "11.12" is read only as two digits,
+a dot and two digits, alone ("Python 3.12", "1.5 hours", "2.10.12", "0.19.2" are not); four
+digits after a day and month are its year, and one outside 1990..2100 makes it no date
+("born 12 May 1985"); "may" is the month only as "May" or after "on"/"in". A misread costs
+little: recall only adds a small bonus to the notes written on the date (`quoth.retrieval`),
+so "5 мая 2000 рублей" read as 5 May 2000 matches no note, and "Ubuntu 22.04" or "12.05 EUR"
+read as a day and month nudge the notes of that day.
 """
 from __future__ import annotations
 
@@ -36,6 +37,7 @@ _ON = r"(?P<on>\b(?:on|in)\s+)?"  # "on 3 may": the only way a lowercase "may" i
 _EXPLICIT = [re.compile(p, re.I) for p in (
     rf"(?<![\d.-])(?P<year>{_Y})-(?P<month>\d{{2}})-(?P<day>\d{{2}})(?!\d)",             # 2026-12-11
     rf"(?<![\d.,])(?P<day>\d{{1,2}})\.(?P<month>\d{{1,2}})\.(?P<year>{_Y})(?![\d]|\.\d)",  # 11.12.2026
+    rf"(?<![\d.,])(?P<day>\d{{2}})\.(?P<month>\d{{2}})(?!\d|\.\d)",                    # 11.12
     rf"{_ON}\b{_DAY}\s+(?P<mon>{_EN}|{_RU})\.?(?!\w){_YEAR}",                              # 11 декабря
     # Month first in English only: in Russian "декабря 07" is the date's tail and a time.
     rf"{_ON}\b(?P<mon>{_EN})(?P<dot>\.)?\s+{_DAY}(?!\w){_YEAR}",                            # December 11
@@ -66,10 +68,10 @@ _RELATIVE = [(re.compile(p, re.I), fn) for p, fn in (
     (r"\bthis\s+month\b|\bэт(?:ом|от)\s+месяц\w*", lambda t: _month(t, 0)),
     (r"\blast\s+month\b|\bпрошл(?:ом|ый)\s+месяц\w*", lambda t: _month(t, 1)),
 )]
-# Two days and one month ("1-5 December", "с 1 по 5 декабря", "December 1 to 5"): a span, no date.
+# Two days and one month ("1-5 December", "с 1 по 5 декабря", "December 1 to 5", "Dec 1 to Dec 5"): a span, no date.
 _M = _EN.replace("|may|", "|(?-i:May)|")  # "steps 1 and 2 may differ" is no span
 _SPAN = re.compile(rf"\b\d{{1,2}}(?:st|nd|rd|th|-го)?\s*(?:-|–|—|to|till|until|and|по|до|и)\s*{_DAY}\s+(?:{_M}|{_RU})(?!\w)"
-                   rf"|\b(?:{_M})\.?\s+\d{{1,2}}(?:st|nd|rd|th)?\s*(?:-|–|—|to|till|until|and)\s*\d{{1,2}}\b", re.I)
+                   rf"|\b(?:{_M})\.?\s+\d{{1,2}}(?:st|nd|rd|th)?\s*(?:-|–|—|to|till|until|and)\s*(?:(?:{_M})\.?\s+)?\d{{1,2}}\b", re.I)
 # Written without a dot, these are also first names ("ask Jan 3 questions"): a date only at the end or before punctuation.
 _SHORT = {"jan", "feb", "mar", "apr", "jun", "jul", "aug", "sep", "sept", "oct", "nov", "dec"}
 
@@ -80,7 +82,7 @@ def _explicit(m: re.Match, today: date) -> date | None:
     key = mon.casefold() if mon else None  # casefold: re.I matches "ſept" as "sept"
     if key == "may" and mon != "May" and not g["on"]:
         return None  # "2 may differ", "step 1 may fail"
-    if mon and "dot" in g and not g["dot"] and key in _SHORT and re.match(r"\s*\w", m.string[m.end():]):
+    if mon and "dot" in g and not g["dot"] and not g["on"] and key in _SHORT and re.match(r"\s*\w", m.string[m.end():]):
         return None  # month first only
     month = int(g["month"]) if g.get("month") else _MONTHS[key[:3]]
 

@@ -33,6 +33,10 @@ D = date
     # explicit, no year: the latest such date not after today
     ("what did I write on December 11", (D(2026, 12, 11), D(2026, 12, 11))),
     ("on Dec. 11th", (D(2026, 12, 11), D(2026, 12, 11))),
+    # a short month is a name before a word ("ask Jan 3 questions"), but after "on" it is the month
+    ("on Dec 11 meeting", (D(2026, 12, 11), D(2026, 12, 11))),
+    ("on dec 11 what happened", (D(2026, 12, 11), D(2026, 12, 11))),
+    ("in Nov 5 we met", (D(2026, 11, 5), D(2026, 11, 5))),
     ("11 December", (D(2026, 12, 11), D(2026, 12, 11))),
     ("on December 20", (D(2026, 12, 20), D(2026, 12, 20))),  # at most a month ahead: upcoming
     ("on January 20", (D(2026, 1, 20), D(2026, 1, 20))),     # further ahead: the past one
@@ -53,6 +57,17 @@ D = date
     ("что я писал 11 декабря", (D(2026, 12, 11), D(2026, 12, 11))),
     ("11-го декабря", (D(2026, 12, 11), D(2026, 12, 11))),
     ("3 мая", (D(2026, 5, 3), D(2026, 5, 3))),
+    # a bare dd.mm: two digits, a dot and two digits, alone
+    ("что было 11.12", (D(2026, 12, 11), D(2026, 12, 11))),
+    ("what happened on 11.12", (D(2026, 12, 11), D(2026, 12, 11))),
+    ("на 11.12", (D(2026, 12, 11), D(2026, 12, 11))),
+    ("на 11.12 была заметка", (D(2026, 12, 11), D(2026, 12, 11))),
+    ("what did I write on 11.12.", (D(2026, 12, 11), D(2026, 12, 11))),  # a full stop after it ends the sentence
+    ("on 20.12", (D(2026, 12, 20), D(2026, 12, 20))),  # upcoming
+    # a number that looks like one may be read as a date: it only nudges the notes of that day
+    ("price 12.05 EUR", (D(2026, 5, 12), D(2026, 5, 12))),
+    ("Ubuntu 22.04", (D(2026, 4, 22), D(2026, 4, 22))),
+    ("встреча в 10.05", (D(2026, 5, 10), D(2026, 5, 10))),
     # explicit with a year
     ("December 11, 2025", (D(2025, 12, 11), D(2025, 12, 11))),
     ("11 декабря 2025 года", (D(2025, 12, 11), D(2025, 12, 11))),
@@ -85,13 +100,9 @@ def test_a_date_phrase_resolves_to_its_range(query, expected):
     "decide on 5 marks",
     "неделя отдыха",                  # a week, but not "this" or "last" one
     # numbers that look like dates: versions, prices, times
-    "how did I set up Ubuntu 22.04", "what changed in Ubuntu 24.04", "macOS 15.10 bug",
-    "macOS 14.10 update broke wifi", "upgrade node 20.11", "paid 15.03 euro for the taxi", "price 12.05 EUR",
-    "I paid 12.05 for lunch", "встреча в 10.05", "в 09.05 встреча", "в 12.10 созвон", "версия 12.10",
-    "version 2.10.12", "Next.js 14.2.25 CVE", "Ruby 3.3.10", "11.12", "11.12.99", "5.3.25",
-    # a bare day.month is never read, even after a preposition (it was, before r4: these accept less)
-    "on 11.12", "на 11.12 была заметка", "on 22.04 Ubuntu", "price of 12.05 EUR", "cost of 15.03 euro",
-    "за 12.10 евро",
+    "version 2.10.12", "Next.js 14.2.25 CVE", "Ruby 3.3.10", "11.12.99", "5.3.25", "Ubuntu 22.04.1", "quoth 0.19.2 and 11.12.2150",
+    "Python 3.12", "node 8.1 and 2.5",  # one-digit parts: versions, amounts
+    "12.99 EUR", "15.13",  # no month 99 or 13
     # "may" the verb and "Jan" the name
     "maybe 3 may be enough", "may 5 people join?", "option 2 may be cheaper", "step 1 may fail",
     "the 2 may differ", "we may 3D print it", "ask Jan 3 questions",
@@ -105,6 +116,9 @@ def test_a_date_phrase_resolves_to_its_range(query, expected):
     # a span of days names no single date
     "from 1 to 5 December", "с 1 по 5 декабря", "1-5 December", "1–5 декабря", "December 1 to 5",
     "between 3 and 4 May", "from Dec. 1 to 5",
+    # month first, the month repeated before the second day
+    "from Dec 1 to Dec 5", "Dec 1 to Dec 5", "between Dec 1 and Dec 5", "from December 1 to December 5",
+    "Dec. 1 - Dec. 5",
     "",
 ])
 def test_no_date_phrase_resolves_to_none(query):
@@ -132,4 +146,3 @@ def test_week_and_month_edges():
     assert span("on January 10", datetime(2026, 12, 28, tzinfo=BERLIN)) == (D(2027, 1, 10), D(2027, 1, 10))
     assert span("29 февраля", NOW) == (D(2024, 2, 29), D(2024, 2, 29))  # the latest that exists
     assert span("last week", new_year) == (D(2026, 12, 21), D(2026, 12, 27))
-
