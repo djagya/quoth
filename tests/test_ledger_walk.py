@@ -106,15 +106,15 @@ class Walk:
         return before
 
     def upgrade(self):
-        """Open the ledger 0.19 left: each day's values are filed in the order they stood, the current one last."""
+        """Open the ledger 0.19 left: the values of each instant are filed in the order they stood, the current one last."""
         by_id = {r["id"]: r for r in self.reopen()}
         reworded = {old for e, old in self.edit_of.items() if by_id[e]["review_status"] == "accepted"}
         for members in self.subjects(by_id, reworded):
             values = [c for c in members if by_id[c]["review_status"] == "accepted" and c not in reworded]
-            stood = sorted(values, key=lambda c: (_cur(by_id[c]), self.date[c][:10], self.date[c], self.root(c)))
+            stood = sorted(values, key=lambda c: (_cur(by_id[c]), self.date[c], self.root(c)))
             for i, lo in enumerate(stood):
                 for hi in stood[i + 1:]:
-                    if self.date[lo][:10] == self.date[hi][:10]:
+                    if self.date[lo] == self.date[hi]:
                         self.over.add((self.root(hi), self.root(lo)))
                 self.filed.setdefault(self.root(lo), len(self.filed))
 
@@ -138,18 +138,19 @@ class Walk:
         assert len(after) == len(rows) + 1, "a proposal stored no claim, or more than one"
         assert not any(normalize(r["text"]) == words and _cur(r) and _live(rows, r) for r in rows), \
             "a live current same fact did not no-op"
+        at = day if day and "T" in day else "%sT00:00:00.000Z" % day if day else now  # a date is its midnight
         if out["auto_accepted"]:
             history = [r for r in rows if (normalize(r["text"]) == words or r["evidence_locator"] == loc)
                        and not _live(rows, r)]
             assert not history, ("auto-added words or a source with a history", history)
             assert out["claim"]["reviewed_at"] is None
-            if key and sup is None:  # a tie is never settled by arrival: a value of the day waits for review
+            if key and sup is None:  # a tie is never settled by arrival: a value of the instant waits for review
                 tied = [r["id"] for r in rows if r["review_status"] == "accepted" and _cur(r)
-                        and self.key.get(r["id"]) == key and self.date[r["id"]][:10] == (day or now)[:10]]
-                assert not tied, ("auto-added on the day of the subject's current value", tied)
+                        and self.key.get(r["id"]) == key and self.date[r["id"]] == at]
+                assert not tied, ("auto-added at the instant of the subject's current value", tied)
         cid = out["claim"]["id"]
         self.key[cid] = key if key or sup is None else self.key.get(sup)
-        self.sup[cid], self.date[cid] = sup, day if day and "T" in day else "%sT00:00:00.000Z" % day if day else now
+        self.sup[cid], self.date[cid] = sup, at
         if day in (None, now):  # a time equal to the instant it was recorded cannot be told from no date
             self.undated.add(cid)
         if out["auto_accepted"]:
@@ -166,12 +167,12 @@ class Walk:
             if op == "propsup" and not current:
                 return
             self.propose(rows, rnd.choice(current) if op == "propsup" else None)
-        elif op == "tie":  # another value on the day of a current one (a date or a time of it); the owner accepts it
+        elif op == "tie":  # another value of a current one's instant, or of its day (midnight, 10:00); the owner accepts it
             ids = [r["id"] for r in rows if r["review_status"] == "accepted" and _cur(r) and self.key.get(r["id"])]
             if ids:
                 target = rnd.choice(ids)
-                cid = self.propose(rows, None, self.date[target][:10] + rnd.choice(["", "T10:00:00.000Z"]),
-                                   self.key[target])
+                at = self.date[target]
+                cid = self.propose(rows, None, rnd.choice([at, at[:10], at[:10] + "T10:00:00.000Z"]), self.key[target])
                 if cid is not None and core.get(conn, cid)["review_status"] == "pending":
                     self.batches.append(batch := "hermes:tg1:b%d" % len(self.batches))
                     core.accept(conn, cid, now=self.now(), batch=batch)
@@ -249,24 +250,25 @@ class Walk:
                 self.check_order(by_id, values, current)
             for c in values:  # a past value never ends before it began
                 r = by_id[c]
-                assert r["superseded_by"] is None or core._day(r["valid_to"]) >= core._day(r["valid_from"]), \
+                assert r["superseded_by"] is None or r["valid_to"] >= r["valid_from"], \
                     ("a past value ends before it began", c, r["valid_from"], r["valid_to"])
         unreviewed = {r["id"] for r in rows if r["auto_accepted"] and r["reviewed_at"] is None}
         in_core = set(compile_core(self.conn, budget_chars=100000)["claim_ids"])
         assert not in_core & (unreviewed | self.removed), ("unreviewed or removed in the core", in_core)
 
     def check_order(self, by_id, values, current):
-        """The newest day's value that no other value of its day was filed over is current (unless the owner
-        forgot it), and the past ones are listed newest first: by day, and no value before one it was filed
-        over. Two values never filed against each other (subjects joined later): the undated newest stands.
-        A value the job named in `supersedes` (any wording) is replaced by the value naming it while that
-        stands (not forgotten): it is never current then, and is listed after it, whatever its date.
+        """The newest instant's value that no other value of its instant was filed over is current (unless the
+        owner forgot it), and the past ones are listed newest first: by instant (a date is its midnight), and
+        no value before one it was filed over. Two values never filed against each other (subjects joined
+        later): the undated newest stands. A value the job named in `supersedes` (any wording) is replaced by
+        the value naming it while that stands (not forgotten): it is never current then, and is listed after
+        it; it is listed right after it when that one is placed at or before its date (`anchor`).
         Judged from the owner's filing (`over`) and the links the job gave, never from arrival or from how
         the ledger numbers it."""
         replacers = {v: self.replacers(values, v) for v in values}
         free = [c for c in values if not replacers[c]]
-        day = max(self.date[c][:10] for c in free)
-        top = [c for c in free if self.date[c][:10] == day]
+        newest = max(self.date[c] for c in free)
+        top = [c for c in free if self.date[c] == newest]
         tops = [c for c in top if not any(self.beats(o, self.root(c)) for o in map(self.root, top))]
         if len(tops) > 1:  # never filed against each other (values of subjects the owner's links joined later):
             tops.sort(key=lambda c: self.filed[self.root(c)])  # the owner's actions imply the undated newest;
@@ -292,7 +294,7 @@ class Walk:
                     if top_n == top_o:
                         assert older not in self.chain(replacers, newer), ("a value is listed before its replacement", full)
                     else:
-                        assert self.date[top_n][:10] >= self.date[top_o][:10] and \
+                        assert self.date[top_n] >= self.date[top_o] and \
                             not self.beats(self.root(top_o), self.root(top_n)), \
                             ("past values are not listed newest first", full)
 
@@ -311,12 +313,14 @@ class Walk:
         return out
 
     def anchor(self, replacers, v):
-        """Where `v` is placed: itself, or the value that replaces it (followed on); None when it has two."""
-        while replacers[v]:
-            if len(replacers[v]) > 1:
-                return None
-            v = replacers[v][0]
-        return v
+        """Where `v` is placed: beside the value that replaces it when that one is placed at or before v's date
+        (followed on), else itself; None when it has two replacers."""
+        if len(replacers[v]) > 1:
+            return None
+        if not replacers[v]:
+            return v
+        top = self.anchor(replacers, replacers[v][0])
+        return top if top is None or self.date[top] <= self.date[v] else v
 
     def beats(self, high, low):
         """`high` was filed over `low`, directly or through other values (some may have left since)."""
@@ -335,10 +339,10 @@ class Walk:
         return list(self.wordings(cid))[-1]
 
     def file(self, cid):
-        """The owner's (or auto's) accept of `cid` files its value once among its day's values, the ones
+        """The owner's (or auto's) accept of `cid` files its value once among its instant's values, the ones
         accepted and the ones an undo returned to review (they were filed): over all of them when it was
         proposed with no date (any wording), names one of them (`replaces`, through any wording), or the
-        day's top value was forgotten; else under all of them. Never filed again."""
+        instant's top value was forgotten; else under all of them. Never filed again."""
         by_id = {r["id"]: r for r in _rows(self.conn)}
         reworded = {old for e, old in self.edit_of.items() if by_id[e]["review_status"] == "accepted"}
         members = next(m for m in self.subjects(by_id, reworded) if cid in m)
@@ -346,8 +350,7 @@ class Walk:
         if by_id[cid]["review_status"] != "accepted" or value in self.filed:
             return
         self.filed[value] = len(self.filed)
-        day = self.date[cid][:10]
-        mates = [c for c in members if self.date[c][:10] == day and self.root(c) != value
+        mates = [c for c in members if self.date[c] == self.date[cid] and self.root(c) != value
                  and (by_id[c]["review_status"] == "accepted" and c not in reworded
                       or by_id[c]["review_status"] == "pending" and self.root(c) in self.filed)]
         named = set(self.replaces(cid))
@@ -356,7 +359,7 @@ class Walk:
         if (any(w in self.undated for w in self.wordings(cid)) or not mates
                 or any(w in named for m in mates for w in self.wordings(m))):
             above = True
-        elif any(m in self.forgotten for m in tops):  # the day's top value was forgotten
+        elif any(m in self.forgotten for m in tops):  # the instant's top value was forgotten
             if len(tops) > 1:
                 return  # mates never filed against each other (subjects joined later): which is the top is not the owner's
             above = True
