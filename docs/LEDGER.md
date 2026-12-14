@@ -39,12 +39,15 @@ A claim's `valid_from` is the date it became true in the world. The proposer giv
 (`valid_from`, a date or an ISO time, UTC unless it says otherwise; more than a day ahead is
 refused), else the sidecar takes the date of the cited source: when the owner's message was
 sent, or the cited note's validated writing date (filename date equal to its `created`).
-Without either, it is the time the claim is accepted. It is stored beside `recorded_at` (when
-memory recorded it) and `evidence_locator`, an edit keeps it, and recall shows it ("since
-2026-12-09").
+Without either, it is the time the claim was proposed (`recorded_at`). It is stored beside
+`recorded_at` (when memory recorded it) and `evidence_locator`, an edit keeps it, and recall
+shows it ("since 2026-12-09"). Earlier releases dated a claim by its acceptance; opening
+such a ledger dates those claims once by when they were proposed (an edit by its original),
+changing nothing else.
 
 A claim belongs to a **subject**: the claims sharing its `subject_key`, plus any linked by
-`supersedes` (an explicit replacement joins its target's subject; an edit rewords a value of
+`supersedes` (an explicit replacement joins its target's subject, and keeps its own
+`subject_key` when it has one; an edit rewords a value of
 its subject). A subject's current value and past values follow from one source, its accepted
 claims ordered by `valid_from`, and are rewritten from it after every change (accept, drop,
 edit, undo):

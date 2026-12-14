@@ -60,10 +60,10 @@ def test_valid_from_is_stored_beside_recorded_time_and_locator(conn):
     assert claim["evidence_locator"] == "hermes:tg1:Lives in Quendorf." and claim["review_status"] == "pending"
     core.accept(conn, claim["id"], now=NOW)
     assert core.get(conn, claim["id"])["valid_from"] == "2026-03-01T00:00:00.000Z"  # kept on accept
-    # Without a date, the fact holds from when it is accepted (as before).
-    undated = _fact(conn, "Keeps bees.", key=None, auto=False)["claim"]
+    # Without a date, the fact holds from when it was proposed, not from when it is accepted.
+    undated = _fact(conn, "Keeps bees.", key=None, auto=False, now=T[10])["claim"]
     assert undated["valid_from"] is None
-    assert core.accept(conn, undated["id"], now=T[11])["valid_from"] == T[11]
+    assert core.accept(conn, undated["id"], now=T[11])["valid_from"] == T[10]
     with pytest.raises(core.LedgerRejected, match="valid_from_invalid"):
         _fact(conn, "Has a boat.", "last spring", key=None)
     with pytest.raises(core.LedgerRejected, match="valid_from_future"):
@@ -77,6 +77,8 @@ def test_edit_keeps_the_date_the_fact_became_true(conn):
     assert edited["valid_from"] == "2026-03-01T00:00:00.000Z" and edited["reviewed_at"] == NOW
     assert core.get(conn, cid)["reviewed_at"] is None  # the old wording is reworded, not reviewed
     assert core.unreviewed(conn) == []  # ...and so not waiting for review either
+    pending = _fact(conn, "Keeps bees.", key=None, auto=False, now=T[10])["claim"]["id"]
+    assert core.edit(conn, pending, text="Keeps two hives.", now=NOW)["valid_from"] == T[10]  # an undated one too
 
 
 # ------------------------------------------------------------------ order of arrival
@@ -872,6 +874,66 @@ def test_history_survives_two_current_claims_in_one_subject_written_by_legacy_co
                  " 'review_edit', 'city', 'accepted', ?, '2026-09-01T00:00:00.000Z', ?)", (b, NOW))
     conn.execute("UPDATE claims SET superseded_by = NULL, valid_to = NULL WHERE id IN (?, ?)", (a, b))
     assert core.history(conn, [a, b]) == {}  # no StopIteration; neither claim has a past value to show
+
+
+@pytest.mark.parametrize("target_key", [None, "residence"], ids=["keyless target", "target of another key"])
+def test_an_explicit_replacement_keeps_its_own_subject_key(conn, target_key):
+    x = _fact(conn, "Lives in Quendorf.", "2026-01-01", key=target_key)["claim"]["id"]
+    berlin = _fact(conn, "Lives in Berlin.", "2026-03-01", key="home_city", supersedes=x)
+    assert berlin["claim"]["subject_key"] == "home_city" and berlin["auto_accepted"]
+    paris = _fact(conn, "Lives in Paris.", "2026-09-01", key="home_city")
+    assert paris["decision"] == "supersede_proposed"
+    standing = [r["text"] for r in core.subject(conn, x) if r["review_status"] == "accepted" and r["current"]]
+    assert standing == ["Lives in Paris."]
+
+
+def _accepted_by_0_19(conn, text, said, accepted, *, edit_of=None):
+    """A claim as quoth 0.19 left it: no date given, so its `_accept` dated it by the accept event's instant."""
+    cid = conn.execute(
+        "INSERT INTO claims(text, kind, origin, proposer, subject_key, evidence_quote, evidence_locator,"
+        " quote_verified, review_status, reviewed_at, supersedes, valid_from, recorded_at)"
+        " VALUES (?, 'identity', 'owner_statement', ?, 'city', 'q', ?, 1, 'accepted', ?, ?, ?, ?)",
+        (text, "review_edit" if edit_of else "job", f"hermes:tg1:{text}", accepted, edit_of, accepted,
+         said)).lastrowid
+    conn.execute("INSERT INTO ledger_events(claim_id, action, actor, at) VALUES (?, 'accepted', 'owner', ?)",
+                 (cid, accepted))
+    return cid
+
+
+def test_a_claim_dated_by_its_acceptance_is_dated_by_when_it_was_said_at_open(tmp_path):
+    old = core.open_ledger(tmp_path / "ledger.db")
+    quendorf = _accepted_by_0_19(old, "Lives in Quendorf.", "2026-03-01T10:00:00.000Z", "2026-03-20T10:00:00.000Z")
+    old.close()
+    conn = core.open_ledger(tmp_path / "ledger.db")
+    assert core.get(conn, quendorf)["valid_from"] == "2026-03-01T10:00:00.000Z"
+    # The backfill dates "I moved to Brask" by its message: after Quendorf was said, before it was accepted.
+    brask = _fact(conn, "Lives in Brask.", "2026-03-10")
+    assert brask["decision"] == "supersede_proposed" and brask["claim"]["current"]
+    assert core.get(conn, quendorf)["valid_to"] == "2026-03-10T00:00:00.000Z"
+    conn.close()
+
+
+def test_open_leaves_dated_claims_alone_dates_an_old_edit_by_its_original_and_runs_once(tmp_path):
+    old = core.open_ledger(tmp_path / "ledger.db")
+    given = _fact(old, "Lives in Brask.", "2026-02-01", auto=False, now="2026-02-05T10:00:00.000Z")["claim"]["id"]
+    core.accept(old, given, now="2026-02-20T10:00:00.000Z")
+    undated = _fact(old, "Works at Ember.", key="job", auto=False, now="2026-04-01T10:00:00.000Z")["claim"]["id"]
+    core.accept(old, undated, now="2026-04-09T10:00:00.000Z")
+    x = _accepted_by_0_19(old, "Lives in Quendorf.", "2026-03-01T10:00:00.000Z", "2026-03-20T10:00:00.000Z")
+    edit = _accepted_by_0_19(old, "Lives in Quendorf, Old Town.", "2026-03-25T10:00:00.000Z",
+                             "2026-03-25T10:00:00.000Z", edit_of=x)
+    old.close()
+    conn = core.open_ledger(tmp_path / "ledger.db")
+    dates = {cid: core.get(conn, cid)["valid_from"] for cid in (given, undated, x, edit)}
+    assert dates == {given: "2026-02-01T00:00:00.000Z", undated: "2026-04-01T10:00:00.000Z",
+                     x: "2026-03-01T10:00:00.000Z", edit: "2026-03-01T10:00:00.000Z"}
+    rows = conn.execute("SELECT * FROM claims ORDER BY id").fetchall()
+    events = conn.execute("SELECT count(*) FROM ledger_events").fetchone()[0]
+    conn.close()
+    again = core.open_ledger(tmp_path / "ledger.db")
+    assert again.execute("SELECT * FROM claims ORDER BY id").fetchall() == rows
+    assert again.execute("SELECT count(*) FROM ledger_events").fetchone()[0] == events
+    again.close()
 
 
 def test_an_older_dated_proposal_does_not_expire_an_undated_pending_claim(conn):

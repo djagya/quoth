@@ -121,8 +121,29 @@ def open_ledger(path: str | Path) -> sqlite3.Connection:
     # replaced one; without these a scan runs per row. Not a migration: the previous release still opens it.
     conn.execute("CREATE INDEX IF NOT EXISTS claims_supersedes ON claims(supersedes)")
     conn.execute("CREATE INDEX IF NOT EXISTS claims_superseded_by ON claims(superseded_by)")
+    _date_by_statement(conn)
     conn.execute("PRAGMA foreign_keys = ON")
     return conn
+
+
+# Claims an older release accepted: its `_accept` set valid_from to the instant of the accept event it
+# wrote beside it, and nothing else wrote valid_from. This release's valid_from is a caller's date (never
+# the instant of a later accept), a copy of one, or recorded_at (then the first wording's date already).
+_DATED_BY_ACCEPTANCE = ("SELECT * FROM claims c WHERE EXISTS (SELECT 1 FROM ledger_events e WHERE e.claim_id = c.id"
+                        " AND e.action IN ('accepted', 'auto_accepted') AND e.at = c.valid_from)")
+
+
+def _date_by_statement(conn) -> None:
+    """Date the claims an older release dated by their acceptance by when the owner said them: when their
+    first wording was proposed (an edit carries its original's date, as `edit` does). Only valid_from
+    changes, and a redated claim never matches again. Not a migration, like the indexes."""
+    for row in conn.execute(_DATED_BY_ACCEPTANCE).fetchall():
+        first = row
+        while first["proposer"] == "review_edit" and first["supersedes"] is not None:
+            first = conn.execute("SELECT * FROM claims WHERE id = ?", (first["supersedes"],)).fetchone()
+        if first["recorded_at"] != row["valid_from"]:
+            conn.execute("UPDATE claims SET valid_from = ? WHERE id = ? AND valid_from = ?",
+                         (first["recorded_at"], row["id"], row["valid_from"]))
 
 
 def _statements(sql: str) -> Iterable[str]:
@@ -186,8 +207,8 @@ def propose(conn: sqlite3.Connection, *, text: str, kind: str, origin: str, prop
             valid_from: str | None = None, auto: bool = False, now: str | None = None) -> dict:
     """Record a claim after write-time reconcile: pending, or with `auto` accepted at once, unreviewed.
 
-    `valid_from` is when the fact became true (a date or an ISO time; default: when the claim
-    is accepted). The claim joins a subject: its `subject_key`, or with `supersedes` the subject
+    `valid_from` is when the fact became true (a date or an ISO time; default: when it was
+    proposed, the time the words were recorded). The claim joins a subject: its `subject_key`, or with `supersedes` the subject
     of that claim. Which accepted value of a subject is current, and which are past, follows
     from their dates alone (`_settle`): an older-dated claim never replaces a newer one.
 
@@ -235,7 +256,7 @@ def propose(conn: sqlite3.Connection, *, text: str, kind: str, origin: str, prop
             target = conn.execute(f"SELECT * FROM claims WHERE id = ? AND {_CURRENT}", (supersedes,)).fetchone()
             if target is None:
                 raise LedgerRejected("supersedes_not_current")
-            subject_key = target["subject_key"]  # an explicit replacement joins its target's subject
+            subject_key = subject_key or target["subject_key"]  # it joins its target's subject either way
         # Latest-wins collapse: older pending proposals for the key expire; a newer one stays.
         replaced_pending = [r["id"] for r in current if subject_key and r["subject_key"] == subject_key
                             and r["review_status"] == "pending"
@@ -427,8 +448,8 @@ def _accept(conn, claim_id, actor, now, note, *, auto=False, batch=None):
         raise LedgerRejected("kind_required")
     # An auto-add is not the owner's review: reviewed_at stays empty until the owner accepts it.
     conn.execute("UPDATE claims SET review_status = 'accepted', reviewed_at = ?, review_note = ?,"
-                 " auto_accepted = ?, valid_from = coalesce(valid_from, ?) WHERE id = ?",
-                 (None if auto else now, note, int(auto), now, claim_id))
+                 " auto_accepted = ?, valid_from = coalesce(valid_from, recorded_at) WHERE id = ?",
+                 (None if auto else now, note, int(auto), claim_id))
     if row["supersedes"] is not None:
         # A pending claim this one replaces (or rewords) leaves review.
         if conn.execute("UPDATE claims SET review_status = 'expired', superseded_at = ?, superseded_by = ?"
@@ -689,7 +710,7 @@ def edit(conn, claim_id: int, *, text: str | None = None, kind: str | None = Non
             " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (new_text, new_kind, old["origin"], "review_edit", old["subject_key"], old["reason"],
              old["evidence_quote"], old["evidence_locator"], old["quote_verified"],
-             old["confidence"], old["scope"], claim_id, old["valid_from"], now))
+             old["confidence"], old["scope"], claim_id, old["valid_from"] or old["recorded_at"], now))
         _event(conn, cur.lastrowid, "edited_from", actor, now, previous=claim_id, **_batch(batch))
         _accept(conn, cur.lastrowid, actor, now, note, batch=batch)
     return get(conn, cur.lastrowid)
