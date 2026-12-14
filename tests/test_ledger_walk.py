@@ -31,8 +31,9 @@ WORDS = ["Lives in Brask.", "Lives in Quendorf.", "Lives in Ostrava.", "lives in
 LOCS = ["hermes:tg1:1", "hermes:tg1:2", "hermes:tg1:3", "hermes:tg1:4"]
 DAYS = ["2026-12-0%d" % d for d in range(1, 6)] + [None]  # None: undated, true since proposed
 KEYS = ["city", "city", "home", None]
-OPS = ["prop"] * 5 + ["propsup", "propsup", "tie", "accept", "reject", "edit", "forget", "undo", "undo_auto",
-                      "expire", "reopen"]
+OPS = ["prop"] * 5 + ["propsup", "propsup", "tie", "restate", "restate", "accept", "reject", "edit", "forget",
+                      "undo", "undo_auto", "expire", "reopen"]
+DATED = ("valid_from", "valid_to", "superseded_by", "superseded_at")  # what a restatement may change
 
 
 def _tied(a, b):
@@ -93,12 +94,12 @@ class Walk:
             self.date[cid] = self.date[old["id"]]
         else:
             key = rnd.choice(KEYS)
-            out = core.propose(conn, text=rnd.choice(WORDS) + " (0.19)", kind="identity", origin="owner_statement",
+            # Words of their own: today's propose would move a 0.19 claim (dated by its acceptance) said again earlier.
+            out = core.propose(conn, text=rnd.choice(WORDS) + " (0.19 #%d)" % len(self.said), kind="identity",
+                               origin="owner_statement",
                                proposer="job", evidence_quote="q", evidence_locator="hermes:tg0:%d" % len(self.said),
                                verifier=lambda l, q: True, subject_key=key, now=said)
             cid = out["claim"]["id"]
-            if out["decision"] == "noop_duplicate":
-                return
             core.accept(conn, cid, now=accepted)
             self.key[cid], self.said[cid], self.date[cid], self.sup[cid] = key, said, said, None
         conn.execute("UPDATE claims SET valid_from = ? WHERE id = ?", (accepted, cid))  # what 0.19's _accept wrote
@@ -124,10 +125,10 @@ class Walk:
                 self.filed.setdefault(self.root(lo), len(self.filed))
 
     # ------------------------------------------------------------ the job
-    def propose(self, rows, sup, day=False, key=False):
-        """The job proposes; `day` and `key` default to random ones. Returns the stored claim's id."""
+    def propose(self, rows, sup, day=False, key=False, text=None):
+        """The job proposes; `day`, `key` and `text` default to random ones. Returns the stored claim's id."""
         rnd = self.rnd
-        text, loc = rnd.choice(WORDS), rnd.choice(LOCS)
+        text, loc = text or rnd.choice(WORDS), rnd.choice(LOCS)
         day, key = rnd.choice(DAYS) if day is False else day, rnd.choice(KEYS) if key is False else key
         now = self.now()
         out = core.propose(self.conn, text=text, kind="identity", origin="owner_statement", proposer="job",
@@ -135,15 +136,16 @@ class Walk:
                            subject_key=key, valid_from=day, supersedes=sup, auto=rnd.random() < 0.8, now=now)
         after = _rows(self.conn)
         words = normalize(text)
+        at = day if day and "T" in day else "%sT00:00:00.000Z" % day if day else now  # a date is its midnight
         if out["decision"] == "noop_duplicate":
             assert len(after) == len(rows), "a no-op stored a claim"
             target = next(r for r in rows if r["id"] == out["claim"]["id"])
             assert _live(rows, target), ("a no-op onto a claim that no longer stands", target)
+            self.restate(rows, after, target, at, out.get("restated"))
             return None
         assert len(after) == len(rows) + 1, "a proposal stored no claim, or more than one"
         assert not any(normalize(r["text"]) == words and _cur(r) and _live(rows, r) for r in rows), \
             "a live current same fact did not no-op"
-        at = day if day and "T" in day else "%sT00:00:00.000Z" % day if day else now  # a date is its midnight
         if out["auto_accepted"]:
             history = [r for r in rows if (normalize(r["text"]) == words or r["evidence_locator"] == loc)
                        and not _live(rows, r)]
@@ -161,6 +163,37 @@ class Walk:
         if out["auto_accepted"]:
             self.file(cid)
         return cid
+
+    def restate(self, rows, after, target, at, restated):
+        """The job said a live claim again, dated `at`. An accepted value (unreviewed too) moves to `at`, every
+        wording of it, when `at` is before its date and no other value of its subject, nor one an undo returned to
+        review, is dated from `at` to its date (both included); then only dates change. Else nothing changes."""
+        by_id = {r["id"]: r for r in rows}
+        start, family = self.date[target["id"]], self.family(target["id"])
+        if target["review_status"] != "accepted":
+            want = None
+        elif at >= start:
+            want = "later_or_same_date"
+        else:
+            reworded = {old for e, old in self.edit_of.items() if by_id[e]["review_status"] == "accepted"}
+            members = next(m for m in self.subjects(by_id, reworded) if target["id"] in m)
+            placed = [c for c in members - family if by_id[c]["review_status"] == "accepted"
+                      or by_id[c]["review_status"] == "pending" and self.root(c) in self.filed]
+            want = "crosses_value" if any(at <= self.date[c] <= start for c in placed) else "moved_earlier"
+        assert restated == want, ("a restatement did not do what the dates say", target["id"], at, restated, want)
+        if want != "moved_earlier":
+            assert after == rows, "a restatement that moves nothing changed a claim"
+            return
+        for old, new in zip(rows, after):
+            assert {k: v for k, v in old.items() if k not in DATED} == {k: v for k, v in new.items() if k not in DATED}, \
+                ("a restatement changed more than dates", old, new)
+            assert new["valid_from"] == (at if old["id"] in family else old["valid_from"]), \
+                ("a restatement moved the wrong claims", old["id"], family, new["valid_from"])
+        for c in family:
+            self.date[c] = at
+            self.undated.discard(c)
+            if c in self.said:
+                self.said[c] = at
 
     # ------------------------------------------------------------ the owner
     def step(self):
@@ -182,6 +215,14 @@ class Walk:
                     self.batches.append(batch := "hermes:tg1:b%d" % len(self.batches))
                     core.accept(conn, cid, now=self.now(), batch=batch)
                     self.file(cid)
+        elif op == "restate":  # a backfill says a live value again, dated earlier (any day, or earlier its own day)
+            ids = [r["id"] for r in rows if r["review_status"] == "accepted" and _live(rows, r)]
+            if ids:
+                pick = rnd.choice(ids)
+                target = next(r for r in rows if r["id"] == pick)
+                at = self.date[target["id"]]
+                day = rnd.choice(DAYS[:-1] + [at[:10], at[:10] + "T05:00:00.000Z"])
+                self.propose(rows, None, day, self.key.get(target["id"]), target["text"])
         elif op == "accept":
             ids = [r["id"] for r in rows if r["review_status"] == "pending" and _cur(r)]
             ids += [r["id"] for r in rows if r["review_status"] == "accepted" and r["auto_accepted"]
@@ -371,6 +412,14 @@ class Walk:
         else:
             above = False
         self.over |= {(value, m) if above else (m, value) for m in mate_roots}
+
+    def family(self, cid):
+        """Every wording of `cid`'s value: through the owner's edits back and forward (an undone edit too)."""
+        out = {cid}
+        while more := ({self.edit_of[c] for c in out if c in self.edit_of}
+                       | {e for e, old in self.edit_of.items() if old in out}) - out:
+            out |= more
+        return out
 
     def wordings(self, cid):
         """`cid` and the wordings it reworded: naming any of them names the value."""
