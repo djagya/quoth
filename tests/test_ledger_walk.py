@@ -22,6 +22,7 @@ import random
 import pytest
 
 from quoth.ledger import core
+from quoth.ledger.compile import compile_core
 from quoth.ledger.core import LedgerRejected, normalize
 
 SEEDS = int(os.environ.get("QUOTH_WALK_SEEDS", "40"))
@@ -60,6 +61,9 @@ class Walk:
         self.conn = core.open_ledger(path)
         self.clock = datetime(2026, 12, 14)
         self.batches, self.key, self.removed, self.said = [], {}, set(), {}
+        # What the job and the owner gave: links (`supersedes`), the edits among them, each claim's date
+        # (the day given, else when proposed; an edit keeps its original's) and what the owner forgot.
+        self.sup, self.edit_of, self.date, self.forgotten = {}, {}, {}, set()
 
     def now(self):
         self.clock += timedelta(hours=1)
@@ -77,6 +81,8 @@ class Walk:
             old = rnd.choice(standing)
             cid = core.edit(conn, old["id"], text=rnd.choice(WORDS) + " (edited)", now=accepted)["id"]
             self.key[cid], self.said[cid] = self.key[old["id"]], self.said[old["id"]]
+            self.sup[cid] = self.edit_of[cid] = old["id"]
+            self.date[cid] = self.date[old["id"]]
         else:
             key = rnd.choice(KEYS)
             out = core.propose(conn, text=rnd.choice(WORDS) + " (0.19)", kind="identity", origin="owner_statement",
@@ -86,7 +92,7 @@ class Walk:
             if out["decision"] == "noop_duplicate":
                 return
             core.accept(conn, cid, now=accepted)
-            self.key[cid], self.said[cid] = key, said
+            self.key[cid], self.said[cid], self.date[cid], self.sup[cid] = key, said, said, None
         conn.execute("UPDATE claims SET valid_from = ? WHERE id = ?", (accepted, cid))  # what 0.19's _accept wrote
         conn.execute("PRAGMA user_version = 0")  # nor did 0.19 mark the redate as run
 
@@ -100,9 +106,10 @@ class Walk:
     def propose(self, rows, sup):
         rnd = self.rnd
         text, loc, day, key = rnd.choice(WORDS), rnd.choice(LOCS), rnd.choice(DAYS), rnd.choice(KEYS)
+        now = self.now()
         out = core.propose(self.conn, text=text, kind="identity", origin="owner_statement", proposer="job",
                            evidence_quote="q", evidence_locator=loc, verifier=lambda l, q: True,
-                           subject_key=key, valid_from=day, supersedes=sup, auto=rnd.random() < 0.8, now=self.now())
+                           subject_key=key, valid_from=day, supersedes=sup, auto=rnd.random() < 0.8, now=now)
         after = _rows(self.conn)
         words = normalize(text)
         if out["decision"] == "noop_duplicate":
@@ -120,6 +127,7 @@ class Walk:
             assert out["claim"]["reviewed_at"] is None
         cid = out["claim"]["id"]
         self.key[cid] = key if key or sup is None else self.key.get(sup)
+        self.sup[cid], self.date[cid] = sup, "%sT00:00:00.000Z" % day if day else now
 
     # ------------------------------------------------------------ the owner
     def step(self):
@@ -152,13 +160,15 @@ class Walk:
                 old = rnd.choice(ids)
                 cid = core.edit(conn, old, text=rnd.choice(WORDS + ["Lives in Brask (since December)."]),
                                 now=self.now(), batch=batch)["id"]
-                self.key[cid] = self.key.get(old)
+                self.key[cid], self.sup[cid], self.edit_of[cid], self.date[cid] = \
+                    self.key.get(old), old, old, self.date[old]
         elif op == "forget":
             ids = [r["id"] for r in rows if _cur(r) and r["review_status"] == "accepted"]
             if ids:
                 cid = rnd.choice(ids)
                 core.forget(conn, cid, rnd.choice(["wrong", ""]), now=self.now())
                 self.removed.add(cid)
+                self.forgotten.add(cid)
         elif op == "undo" and self.batches:
             out = core.undo_batch(conn, rnd.choice(self.batches), now=self.now())
             self.removed -= {r["id"] for r in out["results"] if r.get("undone") == "rejected"}
@@ -184,6 +194,53 @@ class Walk:
         by_id = {r["id"]: r for r in rows}
         assert all(by_id[cid]["valid_from"] == said for cid, said in self.said.items()), \
             ("a 0.19 claim is not dated by when it was said", {c: by_id[c]["valid_from"] for c in self.said})
+        assert {c: by_id[c]["subject_key"] for c in self.key} == self.key, "a stored subject key is not the one given"
+        reworded = {old for e, old in self.edit_of.items() if by_id[e]["review_status"] == "accepted"}
+        for members in self.subjects(by_id, reworded):
+            rep = min(c for c in members if self.stands(by_id, reworded, c))
+            assert {r["id"] for r in core.subject(self.conn, rep)} == members, \
+                ("a subject joins through a claim that does not stand, or misses one that does", rep, members)
+            values = [by_id[c] for c in members if by_id[c]["review_status"] == "accepted" and c not in reworded]
+            current = [r["id"] for r in values if _cur(r)]
+            assert len(current) <= 1, ("two current values in one subject", current)
+            if values and not members & self.said.keys():  # 0.19 subjects settle by date at their next change
+                newest = max(self.date[r["id"]] for r in values)
+                top = [r["id"] for r in values if self.date[r["id"]] == newest]
+                if len(top) == 1:  # one instant, two values: the claim order decides (not modelled)
+                    assert current == ([] if top[0] in self.forgotten else top), \
+                        ("the newest value of a subject is not the current one", top, current)
+        unreviewed = {r["id"] for r in rows if r["auto_accepted"] and r["reviewed_at"] is None}
+        in_core = set(compile_core(self.conn, budget_chars=100000)["claim_ids"])
+        assert not in_core & (unreviewed | self.removed), ("unreviewed or removed in the core", in_core)
+
+    def stands(self, by_id, reworded, cid):
+        """Accepted and not forgotten, or a wording the owner's accepted edit replaced."""
+        return by_id[cid]["review_status"] == "accepted" and cid not in self.forgotten or cid in reworded
+
+    def subjects(self, by_id, reworded):
+        """The model's subjects: claims that stand, joined by the keys and links the job and the owner
+        gave, each with the claims they link to that do not stand (members, never joints)."""
+        stands = {c for c in by_id if self.stands(by_id, reworded, c)}
+        parent = {c: c for c in stands}
+
+        def find(c):
+            while parent[c] != c:
+                c = parent[c]
+            return c
+
+        by_key = {}
+        for c in sorted(stands):
+            for other in (by_key.setdefault(self.key[c], c) if self.key[c] else c, self.sup[c]):
+                if other in stands:
+                    parent[find(c)] = find(other)
+        groups = {}
+        for c in stands:
+            groups.setdefault(find(c), set()).add(c)
+        for c in set(by_id) - stands:
+            near = {by_key.get(self.key[c]), self.sup[c]} | {s for s in stands if self.sup[s] == c}
+            for s in near & stands:
+                groups[find(s)].add(c)
+        return list(groups.values())
 
 
 @pytest.mark.parametrize("seed", range(SEEDS))
