@@ -659,10 +659,11 @@ def test_a_rerun_in_other_words_waits_for_review_and_leaves_no_zero_length_past_
     # Another source stating another value at the same instant is a real past value.
     other = _fact(conn, "Lives in Quendorf.", "2026-12-09", loc="hermes:tg9:4")["claim"]["id"]
     assert [p["id"] for p in core.history(conn, [other])[other]] == [first]
-    # The same source at the same instant again, after a later value took over: it still waits.
+    # The same source at the same instant again, after a later value took over and expired the
+    # pending rewording: it still waits (that source now has a claim that is not a live value).
     _fact(conn, "Lives in Ostrava.", "2026-12-11")
     late = _fact(conn, "Ari lived in Brask.", "2026-12-09", loc=SAME)
-    assert late["auto_refused"] == "same_source" and late["claim"]["review_status"] == "pending"
+    assert late["auto_refused"] == "dropped_by_owner" and late["claim"]["review_status"] == "pending"
 
 
 @pytest.mark.parametrize("reason", ["", "wrong"])
@@ -685,9 +686,9 @@ def test_a_rerun_of_a_fact_the_owner_edited_is_a_no_op(conn, auto):
     for words in ("Lives in Brask!", "lives in brask (since december)"):  # the words it proposed, or the owner's
         again = _fact(conn, words, "2026-12-09", loc=SAME)
         assert again["decision"] == "noop_duplicate" and again["claim"]["id"] == edited
-    # In other words it cannot be told from a second value: it waits for the owner.
+    # In other words: the source holds a wording the edit replaced, so it waits for the owner.
     other = _fact(conn, "Ari lives in Brask.", "2026-12-09", loc=SAME)
-    assert other["auto_refused"] == ("dropped_by_owner" if auto else "same_source")
+    assert other["auto_refused"] == "dropped_by_owner"
     now_current = core.get(conn, edited)
     assert now_current["current"] and now_current["reviewed_at"] is not None
     assert core.history(conn, [edited]) == {}
@@ -716,19 +717,6 @@ def test_a_rerun_that_arrived_before_the_owner_removed_the_fact_still_waits(conn
     assert core.get(conn, rerun)["review_status"] == "pending" and core.recall(conn, "Quendorf") == []
 
 
-@pytest.mark.parametrize("remove", ["forget", "drop"])
-def test_words_the_owner_removed_wait_for_review_even_from_a_new_message(conn, remove):
-    # Accepts less than before r7 on purpose: a new message restating removed words used to auto-add.
-    first = _fact(conn, "Lives in Quendorf.", "2026-12-09", loc=SAME)["claim"]["id"]
-    if remove == "forget":
-        core.forget(conn, first, "wrong", now=NOW)
-    else:
-        core.reject(conn, first, now=NOW)
-    again = _fact(conn, "Lives in Quendorf.", "2026-12-12", loc="hermes:tg1:40", now=LATER)
-    assert again["auto_refused"] == "dropped_by_owner" and again["claim"]["review_status"] == "pending"
-    assert _standing(conn) == [] and core.recall(conn, "Quendorf") == []
-
-
 def test_a_forgotten_fact_said_in_two_messages_stays_out_on_a_rerun(conn):
     # The Brask probe: the second message was a no-op, so only the first locator was stored.
     _fact(conn, "Lives in Brask.", "2026-12-09", loc="hermes:tg1:1")
@@ -753,15 +741,89 @@ def test_a_rejected_auto_added_fact_said_in_two_messages_stays_out_on_a_rerun(co
     assert core.recall(conn, "Acme") == []
 
 
-def test_an_edit_that_ends_live_is_not_a_removal_but_one_forgotten_is(conn):
+def test_an_owners_correction_is_a_removal_like_a_forget(conn):
+    # Case B. Accepts less than r7 on purpose: words the owner's edit replaced used to auto-add
+    # from a new message and push the owner's correction into the past.
     first = _fact(conn, "Lives in Brask.", "2026-12-09", loc=SAME)["claim"]["id"]
-    core.edit(conn, first, text="Lives in Brask (since December).", now=NOW)
-    live = _fact(conn, "Lives in Brask.", "2026-12-12", loc="hermes:tg1:40", now=LATER)
-    assert live["auto_accepted"] and "auto_refused" not in live  # the owner reworded it; the words stay allowed
+    corrected = core.edit(conn, first, text="Lives in Quendorf.", now=NOW)["id"]
+    again = _fact(conn, "Lives in Brask.", "2026-12-12", loc="hermes:tg1:40", now=LATER)
+    assert again["auto_refused"] == "dropped_by_owner" and again["claim"]["review_status"] == "pending"
+    assert _standing(conn) == [corrected] and core.history(conn, [corrected]) == {}
     other = _fact(conn, "Keeps bees.", "2026-12-09", key="hobby", loc="hermes:tg1:5")["claim"]["id"]
     core.forget(conn, core.edit(conn, other, text="Keeps bees (two hives).", now=NOW)["id"], "wrong", now=NOW)
     again = _fact(conn, "Keeps bees.", "2026-12-13", key="hobby", loc="hermes:tg1:41", now=LATER)
     assert again["auto_refused"] == "dropped_by_owner" and core.recall(conn, "bees") == []
+
+
+BRASK = "Lives in Brask."
+
+
+def _dropped(conn, auto):
+    cid = _fact(conn, BRASK, "2026-12-09", loc=SAME, auto=auto)["claim"]["id"]
+    core.reject(conn, cid, now=NOW)
+    return BRASK, None
+
+
+def _forgotten(conn):
+    core.forget(conn, _fact(conn, BRASK, "2026-12-09", loc=SAME)["claim"]["id"], "wrong", now=NOW)
+    return BRASK, None
+
+
+def _edited(conn, auto, *, forget=False, undo=False):
+    cid = _fact(conn, BRASK, "2026-12-09", loc=SAME, auto=auto)["claim"]["id"]
+    edit = core.edit(conn, cid, text="Lives in Quendorf.", now=NOW, batch="hermes:tg1:50")["id"]
+    if forget:
+        core.forget(conn, edit, "wrong", now=NOW)
+    if undo:  # the edit's words leave memory; the words it replaced stand again
+        core.undo_batch(conn, "hermes:tg1:50", now=NOW)
+        return "Lives in Quendorf.", None
+    return BRASK, None if forget else edit
+
+
+def _undone_reject(conn):
+    cid = _fact(conn, BRASK, "2026-12-09", loc=SAME, auto=False)["claim"]["id"]
+    core.reject(conn, cid, now=NOW, batch="hermes:tg1:50")
+    core.undo_batch(conn, "hermes:tg1:50", now=NOW)
+    return BRASK, cid
+
+
+def _expired(conn):
+    _fact(conn, BRASK, "2026-12-09", loc=SAME, auto=False)
+    _fact(conn, "Lives in Ostrava.", "2026-12-10", loc="hermes:tg1:3", auto=False)  # latest wins: Brask expires
+    return BRASK, None
+
+
+# How the claim with these words left (or stayed in) memory, and what an auto proposal of its
+# words does from each source. Hand-written: a no-op onto the live claim, or it waits for review.
+SOURCES = {"same message": (SAME, "2026-12-09"), "new message": ("hermes:tg1:40", "2026-12-12"),
+           "backfill dated earlier": ("hermes:tg1:7", "2026-11-02")}
+ROUTES = {
+    "reject": (lambda c: _dropped(c, False), ("wait", "wait", "wait")),
+    "drop auto-added": (lambda c: _dropped(c, True), ("wait", "wait", "wait")),
+    "forget": (_forgotten, ("wait", "wait", "wait")),
+    "edit then forget, pending": (lambda c: _edited(c, False, forget=True), ("wait", "wait", "wait")),  # case A
+    "edit then forget, accepted": (lambda c: _edited(c, True, forget=True), ("wait", "wait", "wait")),
+    "live edit": (lambda c: _edited(c, True), ("noop", "wait", "wait")),  # case B
+    "undo of an edit": (lambda c: _edited(c, True, undo=True), ("wait", "wait", "wait")),
+    "undo of a reject": (_undone_reject, ("noop", "noop", "noop")),
+    "expiry by latest-wins": (_expired, ("wait", "wait", "wait")),
+}
+
+
+@pytest.mark.parametrize("source", list(SOURCES))
+@pytest.mark.parametrize("route", list(ROUTES))
+def test_auto_adds_only_when_the_words_and_the_source_have_no_history_but_a_live_value(conn, route, source):
+    setup, expected = ROUTES[route]
+    words, live = setup(conn)
+    standing, count = _standing(conn), conn.execute("SELECT count(*) FROM claims").fetchone()[0]
+    loc, day = SOURCES[source]
+    out = _fact(conn, words, day, loc=loc, now=LATER)
+    assert out["auto_accepted"] is False and _standing(conn) == standing
+    if expected[list(SOURCES).index(source)] == "noop":
+        assert out["decision"] == "noop_duplicate" and out["claim"]["id"] == live
+        assert conn.execute("SELECT count(*) FROM claims").fetchone()[0] == count
+    else:
+        assert out["auto_refused"] == "dropped_by_owner" and out["claim"]["review_status"] == "pending"
 
 
 def test_a_live_same_fact_is_a_no_op(conn):

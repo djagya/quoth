@@ -371,21 +371,21 @@ def _settle(conn, claim_id, actor, now, **detail) -> list[int]:
 def _identity(conn, key, locator, valid_from, subject_key, supersedes) -> tuple[sqlite3.Row | None, str | None]:
     """What a proposal (normalized words `key`, source `locator`) restates, in one lookup over all claims:
     (live claim, None) is a no-op, (None, reason) stays pending (docs/LEDGER.md, "The same fact again")."""
-    rows = conn.execute(f"SELECT *, {_CURRENT} AS cur, review_status = 'rejected' OR review_status = 'accepted'"
-                        f" AND {_CHANGED} AS removed, review_status = 'accepted' AND NOT {_FORGOTTEN}"
+    rows = conn.execute(f"SELECT *, {_CURRENT} AS cur, review_status = 'accepted' AND NOT {_FORGOTTEN}"
                         f" OR review_status = 'pending' AND {_CURRENT} AS live FROM claims").fetchall()
     by_id, cited = {r["id"]: r for r in rows}, [r for r in rows if locator and r["evidence_locator"] == locator]
     removed = False
-    for match in (r for r in rows if normalize(r["text"]) == key):
+    for match in (r for r in rows if normalize(r["text"]) == key or locator and r["evidence_locator"] == locator):
         row = match
         while (edit := by_id.get(row["superseded_by"])) and edit["supersedes"] == row["id"] \
                 and edit["proposer"] == "review_edit" and edit["review_status"] == "accepted":
             row = edit  # the owner's edit words the same value anew
-        if row["live"] and (match["cur"] or (row["valid_from"] or "")[:10] == (valid_from or "-")[:10]):
+        if row["live"] and normalize(match["text"]) == key \
+                and (match["cur"] or (row["valid_from"] or "")[:10] == (valid_from or "-")[:10]):
             return row, None
-        removed = removed or bool(match["removed"] and not row["live"])
-    if removed or any(r["removed"] for r in cited):
-        return None, "dropped_by_owner"  # words or a source the owner removed never come back unreviewed
+        removed = removed or row is not match or not match["live"]  # anything but a live value
+    if removed:
+        return None, "dropped_by_owner"  # these words or this source have a history: the owner decides
     if supersedes is None and subject_key and valid_from and any(
             r["live"] and r["subject_key"] == subject_key and r["valid_from"] == valid_from for r in cited):
         return None, "same_source"  # a second value or a rewording: the owner tells which
