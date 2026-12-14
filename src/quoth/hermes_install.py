@@ -23,7 +23,7 @@ import uuid
 from . import __version__
 from .assets import hermes_plugin_dir, webui_extension_dir
 
-FILES = ("__init__.py", "client.py", "plugin.yaml", "README.md")
+FILES = ("__init__.py", "client.py", "review_card.py", "plugin.yaml", "README.md")
 SKILLS = ("memory-review", "memory-caller")
 MARKER = "INSTALLED_FROM.json"
 

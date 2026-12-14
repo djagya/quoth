@@ -9,6 +9,7 @@ claims), the compiled core block and the dense vault evidence (bge-m3).
   replaced, marked "previously", when the turn asks about the past)
 - tools: ``propose_claim``, ``review_claims``, ``evidence_bundle``, ``episode_search``, ``owner_messages``
 - ``on_memory_write``: keeps Hermes built-in MEMORY/USER writes as pending ``imported`` claims
+- ``/quoth review``: the review card, buttons on one Telegram message (``review_card``)
 
 Socket: ``QUOTH_SOCKET``; else ``{"socket": ...}`` in ``$HERMES_HOME/quoth.json`` (what the
 provider's setup saves); else ``$QUOTH_HOME/quoth.sock``, where ``QUOTH_HOME`` defaults to
@@ -30,6 +31,7 @@ from typing import Any
 from agent.memory_provider import MemoryProvider, RecallStatus, is_trivial_prompt, spawn_context_thread
 
 from .client import SidecarClient, SidecarUnavailable
+from .review_card import ReviewCards
 
 logger = logging.getLogger(__name__)
 
@@ -474,8 +476,14 @@ class QuothMemoryProvider(MemoryProvider):
         path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
 
 
-def handle_quoth_command(raw_args: str = "") -> str:
-    """/quoth: read-only views of the ledger and recall, rendered by the sidecar."""
+REVIEW_CARDS = ReviewCards(lambda: SidecarClient(_socket_path(_hermes_home())))
+
+
+def handle_quoth_command(raw_args: str = "", source=None) -> str | None:
+    """/quoth: read-only views of the ledger and recall, rendered by the sidecar; `/quoth review`
+    posts the review card (Hermes passes `source`, the chat and user the command came from)."""
+    if (raw_args or "").strip().lower() == "review":
+        return REVIEW_CARDS.open(source)
     try:
         reply = SidecarClient(_socket_path(_hermes_home())).post(
             "/v1/view", {"args": raw_args or ""}, timeout=TOOL_TIMEOUT)
@@ -491,5 +499,9 @@ def register(ctx) -> None:
     if register_command is not None:
         # Not "memory": Hermes has a built-in /memory and skips plugin commands that clash.
         register_command(COMMAND, handler=handle_quoth_command,
-                         description="Memory: core, review queue, history, recall.",
-                         args_hint="[core|queue [topic]|item N|find words|recall text]")
+                         description="Memory: core, review queue and card, history, recall.",
+                         args_hint="[core|queue [topic]|item N|find words|recall text|review]")
+    # Hermes fork: buttons on the review card. Without the API there is no card (text review only).
+    register_telegram_handler = getattr(ctx, "register_telegram_handler", None)
+    if register_telegram_handler is not None:
+        register_telegram_handler(REVIEW_CARDS.factory)
