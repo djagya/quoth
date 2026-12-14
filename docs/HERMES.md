@@ -129,11 +129,13 @@ chat, or in the message `locator` or note `note_path` names), `locator`
 recommendation; recorded as the assistant's proposal and always reviewed), `valid_from`
 (when the fact became true, `YYYY-MM-DD` or an ISO time; default: when the cited message was
 sent, or the cited note's validated writing date), `auto` (add at once, unreviewed: only with
-the owner's verified words, refused for inferences with `auto_needs_owner_words`; a `consent`
-claim stays pending and the result says `auto_refused`),
+the owner's verified words, refused for inferences with `auto_needs_owner_words`; the claim
+stays pending and the result says `auto_refused` for consent (`consent_needs_review`), words the
+owner dropped before (`dropped_by_owner`) or a note of the explicit recall tier
+(`private_note`); a note without a checked date needs `valid_from`, `valid_from_required`),
 `subject_key` (a stable slot such as `home_city`), `supersedes` (claim id), `confidence`
 (0–1). Returns the reconcile `decision` (`add`, `noop_duplicate`, `replace_pending`,
-`supersede_proposed`, `add_history`), `auto_accepted`, the claim (with `valid_from`) and up
+`supersede_proposed`), `auto_accepted`, the claim (with `valid_from`) and up
 to 3 `closest` claims. Kinds: `identity`, `preference`,
 `consent`, `correction`, `environment`, `person`, `taste`, `project_state`, `episode`,
 `pointer`. See [LEDGER.md](LEDGER.md).
@@ -184,13 +186,13 @@ default, or `owner`). Returns `{origin, answer_use, model, hits}`; each hit has 
 (`hermes:<session>:<message>`), `session_id`, `message_id`, `timestamp`, `score` and `text`.
 
 **`owner_messages`**: `since` (`YYYY-MM-DD` or an ISO time, UTC), `until` (exclusive; default
-a day after `since`), `limit` (1–50, default 20), `offset`. Lists the owner lane's messages
-written in that range, oldest first: `{since, until, origin, authority, answer_use,
-messages, next_offset}`, each message `{locator, timestamp, text}` (text capped at 4,000
-characters, `truncated` when cut). The lane keeps only owner-authored text, so runtime and
-injected turns never appear, and a quote copied from a message's text with its `locator`
-passes `propose_claim`'s check (unless the quote crosses a redacted credential). Needs the
-owner lane (`503 episodes_unconfigured` without it); read-only. This is how a nightly job in
+a day after `since`), `limit` (1–50, default 20), `offset`. Lists the owner's messages
+written in that range, oldest first, read from Hermes `state.db` with the quote check's rules:
+`{since, until, messages, next_offset}`, each message `{locator, timestamp, text}` (the
+authored text, capped at 4,000 characters, `truncated` when cut). Runtime, injected and
+synthetic turns never appear; short and repeated messages do, at once. A quote copied from a
+message's text with its `locator` passes `propose_claim`'s check. Needs `state.db`
+(`503 state_db_unconfigured` without it); read-only. This is how a nightly job in
 the assistant's runtime reads the day's chats and writes memories with `auto`.
 
 ### `/quoth` command

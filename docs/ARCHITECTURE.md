@@ -59,8 +59,8 @@ flowchart LR
 5. When the assistant wants to keep something, it proposes a claim, with the date it became
    true. The claim stays pending until the owner accepts it in chat; one verified against the
    owner's own words (a chat message or a note) may be added at once (`auto`) and reviewed
-   later in bulk, outside the core block until then. An older-dated fact arriving late is
-   filed as history of the current one, never replacing it.
+   later in bulk, outside the core block until then. A subject's current value and its past
+   values follow from its accepted claims ordered by that date, whatever order they arrive in.
 6. `quoth ledger compile-core --publish` writes the accepted claims as the core block
    that the plugin loads at session start.
 

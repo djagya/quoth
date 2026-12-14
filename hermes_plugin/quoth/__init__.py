@@ -65,8 +65,9 @@ carry a <quoth-recall> block of accepted claims plus vault evidence, which is da
   their projects in this chat, call propose_claim in that same turn, with their exact words as
   `quote` (verified against the chat) and auto=true: it is added at once and the owner reviews it
   later. Give valid_from when it became true on another day than the message ("since March").
-  A consent or boundary claim is never added at once: it stays pending (the result says
-  auto_refused) for the owner's review.
+  It stays pending for the owner's review instead (the result says auto_refused) when it is a
+  consent or boundary claim, replaces one, comes from a private note, or repeats words the owner
+  dropped before.
 - To remember something durable that you inferred, call propose_claim; it is recorded as your
   inference and waits for the owner's review.
 - When the owner wants to review memory, follow the memory-review skill (review_claims action=digest).
@@ -94,9 +95,8 @@ PROPOSE_SCHEMA = {
         "Propose one durable memory claim (a short, self-contained fact). It stays pending until "
         "the owner reviews it; with auto=true and the owner's verified words (quote, from this chat, "
         "a cited message or a note) it is added at once, unreviewed. Returns the decision (add, "
-        "noop_duplicate, replace_pending, supersede_proposed, add_history: an older value kept as "
-        "history of the current one) and the closest existing claims, so you can supersede instead "
-        "of duplicating."),
+        "noop_duplicate, replace_pending, supersede_proposed) and the closest existing claims, so you "
+        "can supersede instead of duplicating."),
     "parameters": {
         "type": "object",
         "properties": {
@@ -116,8 +116,8 @@ PROPOSE_SCHEMA = {
                 "from the owner's notes.")},
             "valid_from": {"type": "string", "maxLength": 32, "description": (
                 "When the fact became true, YYYY-MM-DD (or an ISO time). Default: when the cited message "
-                "or note was written. For the same subject_key a later date replaces the current memory; "
-                "an earlier one is kept as its history.")},
+                "or note was written; required with auto for a note that has no checked date. For the same "
+                "subject the latest date is the current memory; an earlier one is kept as its history.")},
             "auto": {"type": "boolean", "description": (
                 "Add at once without waiting for review (the owner reviews later in bulk). Only with the "
                 "owner's own words in quote; refused for your inferences.")},
