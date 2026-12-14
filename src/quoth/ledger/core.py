@@ -375,6 +375,7 @@ def _identity(conn, key, locator, valid_from, subject_key, supersedes) -> tuple[
                         f" AND {_CHANGED} AS removed, review_status = 'accepted' AND NOT {_FORGOTTEN}"
                         f" OR review_status = 'pending' AND {_CURRENT} AS live FROM claims").fetchall()
     by_id, cited = {r["id"]: r for r in rows}, [r for r in rows if locator and r["evidence_locator"] == locator]
+    removed = False
     for match in (r for r in rows if normalize(r["text"]) == key):
         row = match
         while (edit := by_id.get(row["superseded_by"])) and edit["supersedes"] == row["id"] \
@@ -382,8 +383,9 @@ def _identity(conn, key, locator, valid_from, subject_key, supersedes) -> tuple[
             row = edit  # the owner's edit words the same value anew
         if row["live"] and (match["cur"] or (row["valid_from"] or "")[:10] == (valid_from or "-")[:10]):
             return row, None
-    if any(r["removed"] for r in cited):
-        return None, "dropped_by_owner"  # a re-run never brings back what the owner removed
+        removed = removed or bool(match["removed"] and not row["live"])
+    if removed or any(r["removed"] for r in cited):
+        return None, "dropped_by_owner"  # words or a source the owner removed never come back unreviewed
     if supersedes is None and subject_key and valid_from and any(
             r["live"] and r["subject_key"] == subject_key and r["valid_from"] == valid_from for r in cited):
         return None, "same_source"  # a second value or a rewording: the owner tells which

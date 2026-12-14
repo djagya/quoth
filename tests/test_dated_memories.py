@@ -717,14 +717,51 @@ def test_a_rerun_that_arrived_before_the_owner_removed_the_fact_still_waits(conn
 
 
 @pytest.mark.parametrize("remove", ["forget", "drop"])
-def test_the_owner_restating_a_removed_fact_in_a_new_message_auto_adds(conn, remove):
+def test_words_the_owner_removed_wait_for_review_even_from_a_new_message(conn, remove):
+    # Accepts less than before r7 on purpose: a new message restating removed words used to auto-add.
     first = _fact(conn, "Lives in Quendorf.", "2026-12-09", loc=SAME)["claim"]["id"]
     if remove == "forget":
         core.forget(conn, first, "wrong", now=NOW)
     else:
         core.reject(conn, first, now=NOW)
     again = _fact(conn, "Lives in Quendorf.", "2026-12-12", loc="hermes:tg1:40", now=LATER)
-    assert again["auto_accepted"] and _standing(conn) == [again["claim"]["id"]]
+    assert again["auto_refused"] == "dropped_by_owner" and again["claim"]["review_status"] == "pending"
+    assert _standing(conn) == [] and core.recall(conn, "Quendorf") == []
+
+
+def test_a_forgotten_fact_said_in_two_messages_stays_out_on_a_rerun(conn):
+    # The Brask probe: the second message was a no-op, so only the first locator was stored.
+    _fact(conn, "Lives in Brask.", "2026-12-09", loc="hermes:tg1:1")
+    again = _fact(conn, "Lives in Brask.", "2026-12-09", loc="hermes:tg1:2")
+    assert again["decision"] == "noop_duplicate"
+    core.forget(conn, again["claim"]["id"], "wrong", now=NOW)
+    reworded = _fact(conn, "Ari lives in Brask.", "2026-12-09", loc="hermes:tg1:1", now=LATER)
+    rerun = _fact(conn, "Lives in Brask.", "2026-12-09", loc="hermes:tg1:2", now=LATER)
+    assert reworded["auto_refused"] == rerun["auto_refused"] == "dropped_by_owner"
+    assert _standing(conn) == [] and core.recall(conn, "Brask") == []
+
+
+def test_a_rejected_auto_added_fact_said_in_two_messages_stays_out_on_a_rerun(conn):
+    # The Acme probe: same, with the owner rejecting the auto-added memory.
+    first = _fact(conn, "Works at Acme.", "2026-12-09", key="job", loc="hermes:tg1:1")["claim"]["id"]
+    assert _fact(conn, "Works at Acme.", "2026-12-09", key="job", loc="hermes:tg1:2")["decision"] == "noop_duplicate"
+    core.reject(conn, first, now=NOW)
+    rerun = _fact(conn, "Works at Acme.", "2026-12-09", key="job", loc="hermes:tg1:2", now=LATER)
+    assert rerun["auto_refused"] == "dropped_by_owner" and rerun["claim"]["review_status"] == "pending"
+    later = _fact(conn, "Works at Acme.", "2026-12-09", key="job", loc="hermes:tg1:1", now=LATER)
+    assert later["decision"] == "noop_duplicate" and later["claim"]["id"] == rerun["claim"]["id"]  # waits, once
+    assert core.recall(conn, "Acme") == []
+
+
+def test_an_edit_that_ends_live_is_not_a_removal_but_one_forgotten_is(conn):
+    first = _fact(conn, "Lives in Brask.", "2026-12-09", loc=SAME)["claim"]["id"]
+    core.edit(conn, first, text="Lives in Brask (since December).", now=NOW)
+    live = _fact(conn, "Lives in Brask.", "2026-12-12", loc="hermes:tg1:40", now=LATER)
+    assert live["auto_accepted"] and "auto_refused" not in live  # the owner reworded it; the words stay allowed
+    other = _fact(conn, "Keeps bees.", "2026-12-09", key="hobby", loc="hermes:tg1:5")["claim"]["id"]
+    core.forget(conn, core.edit(conn, other, text="Keeps bees (two hives).", now=NOW)["id"], "wrong", now=NOW)
+    again = _fact(conn, "Keeps bees.", "2026-12-13", key="hobby", loc="hermes:tg1:41", now=LATER)
+    assert again["auto_refused"] == "dropped_by_owner" and core.recall(conn, "bees") == []
 
 
 def test_a_live_same_fact_is_a_no_op(conn):
