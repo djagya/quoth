@@ -51,9 +51,10 @@ edit, undo):
 
 - the newest value is current; each older one is a past value whose `valid_to` is the next
   newer value's `valid_from` and whose `superseded_by` is that value's first wording;
-- an owner's edit rewords a value: the old wording is not a value of its own; so does a later
-  claim that cites the same source (`evidence_locator`) and starts at the same instant (a
-  re-run with new wording), so a re-run leaves no zero-length past value;
+- an owner's edit rewords a value: the old wording is not a value of its own. A proposal that
+  cites the same source (`evidence_locator`) with the same `valid_from` for the same subject as
+  an accepted value is a re-run, whatever its wording: `noop_duplicate`, so a re-run leaves no
+  zero-length past value and never undoes the owner's edit or forgetting;
 - a value the owner forgot keeps its place: nothing older comes back, and it is never shown.
 
 So the order in which facts arrive, are accepted, dropped or undone does not matter: a

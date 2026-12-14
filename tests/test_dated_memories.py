@@ -605,7 +605,7 @@ def test_an_existing_ledger_gets_the_link_indexes_at_open(tmp_path):
     old = sqlite3.connect(path, isolation_level=None)
     old.execute("CREATE TABLE ledger_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL,"
                 " applied_at TEXT NOT NULL DEFAULT 'x')")
-    for version, name, sql in core._migrations()[:4]:  # a ledger as 0.19 left it
+    for version, name, sql in core._migrations():  # a ledger as 0.19 left it (no index yet)
         for statement in core._statements(sql):
             old.execute(statement)
         old.execute("INSERT INTO ledger_migrations(version, name) VALUES (?, ?)", (version, name))
@@ -614,6 +614,8 @@ def test_an_existing_ledger_gets_the_link_indexes_at_open(tmp_path):
     conn = core.open_ledger(path)
     names = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'index'")}
     assert {"claims_supersedes", "claims_superseded_by"} <= names
+    # An index, not a migration: the ledger still reads as the previous release left it.
+    assert [r[0] for r in conn.execute("SELECT version FROM ledger_migrations ORDER BY 1")] == [1, 2, 3, 4]
     assert conn.execute("SELECT text FROM claims").fetchall()[0][0] == "Kept."
     conn.close()
 
@@ -638,20 +640,61 @@ def test_auto_propose_health_and_digest_do_not_scan_per_claim(conn):
     assert steps[0] * 1000 < 5_000_000, steps[0] * 1000
 
 
-def test_a_rerun_with_new_wording_from_the_same_source_leaves_no_zero_length_past_value(conn):
+def _row(conn, claim_id):
+    return tuple(conn.execute("SELECT review_status, valid_to, superseded_by, superseded_at, forget_reason, reviewed_at"
+                              " FROM claims WHERE id = ?", (claim_id,)).fetchone())
+
+
+def test_a_rerun_from_the_same_source_at_the_same_instant_is_a_duplicate_not_a_zero_length_past_value(conn):
     first = _fact(conn, "Lives in Brask.", "2026-12-09")["claim"]["id"]
-    again = _fact(conn, "Ari lives in Brask.", "2026-12-09")["claim"]["id"]
-    assert core.history(conn, [again]) == {}  # no "previously" row dated the same instant
-    assert core.get(conn, again)["current"] and not core.get(conn, first)["current"]
-    assert core.get(conn, first)["superseded_by"] == again
-    core.reject(conn, again, now=NOW)  # the owner drops the new wording: the first one stands again
-    assert core.get(conn, first)["current"]
-    # Another source stating another value at the same instant is a real past value, not a rewording.
+    again = _fact(conn, "Ari lives in Brask.", "2026-12-09")  # the nightly job words it differently
+    assert again["decision"] == "noop_duplicate" and again["claim"]["id"] == first
+    assert core.history(conn, [first]) == {} and core.get(conn, first)["current"]
+    assert conn.execute("SELECT count(*) FROM claims").fetchone()[0] == 1
+    # Another source stating another value at the same instant is a real past value.
     other = core.propose(conn, text="Lives in Quendorf.", kind="identity", origin="owner_statement",
                          proposer="job", evidence_quote="quoted words", evidence_locator="hermes:tg9:4",
                          verifier=lambda loc, q: True, subject_key="city", valid_from="2026-12-09", auto=True,
                          now=NOW)["claim"]["id"]
     assert [p["id"] for p in core.history(conn, [other])[other]] == [first]
+    # The same source at the same instant again, after a later value took over: still a duplicate.
+    _fact(conn, "Lives in Ostrava.", "2026-12-11")
+    assert _fact(conn, "Ari lived in Brask.", "2026-12-09")["decision"] == "noop_duplicate"
+
+
+@pytest.mark.parametrize("reason", ["", "wrong"])
+def test_a_forgotten_fact_stays_untouched_when_a_rerun_with_new_wording_is_dropped(conn, reason):
+    first = _fact(conn, "Lives in Brask.", "2026-12-09", accept=True)["claim"]["id"]
+    core.forget(conn, first, reason, now=NOW)
+    forgotten = _row(conn, first)
+    rerun = _fact(conn, "Ari lives in Brask.", "2026-12-09")  # a forgotten row is no duplicate
+    assert rerun["decision"] != "noop_duplicate" and rerun["claim"]["current"]
+    assert _row(conn, first) == forgotten
+    core.reject(conn, rerun["claim"]["id"], now=NOW)  # the owner drops the rerun too
+    assert _row(conn, first) == forgotten and not core.get(conn, first)["current"]
+    assert core.recall(conn, "Brask") == []
+
+
+def test_an_owner_edit_stays_current_and_reviewed_when_the_same_source_reruns_the_same_day(conn):
+    first = _fact(conn, "Lives in Brask.", "2026-12-09")["claim"]["id"]
+    edited = core.edit(conn, first, text="Lives in Brask (since December).", now=NOW)["id"]
+    again = _fact(conn, "Ari lives in Brask.", "2026-12-09")
+    assert again["decision"] == "noop_duplicate" and again["claim"]["id"] in (first, edited)
+    now_current = core.get(conn, edited)
+    assert now_current["current"] and now_current["reviewed_at"] is not None
+    assert core.history(conn, [edited]) == {}
+    assert conn.execute("SELECT count(*) FROM claims").fetchone()[0] == 2
+
+
+def test_history_survives_two_current_claims_in_one_subject_written_by_legacy_code(conn):
+    a = _fact(conn, "Lives in Brask.", "2026-03-01", accept=True)["claim"]["id"]
+    b = _fact(conn, "Lives in Quendorf.", "2026-09-01", accept=True)["claim"]["id"]
+    # Legacy state: an accepted edit rewords `b`, yet `b` was never marked superseded.
+    conn.execute("INSERT INTO claims(text, kind, origin, proposer, subject_key, review_status, supersedes,"
+                 " valid_from, recorded_at) VALUES ('Lives in Quendorf now.', 'identity', 'owner_statement',"
+                 " 'review_edit', 'city', 'accepted', ?, '2026-09-01T00:00:00.000Z', ?)", (b, NOW))
+    conn.execute("UPDATE claims SET superseded_by = NULL, valid_to = NULL WHERE id IN (?, ?)", (a, b))
+    assert core.history(conn, [a, b]) == {}  # no StopIteration; neither claim has a past value to show
 
 
 def test_an_older_dated_proposal_does_not_expire_an_undated_pending_claim(conn):

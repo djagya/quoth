@@ -117,6 +117,10 @@ def open_ledger(path: str | Path) -> sqlite3.Connection:
             if conn.execute("PRAGMA foreign_key_check").fetchone() is not None:
                 raise RuntimeError(f"ledger migration {version} breaks a foreign key")
             conn.execute("INSERT INTO ledger_migrations(version, name) VALUES (?, ?)", (version, name))
+    # Subjects follow `supersedes` links both ways and the changed-claim checks look up the claims that
+    # replaced one; without these a scan runs per row. Not a migration: the previous release still opens it.
+    conn.execute("CREATE INDEX IF NOT EXISTS claims_supersedes ON claims(supersedes)")
+    conn.execute("CREATE INDEX IF NOT EXISTS claims_superseded_by ON claims(superseded_by)")
     conn.execute("PRAGMA foreign_keys = ON")
     return conn
 
@@ -238,6 +242,16 @@ def propose(conn: sqlite3.Connection, *, text: str, kind: str, origin: str, prop
             if target is None:
                 raise LedgerRejected("supersedes_not_current")
             subject_key = target["subject_key"]  # an explicit replacement joins its target's subject
+        # The same source stating the subject at the same instant again is a re-run, whatever its wording.
+        if subject_key and valid_from and evidence_locator:
+            rerun = conn.execute(
+                f"SELECT * FROM claims WHERE review_status = 'accepted' AND NOT {_FORGOTTEN} AND subject_key = ?"
+                " AND evidence_locator = ? AND coalesce(valid_from, recorded_at) = ? ORDER BY id DESC",
+                (subject_key, evidence_locator, valid_from)).fetchone()
+            if rerun is not None:
+                _event(conn, rerun["id"], "re_proposed", proposer, now, origin=origin)
+                return {"decision": "noop_duplicate", "claim": _view(rerun), "closest": [],
+                        "auto_accepted": False}
         # Latest-wins collapse: older pending proposals for the key expire; a newer one stays.
         replaced_pending = [r["id"] for r in current if subject_key and r["subject_key"] == subject_key
                             and r["review_status"] == "pending"
@@ -329,8 +343,7 @@ def _values(rows) -> tuple[list[tuple[str, int, sqlite3.Row]], dict[int, sqlite3
 
     A value is an accepted claim no accepted edit rewords: (start, first wording's id, the
     claim), oldest first; `start` is when its first wording became true. `rewordings` maps
-    each reworded claim to the edit that rewords it. A claim citing the same source and
-    starting at the same instant as the one before it (a re-run with new wording) rewords it.
+    each reworded claim to the edit that rewords it.
     """
     accepted = {r["id"]: r for r in rows if r["review_status"] == "accepted"}
     rewordings = {r["supersedes"]: r for r in accepted.values()
@@ -344,13 +357,7 @@ def _values(rows) -> tuple[list[tuple[str, int, sqlite3.Row]], dict[int, sqlite3
             first = accepted[first["supersedes"]]
         values.append((first["valid_from"] or "", first["id"], row))
     values.sort(key=lambda v: (v[0], v[1]))
-    merged = []
-    for value in values:  # the same source restating a subject at the same instant: the later wording wins
-        if (merged and merged[-1][0] == value[0] and value[2]["evidence_locator"]
-                and merged[-1][2]["evidence_locator"] == value[2]["evidence_locator"]):
-            rewordings[merged.pop()[2]["id"]] = value[2]
-        merged.append(value)
-    return merged, rewordings
+    return values, rewordings
 
 
 def _settle(conn, claim_id, actor, now, **detail) -> list[int]:
@@ -1210,7 +1217,9 @@ def history(conn, claim_ids: Iterable[int]) -> dict[int, list[dict]]:
                         (anchor,)).fetchone() is None:
             continue
         values, _ = _values(_subject(conn, anchor))
-        before = next(i for i, v in enumerate(values) if v[2]["id"] == anchor)
+        before = next((i for i, v in enumerate(values) if v[2]["id"] == anchor), None)
+        if before is None:  # legacy state: a current claim an accepted edit rewords is no value of its own
+            continue
         past = [_view(row) | {"valid_from": start, "valid_to": row["valid_to"], "superseded_by": row["superseded_by"],
                               "history_of": anchor, "current": False}
                 for start, _, row in reversed(values[:before]) if not row["forgotten"]][:MAX_HISTORY_STEPS]
