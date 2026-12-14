@@ -235,16 +235,21 @@ against it.
 
 One function (`quoth.retrieval.retrieve`) ranks vault hits for prefetch's pool and for
 `evidence_bundle`, so the two never rank differently. With `--retrieval hybrid` (opt-in; the
-default `dense` ranks by cosine alone) it fuses four lists by reciprocal rank (RRF, k = 60), each up to 50 deep: BGE-M3 cosine over
-the snapshot's vectors, BM25 over the `unicode61` FTS5 index (title, heading, text), the
-trigram FTS5 index (substrings and inflections), and the *named* list, the chunks of notes the
-query names. `--retrieval dense` ranks by cosine alone (the 0.16 behaviour), for comparison.
+default `dense` ranks by cosine alone) it draws from four lists, each up to 50 deep: BGE-M3
+cosine over the snapshot's vectors, BM25 over the `unicode61` FTS5 index (title, heading,
+text), the trigram FTS5 index (substrings and inflections), and the *named* list, the chunks
+of notes the query names. A hit scores its cosine plus a bonus from each other list that holds
+it (`HYBRID_BONUS`: 0.03 for a word list's top entry, 0.3 for a named note's best chunk,
+half of that at rank 10), so word matches reorder near-ties and a named note outranks
+look-alikes, but a weak word match never passes a clearly better meaning match.
+`--retrieval dense` ranks by cosine alone (the 0.16 behaviour), for comparison.
 
 - **Cosine stays the gate's input.** Every hit keeps its real cosine, computed from the
   vectors for a hit only the lexical lists found.
 - **The name rule.** A note is *named* when its title (file stem), a frontmatter alias or
-  its vault path appears in the query as a whole phrase of two or more words, or one word of
-  6+ letters or with a digit ("Plan" or "Notes" alone never name a note). A named hit passes
+  its vault path appears in the query as a whole phrase of two or more words. One word never
+  names a note ("Garden", a year): on the golden sets every one-word match named a note other
+  than the answer. A named hit passes
   the cosine floor and gap (gate reason `name`); every other lexical-only hit must clear the
   floor and gap like a dense one. This is what lets an exact name or path reach the block
   when its cosine is low, without letting a stray word match in. Dense mode names nothing.

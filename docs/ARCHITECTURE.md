@@ -88,7 +88,7 @@ flowchart LR
 ## Design decisions
 
 **One retrieval, judged by cosine.** One function (`retrieval.py`) ranks vault hits for
-recall and for `evidence_bundle`: BGE-M3 cosine by default; opt-in hybrid mode fuses it by reciprocal rank with the snapshot's
+recall and for `evidence_bundle`: BGE-M3 cosine by default; opt-in hybrid mode adds to each cosine a bonus from the snapshot's
 BM25 and trigram lists and the notes the query names, so exact names and paths a dense model
 blurs are found. One multilingual model covers mixed-language vaults, runs on CPU through
 ONNX Runtime, and gives scores with an absolute meaning, which the relevance gate needs: every

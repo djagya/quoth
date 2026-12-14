@@ -3,11 +3,11 @@ both rank through `retrieve`.
 
 - **dense** (default, `recall_defaults.RETRIEVAL`): bge-m3 cosine order over the admitted
   snapshot's matrix.
-- **hybrid** (opt-in): reciprocal-rank fusion (RRF, k=60) of the dense list, the BM25
-  (unicode61) and trigram FTS5 lists (`search.lexical_lists`) and the *named* list: the
-  chunks of notes the query names exactly (title, frontmatter alias or vault path,
-  `named_paths`), in cosine order. On the golden sets equal-weight fusion lets the keyword
-  lists outvote dense, so it stays off by default.
+- **hybrid** (opt-in): cosine plus a bonus (`fuse`) from each other list holding the chunk:
+  the BM25 (unicode61) and trigram FTS5 lists (`search.lexical_lists`) and the *named* list,
+  the chunks of notes the query names exactly (a title, frontmatter alias or vault path of
+  two or more words, `named_paths`). Word matches nudge near-ties and add candidates; they
+  never lift a weak match over a clearly better one.
 
 Every hit keeps its real cosine (computed from the matrix for lexical-only hits), so the
 relevance gate still judges cosine. Filters (`Filter`: a folder prefix, excluded recall

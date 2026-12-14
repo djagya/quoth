@@ -2061,7 +2061,7 @@ def main(argv=None) -> int:
                    help="the live vault root, read-only: each hit says whether its note changed since"
                         " indexing (omit: no per-hit freshness)")
     p.add_argument("--retrieval", choices=D.RETRIEVAL_MODES, default=D.RETRIEVAL,
-                   help=f"vault ranking: hybrid (dense + BM25 + trigram + named notes, RRF) or dense"
+                   help=f"vault ranking: hybrid (cosine + BM25, trigram and named-note bonuses) or dense"
                         f" (default {D.RETRIEVAL})")
     p.add_argument("--model", default="bge-m3")
     p.add_argument("--mode", default="660",

@@ -41,17 +41,19 @@ MAX_WIDEN = 20            # most vault hits a rerank widen may score (= MAX_CAND
 
 # ---------------------------------------------------------------- retrieval (`quoth.retrieval`)
 
-# How vault hits are ranked, for prefetch and for `evidence_bundle` alike: "hybrid" fuses the
-# dense list (bge-m3 cosine) with the snapshot's BM25 (unicode61) and trigram lists and the
-# notes the query names, by reciprocal rank (RRF); "dense" ranks by cosine alone.
-# Dense is the default: on the golden sets equal-weight RRF lets the three keyword lists
-# outvote the dense list (golden-v1 hit@10 0.47 hybrid vs 0.90 dense), so hybrid stays
-# opt-in until its fusion is reweighted and measured.
-RETRIEVAL = "hybrid"
+# How vault hits are ranked, for prefetch and for `evidence_bundle` alike: "dense" ranks by
+# bge-m3 cosine alone; "hybrid" ranks by cosine plus a bonus from each other list that found
+# the chunk: the snapshot's BM25 (unicode61) and trigram lists and the notes the query names
+# (`retrieval.fuse`). Hybrid finds notes named in the question that dense misses, but on the
+# golden sets it moves some answers down within the top 10, so dense stays the default.
+RETRIEVAL = "dense"
 RETRIEVAL_MODES = ("hybrid", "dense")
-HYBRID_DEPTH = 50         # entries per list (dense, bm25, trigram, named) fused by RRF
+HYBRID_DEPTH = 50         # entries per list (dense, bm25, trigram, named) hybrid draws from
+# Hybrid bonuses in cosine units for a list's top entry (dense has none: cosine is the base).
+# Word lists nudge near-ties; a named note outranks look-alikes. Swept on the public bench's
+# dev split and the gate set (word lists), and on title queries over a real vault (named).
 HYBRID_BONUS = {"bm25": 0.03, "trigram": 0.03, "named": 0.3}
-HYBRID_FALLOFF = 10
+HYBRID_FALLOFF = 10       # a list's entry at this rank (0-based) adds half its bonus
 EVIDENCE_K = 10           # `evidence_bundle` hits when the caller gives no k
 # Hits from one note before any repeat: a turn's served slots, and an explicit bundle.
 MAX_HITS_PER_NOTE = {"prefetch": 1, "explicit": 2}
