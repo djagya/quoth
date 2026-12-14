@@ -47,7 +47,7 @@ MAX_WIDEN = 20            # most vault hits a rerank widen may score (= MAX_CAND
 # Dense is the default: on the golden sets equal-weight RRF lets the three keyword lists
 # outvote the dense list (golden-v1 hit@10 0.47 hybrid vs 0.90 dense), so hybrid stays
 # opt-in until its fusion is reweighted and measured.
-RETRIEVAL = "dense"
+RETRIEVAL = "hybrid"
 RETRIEVAL_MODES = ("hybrid", "dense")
 HYBRID_DEPTH = 50         # entries per list (dense, bm25, trigram, named) fused by RRF
 HYBRID_BONUS = {"bm25": 0.03, "trigram": 0.03, "named": 0.3}
