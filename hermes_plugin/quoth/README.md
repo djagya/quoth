@@ -18,7 +18,10 @@ install.
 - tools: `propose_claim`, `review_claims`, `evidence_bundle`, `episode_search`;
 - `on_memory_write`: Hermes built-in MEMORY/USER writes become pending `imported` claims;
 - the `/quoth` chat command: read-only views of the core, the review queue, single claims
-  and a recall dry run.
+  and a recall dry run;
+- `/quoth review` (Hermes fork with `register_telegram_handler`): the review card, the
+  unreviewed memories one at a time on one Telegram message with Keep, Drop, Skip and Undo
+  buttons that only the person who opened it can press.
 
 ## Configuration
 

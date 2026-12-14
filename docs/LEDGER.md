@@ -202,7 +202,7 @@ that is no longer such a copy is refused (`not_a_dropped_copy`). One approving m
 decides at most 200 claims (`approval_cap_reached`), family re-rejects included.
 
 **Batches and undo.** Every decision records its batch, the locator of the approving
-message. `action=undo` reverts only the batch of the owner's message right before the
+message (or a review-card tap, `tap:<card>:<n>`). `action=undo` reverts only the batch of the owner's message right before the
 "undo", so one reply that led to several calls is undone as a whole. Rejected and accepted
 claims return to pending (pending claims an accept expired come back; a dropped auto-added
 claim returns to memory, unreviewed); a claim an edit created is rejected and the claim it
@@ -227,7 +227,10 @@ order they became true, numbered from 1, `limit` (up to 50) per message: `{n, id
 kind, since}`, plus `until` and `replaced_by` for a past value. The top-level `unreviewed`
 counts them. The owner answers in the same grammar: "ok" is `accept` of every item shown
 (kept, reviewed, and from then on in the core), "drop 3 5" is `reject` of those (dropped), "3:
-new text" is `edit` (current items only; a past value is kept or dropped).
+new text" is `edit` (current items only; a past value is kept or dropped). On Telegram,
+`/quoth review` shows the same memories one at a time with Keep, Drop, Skip and Undo buttons
+([review card](HERMES.md#review-card-quoth-review)); each tap is one `accept`, `reject` or
+`undo` whose batch is the tap (`tap:<card>:<n>`).
 
 ## Serving
 
