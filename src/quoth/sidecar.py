@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import argparse
 from concurrent.futures import Future, ThreadPoolExecutor, TimeoutError as FutureTimeout
+from datetime import datetime
 from http.server import BaseHTTPRequestHandler
 import json
 import logging
@@ -173,6 +174,21 @@ def _opt_bool(body: dict, key: str) -> bool | None:
     if value is not None and not isinstance(value, bool):
         raise SidecarError(f"invalid_{key}")
     return value
+
+
+def _now(body: dict) -> datetime | None:
+    """`now`, an ISO date or datetime, for a dry run (the eval harness passes a question's
+    `asked_at`): the moment its relative dates resolve against. Live requests use the clock.
+    A moment with an offset is moved into the server's zone, as the live clock is: a UTC
+    capture time just after midnight in Berlin is that Berlin day."""
+    raw = _opt_str(body, "now") if body.get("dry_run") else None
+    if raw is None:
+        return None
+    try:
+        when = datetime.fromisoformat(raw)
+    except ValueError:
+        raise SidecarError("invalid_now") from None
+    return when.astimezone() if when.tzinfo else when
 
 
 def _ids(body: dict, *, single: bool = True) -> list[int]:
@@ -435,7 +451,7 @@ class Quoth:
         future, status = None, "disabled"
         if self.evidence is not None and k_evidence > 0:
             future, status = self._submit_evidence(query, max(vault_pool, k_cand), max(claim_pool, k_cand),
-                                                   turn=turn)
+                                                   turn=turn, now=_now(body))
         t0 = time.monotonic()
         with self.lock:
             lexical_all = ledger.recall(self.conn, query, k=max(claim_pool, k_cand))
@@ -742,12 +758,12 @@ class Quoth:
         except Exception:
             log.warning("tool log record skipped")
 
-    def _dense_work(self, query: str, k: int, k_claims: int) -> dict:
+    def _dense_work(self, query: str, k: int, k_claims: int, now: datetime | None = None) -> dict:
         """Evidence-worker job: vault top-k plus accepted claims close in meaning to the query."""
         t0 = time.monotonic()
         queries = getattr(self.evidence, "queries", None)
         if queries is not None:
-            bundle = self.evidence.bundle(query, k, self.model, purpose="prefetch", with_scores=True)
+            bundle = self.evidence.bundle(query, k, self.model, purpose="prefetch", with_scores=True, now=now)
         else:
             bundle = self.evidence.bundle(query, k, self.model)
         ms = {"vault": _ms(t0)}
@@ -958,7 +974,8 @@ class Quoth:
         return {"claims": score_pairs(model, query, [text for _, text in claims], until, cancel),
                 "deep": score_pairs(model, query, texts[live:], until, cancel)}
 
-    def _submit_evidence(self, query: str, k: int, k_claims: int = PREFETCH_CLAIMS, turn: dict | None = None):
+    def _submit_evidence(self, query: str, k: int, k_claims: int = PREFETCH_CLAIMS, turn: dict | None = None,
+                         now: datetime | None = None):
         """Start the turn's evidence job, or `busy` while the previous one still runs (no job
         is started). With a logged `turn`, the job gets its id before it is submitted and a
         done callback that writes its one completion line."""
@@ -978,7 +995,7 @@ class Quoth:
                 turn["job"] = new_id()
                 self.prefetch_log.job_started(turn["job"], turn["req"])
             self._evidence_turn = turn
-            self._evidence_future = future = self._evidence_pool.submit(self._dense_work, query, k, k_claims)
+            self._evidence_future = future = self._evidence_pool.submit(self._dense_work, query, k, k_claims, now)
         if turn is not None:
             self._log_event(turn, "submitted", submitted_ms=_ms(turn["t0"]))
             future.add_done_callback(lambda f: self._job_done(turn, f))
@@ -1201,7 +1218,7 @@ class Quoth:
         from .serving import SnapshotUnavailable
         try:
             result = self.evidence.bundle(query, D.EVIDENCE_K if k is None else k, self.model, path=path,
-                                          path_prefix=prefix, include_explicit=include_explicit)
+                                          path_prefix=prefix, include_explicit=include_explicit, now=_now(body))
         except SnapshotUnavailable as exc:
             raise SidecarError("evidence_unavailable", 503) from exc
         except NoteNotFound as exc:

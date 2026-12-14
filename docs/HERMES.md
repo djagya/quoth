@@ -252,7 +252,25 @@ look-alikes, but a weak word match never passes a clearly better meaning match.
   than the answer. A named hit passes
   the cosine floor and gap (gate reason `name`); every other lexical-only hit must clear the
   floor and gap like a dense one. This is what lets an exact name or path reach the block
-  when its cosine is low, without letting a stray word match in. Dense mode names nothing.
+  when its cosine is low, without letting a stray word match in.
+- **The date rule** (both modes). A query that names one date or range (`quoth.when`: "today",
+  "yesterday", "this week", "last week", "this month", "last month", "on December 11",
+  "11.12.2025", "2026-12-11", and the Russian "сегодня", "вчера", "на этой неделе",
+  "11 декабря") adds `DATE_BONUS` (`recall_defaults`, in cosine units) to the ranking score of
+  the chunks of notes written in that range; in hybrid it reaches the fusion through the dense
+  list. A note's date is its validated note date (filename date equal to frontmatter
+  `created`, `quoth.dated`), never an event date or mtime. `via` says `dated`. A date never
+  names a note: the gate judges the hit's real cosine like any other, so a date-only question
+  ("what did I write yesterday") ranks the day's page near the top of `evidence_bundle`, but
+  prefetch injects it only when it clears the floor and gap. Relative dates use the process's
+  local clock and timezone, so export `TZ` (e.g. `Europe/Berlin`) for the sidecar. A day and
+  month without a year is the upcoming one if it is at most 31 days ahead, otherwise the latest
+  past one. A bare `dd.mm` ("11.12") is a day and month, so some numbers that only look like
+  dates are read as dates ("Ubuntu 22.04", "12.05 EUR", "в 10.05"); one-digit parts ("3.12",
+  "1.5") and three-part versions ("0.19.2") are not read. Four digits after a day and month
+  are its year, and one outside 1990..2100 makes it no date ("born 12 May 1985"); "may" is the month only as "May" or after "on"/"in".
+  A query that names two different dates, or a span of days ("from 1 to 5 December"), gets no
+  date bonus. A misread only nudges. A query without a date phrase ranks exactly as before.
 - **Filters are pre-filters.** `path_prefix` and the recall tiers are applied in the vector
   matrix and the FTS queries, before ranking, so `k` hits come from inside the filter.
 - **Copies are dropped**: a hit whose normalized text (casefolded words) repeats an earlier

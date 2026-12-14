@@ -13,7 +13,7 @@ Everything runs locally on CPU. Nothing listens on the network.
 
 | Component | Code | What it does |
 |---|---|---|
-| Evidence engine | `ingest.py`, `chunker.py`, `embed/`, `dense.py`, `search.py`, `retrieval.py`, `live.py`, `snapshot_contract.py`, `evidence.py`, `evidence_service.py` | Incremental vault ingest by path and SHA-256; heading-aware chunks (about 1,200 characters with 200 of overlap, long paragraphs cut at sentence ends) with line locators; BGE-M3 vectors of each chunk under its note title, aliases and heading path; dense top-k (opt-in hybrid: dense + BM25 + trigram + named notes, RRF) with path and tier pre-filters and per-note diversity; links, per-hit freshness and bounded evidence bundles |
+| Evidence engine | `ingest.py`, `chunker.py`, `embed/`, `dense.py`, `search.py`, `retrieval.py`, `when.py`, `dated.py`, `live.py`, `snapshot_contract.py`, `evidence.py`, `evidence_service.py` | Incremental vault ingest by path and SHA-256; heading-aware chunks (about 1,200 characters with 200 of overlap, long paragraphs cut at sentence ends) with line locators; BGE-M3 vectors of each chunk under its note title, aliases and heading path; dense top-k (opt-in hybrid: dense + BM25 + trigram + named notes, RRF) with path and tier pre-filters and per-note diversity; a small rank bonus for notes written on the dates a query names; links, per-hit freshness and bounded evidence bundles |
 | Snapshots | `refresh.py`, `freshness.py`, `serving.py`, `migrations/` | The evidence schema (vault notes, versions, chunks, vectors and the lexical indexes); builds a new frozen snapshot plus manifest, checks freshness against the vault and the code, admits a snapshot (or a symlink pointer to one) for read-only serving |
 | Bundles | `bundle.py` | Portable full or scope-only copies of a snapshot with a verifiable manifest |
 | Nightly refresh | `nightly.py`, `quality.py`, `heartbeat.py`, `gold_drift.py` | Builds a successor when the vault changed, scores it against the serving snapshot, switches the pointer only when it passes, writes receipts and a heartbeat |
@@ -93,7 +93,10 @@ BM25 and trigram lists and the notes the query names, so exact names and paths a
 blurs are found. One multilingual model covers mixed-language vaults, runs on CPU through
 ONNX Runtime, and gives scores with an absolute meaning, which the relevance gate needs: every
 hit keeps its real cosine, and a lexical-only hit below the floor passes only when the query
-names its note. Path and recall-tier filters apply before ranking. The lexical lists are not
+names its note. A query that names dates ("yesterday", "on December 11", "вчера") adds a
+small bonus to the ranking score of the notes written then (validated note date, `dated.py`;
+resolved by `when.py`); the gate still judges their real cosine. Path and
+recall-tier filters apply before ranking. The lexical lists are not
 a fallback: if the model or the vectors are missing, serving fails instead of degrading.
 Model files are never downloaded at serving time. `--retrieval dense` keeps the cosine-only
 ranking for comparison.
