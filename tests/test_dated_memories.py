@@ -535,6 +535,18 @@ def test_a_private_note_is_never_auto_added(app, monkeypatch):
     assert out["claim"]["review_status"] == "pending" and out["claim"]["quote_verified"] == 1
 
 
+@pytest.mark.parametrize("auto", [True, False])
+def test_a_private_note_never_restates_a_memory_s_date(app, monkeypatch, auto):
+    monkeypatch.setattr(scopes, "explicit_scopes", lambda: frozenset({"work"}))
+    cid = core.propose(app.conn, text="Ari wants to leave the agency.", kind="project_state", origin="owner_note",
+                       proposer="t", evidence_quote="leave", evidence_locator="ME/Other.md",
+                       verifier=lambda *_: True, valid_from="2026-11-01", auto=True)["claim"]["id"]
+    out = _propose(app, text="Ari wants to leave the agency.", kind="project_state", auto=auto,
+                   quote="leave the agency next spring", note_path="WORK/Private plans.md", valid_from="2025-01-05")
+    assert out["decision"] == "noop_duplicate" and "restated" not in out
+    assert core.spans(app.conn, [cid])[cid][0].startswith("2026-11-01")
+
+
 def test_owner_messages_lists_short_and_repeated_messages_at_once(app):
     db = sqlite3.connect(app.state_db)
     db.executemany("INSERT INTO messages(id, session_id, role, active, compacted, timestamp, content)"

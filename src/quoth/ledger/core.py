@@ -223,7 +223,8 @@ def propose(conn: sqlite3.Connection, *, text: str, kind: str, origin: str, prop
             evidence_locator: str | None = None, confidence: float | None = None,
             subject_key: str | None = None, supersedes: int | None = None,
             scope: str = "general", verifier: Verifier | None = None,
-            valid_from: str | None = None, auto: bool = False, now: str | None = None) -> dict:
+            valid_from: str | None = None, auto: bool = False, now: str | None = None,
+            restate: bool = True) -> dict:
     """Record a claim after write-time reconcile: pending, or with `auto` accepted at once, unreviewed.
 
     `valid_from` is when the fact became true (a date or an ISO time; default: when it was
@@ -272,7 +273,7 @@ def propose(conn: sqlite3.Connection, *, text: str, kind: str, origin: str, prop
         same, refused = _identity(conn, normalize(text), evidence_locator, valid_from, subject_key, supersedes)
         if same is not None:  # a restatement takes what an auto-add takes: verified words without a history
             restated = _restate(conn, same, valid_from or now, evidence_locator, proposer, now, origin,
-                                verified and refused is None)
+                                restate and verified and refused is None)
             return {"decision": "noop_duplicate", "claim": _view(same), "closest": [], "auto_accepted": False,
                     **restated}
         current = _current(conn)

@@ -108,8 +108,9 @@ final punctuation folded) or the same source (`evidence_locator`), whatever thei
   `restated` event on the claim records the earlier date, the proposal's `evidence_locator` and its
   origin; the reply carries `restated` (that date). It takes what an auto-add takes: an
   `owner_statement`, or an `owner_note` whose quote was verified, and words and a source with no
-  history but live values (below). Anything else (an inference, an import, an unverified note, the
-  same or a later date, words the owner dropped before) is a plain re-proposal. Dates compare as
+  history but live values (below). Anything else (an inference, an import, an unverified note, a
+  note of the explicit recall tier in the sidecar, the same or a later date, words the owner dropped
+  before) is a plain re-proposal (`propose(restate=False)`). Dates compare as
   instants (a date is its midnight, UTC).
 
   Recall, the review card, `digest bucket=unreviewed`, the past values and the control panel show a
