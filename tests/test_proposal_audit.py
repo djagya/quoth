@@ -177,6 +177,20 @@ def test_reproposals_and_repeat_junk(ledger_path):
     assert sum(sum(day.values()) for day in out["proposals_per_day_last_30d"].values()) == 8
 
 
+def test_a_restatement_counts_as_a_re_proposal(tmp_path):
+    # A morning page dates a memory earlier (`restated`): the job said the same thing again.
+    path = tmp_path / "ledger.db"
+    conn = core.open_ledger(path)
+    for day, loc in (("2026-09-01", "hermes:tg1:1"), ("2026-05-01", "hermes:tg1:2")):
+        out = core.propose(conn, text="Owner lives in Oscarville", kind="identity", origin="owner_statement",
+                           proposer="job", evidence_quote="q", evidence_locator=loc, verifier=lambda l, q: True,
+                           subject_key="home_city", valid_from=day, auto=True, now="2026-10-01T00:00:00.000Z")
+    conn.close()
+    assert out["restated"] == "2026-05-01T00:00:00.000Z"
+    events = _run(path)["events"]
+    assert events["claims_re_proposed_as_noop_duplicate"] == 1 and events["all_time"]["restated"] == 1
+
+
 def test_output_has_no_text_ids_or_locators_and_leaves_the_ledger_unchanged(ledger_path):
     before = hashlib.sha256(ledger_path.read_bytes()).hexdigest()
     raw = json.dumps(_run(ledger_path))
