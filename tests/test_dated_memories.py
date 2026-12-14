@@ -14,7 +14,7 @@ import threading
 import pytest
 
 from quoth import episodes as ep
-from quoth import relevance, sidecar
+from quoth import relevance, scopes, sidecar
 from quoth.db import open_db
 from quoth.embed.backends import get_embedder
 from quoth.embed.store import embed_chunks
@@ -448,7 +448,8 @@ def state_db(tmp_path):
 
 NOTES = {
     "ME/morning pages/2026-11-02.md": "---\ncreated: 2026-11-02\n---\n# Morning\n\nI started learning the cello this autumn.\n",
-    "ME/Diary.md": "# Diary\n\nRain again.\n",
+    "ME/Diary.md": "# Diary\n\nRain again, and the shed roof leaks.\n",
+    "WORK/Private plans.md": "# Plans\n\nI want to leave the agency next spring.\n",
 }
 
 
@@ -505,6 +506,48 @@ def test_a_note_quote_is_checked_against_the_snapshot_and_dated_by_the_note(app)
     with pytest.raises(core.LedgerRejected, match="quote_not_verified"):
         _propose(app, text="Ari is learning the cello.", quote="started learning the cello",
                  note_path="ME/Missing.md", auto=True)
+
+
+def test_a_note_without_a_checked_date_needs_valid_from_to_auto_add(app):
+    body = {"text": "The shed roof leaks.", "kind": "environment", "quote": "the shed roof leaks",
+            "note_path": "ME/Diary.md"}
+    with pytest.raises(sidecar.SidecarError, match="valid_from_required"):
+        _propose(app, **body, auto=True)  # never "since today", which could replace a newer memory
+    dated = _propose(app, **body, auto=True, valid_from="2026-10-02")
+    assert dated["auto_accepted"] and dated["claim"]["valid_from"] == "2026-10-02T00:00:00.000Z"
+    waits = _propose(app, **body | {"text": "The shed roof leaks again."})
+    assert waits["claim"]["review_status"] == "pending" and waits["claim"]["valid_from"] is None
+
+
+def test_a_note_quote_is_always_checked_and_routed_by_its_field(app):
+    out = _propose(app, text="The shed roof leaks.", kind="environment", quote="the shed roof leaks",
+                   note_path="ME/Diary.md")
+    assert out["claim"]["origin"] == "owner_note" and out["claim"]["quote_verified"] == 1
+    for body in ({"quote": "the roof is fine", "note_path": "ME/Diary.md"},  # not in the note, even without auto
+                 {"quote": "the shed roof leaks", "locator": "ME/Diary.md"},  # a note path cited as a message
+                 {"quote": "moved to Quendorf", "note_path": "hermes:tg1:1"}):  # a message cited as a note
+        with pytest.raises(core.LedgerRejected, match="quote_not_verified"):
+            _propose(app, text="Something else.", kind="environment", **body)
+
+
+def test_a_private_note_is_never_auto_added(app, monkeypatch):
+    monkeypatch.setattr(scopes, "explicit_scopes", lambda: frozenset({"work"}))
+    out = _propose(app, text="Ari wants to leave the agency.", kind="project_state", auto=True,
+                   quote="leave the agency next spring", note_path="WORK/Private plans.md", valid_from="2026-11-01")
+    assert out["auto_accepted"] is False and out["auto_refused"] == "private_note"
+    assert out["claim"]["review_status"] == "pending" and out["claim"]["quote_verified"] == 1
+
+
+def test_owner_messages_lists_short_and_repeated_messages_at_once(app):
+    db = sqlite3.connect(app.state_db)
+    db.executemany("INSERT INTO messages(id, session_id, role, active, compacted, timestamp, content)"
+                   " VALUES (?,?,?,?,?,?,?)", [(7, "tg1", "user", 1, 0, 1_765_300_000.0, "[Ari] Call me Ari"),
+                                               (8, "tg1", "user", 1, 0, 1_765_400_000.0, "[Ari] Call me Ari")])
+    db.commit()
+    db.close()
+    listed = app.owner_messages({"since": "2025-12-09", "until": "2025-12-12"})["messages"]
+    assert [(m["locator"], m["text"]) for m in listed] == [("hermes:tg1:7", "Call me Ari"), ("hermes:tg1:8", "Call me Ari")]
+    assert listed[0]["timestamp"] == message_time(app.state_db, "hermes:tg1:7")
 
 
 def test_owner_messages_lists_the_owners_words_by_date_in_pages(app):

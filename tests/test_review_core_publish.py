@@ -122,6 +122,21 @@ def test_auto_added_memory_enters_the_core_after_the_owners_review(provider, ser
     assert "core" not in pending  # nothing accepted: nothing published
 
 
+def test_undoing_an_ok_takes_the_memory_out_of_the_published_core(provider, served, state_db, tmp_path):
+    app, _ = served
+    app.core_dir = tmp_path / "core"
+    say(state_db, "I moved to Quendorf last spring")
+    stated = _call(provider, "propose_claim", text="Alex lives in Quendorf.", kind="identity",
+                   reason="the owner said so", quote="moved to Quendorf", auto=True)
+    _turn(state_db, "ok")
+    _call(provider, "review_claims", action="accept", ids=[stated["claim"]["id"]], approval_quote="ok")
+    assert "Quendorf" in _published(app)
+    _turn(state_db, "undo")
+    undone = _call(provider, "review_claims", action="undo", approval_quote="undo")
+    assert undone["results"][0]["undone"] == "reviewed" and undone["core"]["claims"] == 0
+    assert "Quendorf" not in _published(app)
+
+
 def test_startup_publishes_a_missing_or_stale_core(provider, served, tmp_path):
     app, _ = served
     app.core_dir = tmp_path / "core"
