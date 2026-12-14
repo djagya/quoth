@@ -14,7 +14,8 @@ here, behind JSON over HTTP on a Unix socket. One process serves:
 - ``POST /v1/mirror``      Hermes built-in MEMORY/USER writes, kept as pending ``imported`` claims
 - ``POST /v1/view``        read-only text views for the ``/quoth`` chat command
 - ``POST /v1/episodes``    earlier chat messages: what the assistant said, or what the owner wrote
-- ``POST /v1/owner-messages`` what the owner wrote in a date range, oldest first, paged
+- ``POST /v1/owner-messages`` what the owner wrote in a date range, oldest first, paged; or one
+  message, whole, by its locator
 - ``POST /v1/ledger-view`` read-only ledger/core views for the WebUI control process, on a
   separate ``mode=ro`` connection (that process never opens the ledger file itself)
 
@@ -60,7 +61,7 @@ import numpy as np
 from . import __version__, paths
 from .ledger import core as ledger
 from .ledger.authored import (StateDbVerifier, approval, find_authored, is_assent, is_undo,
-                              message_time, owner_messages, previous_authored)
+                              message_time, owner_message, owner_messages, previous_authored)
 from .claim_index import ClaimIndex
 from .ledger.compile import compile_core, core_freshness, publish_core, published_core
 from . import history
@@ -1479,9 +1480,14 @@ class Quoth:
         """`owner_messages`: what the owner wrote from `since` until before `until` (dates or ISO
         times, UTC; `until` defaults to a day after `since`), oldest first, a page at a time, read
         from state.db with the quote check's rules (`authored.owner_messages`): each locator with
-        a quote from its text passes `propose_claim`'s quote check."""
+        a quote from its text passes `propose_claim`'s quote check. With `locator`, that one message, whole."""
         if self.state_db is None:
             raise SidecarError("state_db_unconfigured", 503)
+        if (locator := _opt_str(body, "locator")) is not None:
+            message = owner_message(self.state_db, locator)
+            if message is None:
+                raise SidecarError("message_not_found", 404)
+            return {"messages": [message]}
         since = _when(_opt_str(body, "since"))
         if since is None:
             raise SidecarError("since_required")

@@ -595,6 +595,8 @@ def test_the_nightly_job_flow_through_the_plugin(app, monkeypatch, tmp_path):
         assert out["ok"] and out["auto_accepted"] and out["claim"]["valid_from"].startswith("2025-12-07")
         review = json.loads(p.handle_tool_call("review_claims", {"action": "digest", "bucket": "unreviewed"}))
         assert review["unreviewed"] == 1 and review["group"]["items"][0]["since"] == "2025-12-07"
+        whole = json.loads(p.handle_tool_call("owner_messages", {"locator": message["locator"]}))
+        assert whole["ok"] and whole["messages"] == [message | {"truncated": False}]
     finally:
         server.shutdown()
         server.server_close()
@@ -1393,6 +1395,65 @@ def test_owner_messages_redacts_credentials_and_a_quote_of_the_redacted_text_is_
         _propose(app, text="Ari has a key.", quote=text, locator="hermes:tg1:9", auto=True)
     ok = _propose(app, text="Ari goes by Ari.", quote="call me Ari", locator="hermes:tg1:9", auto=True)
     assert ok["auto_accepted"]
+
+
+
+def _owner_says(app, message_id, text, ts=1_765_600_000.0):
+    db = sqlite3.connect(app.state_db)
+    db.execute("INSERT INTO messages(id, session_id, role, active, compacted, timestamp, content) VALUES (?,?,?,?,?,?,?)",
+               (message_id, "tg1", "user", 1, 0, ts, "[Ari] " + text))
+    db.commit()
+    db.close()
+    return f"hermes:tg1:{message_id}"
+
+
+def test_the_nightly_rewording_of_a_quote_sera_cited_in_chat_is_a_no_op(app):
+    # Sera proposes in the chat, in English; the nightly job re-reads the message and proposes it again in Russian.
+    locator = _owner_says(app, 20, "Я переехал в Квендорф в марте.")
+    sera = _propose(app, text="Ari moved to Quendorf in March.", quote="переехал в Квендорф в марте.", session_id="tg1",
+                    auto=True, subject_key="city")
+    assert sera["auto_accepted"] and sera["claim"]["evidence_locator"] == locator
+    rows = app.conn.execute("SELECT count(*) FROM claims").fetchone()[0]
+    nightly = _propose(app, text="Ари живёт в Квендорфе с марта.", quote="переехал в  Квендорф в марте", locator=locator,
+                       auto=True, subject_key="home")
+    assert nightly["decision"] == "noop_duplicate" and nightly["claim"]["id"] == sera["claim"]["id"]
+    assert [c["id"] for c in nightly["closest"]] == [sera["claim"]["id"]] and "restated" not in nightly
+    assert app.conn.execute("SELECT count(*) FROM claims").fetchone()[0] == rows
+
+
+def test_the_same_quote_as_another_kind_waits_for_review(app):
+    locator = _owner_says(app, 20, "Я переехал в Квендорф в марте.")
+    first = _propose(app, text="Ari moved to Quendorf in March.", quote="переехал в Квендорф", locator=locator,
+                     auto=True)
+    other = _propose(app, text="Ари нравится Квендорф.", kind="preference", quote="переехал в Квендорф",
+                     locator=locator, auto=True)
+    assert other["decision"] != "noop_duplicate" and other["claim"]["id"] != first["claim"]["id"]
+    assert not other["auto_accepted"] and other["auto_refused"] == "same_source"
+    assert other["claim"]["review_status"] == "pending" and core.get(app.conn, first["claim"]["id"])["current"]
+
+
+def test_a_second_quote_from_one_page_still_auto_adds(conn):
+    page = "Morning Pages/2026-12-13.md"
+    cello = _fact(conn, "Plays the cello.", "2026-12-13", key="hobby", loc=page)
+    rye = _fact(conn, "Likes rye bread.", "2026-12-13", key=None, loc=page)
+    assert cello["auto_accepted"] and rye["auto_accepted"] and "auto_refused" not in rye
+    assert rye["claim"]["id"] != cello["claim"]["id"]
+
+
+def test_a_long_message_is_read_whole_by_its_locator(app):
+    # A voice-note transcript runs past the list's 4,000 characters; by its locator it comes whole, redacted.
+    long = "Я переехал в Квендорф. " * 300 + "password: hunter2xyz99 and the end."
+    locator = _owner_says(app, 21, long)
+    listed = app.owner_messages({"since": "2025-12-13", "until": "2025-12-14"})["messages"]
+    assert listed[0]["locator"] == locator and listed[0]["truncated"] and len(listed[0]["text"]) == 4000
+    whole = app.owner_messages({"locator": locator})["messages"]
+    assert len(whole) == 1 and whole[0]["truncated"] is False and whole[0]["timestamp"] == listed[0]["timestamp"]
+    assert whole[0]["text"].startswith(listed[0]["text"]) and whole[0]["text"].endswith("and the end.")
+    assert "hunter2xyz99" not in whole[0]["text"] and len(whole[0]["text"]) > 6000
+    # The assistant's words, an injected turn, a scheduled run and a message that is not there are no owner's message.
+    for bad in ("hermes:tg1:2", "hermes:tg2:5", "hermes:cron1:4", "hermes:tg1:99", "not-a-locator"):
+        with pytest.raises(sidecar.SidecarError, match="message_not_found"):
+            app.owner_messages({"locator": bad})
 
 
 def test_message_time_of_a_missing_state_db_is_none(tmp_path):
