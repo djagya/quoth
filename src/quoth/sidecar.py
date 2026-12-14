@@ -8,7 +8,8 @@ here, behind JSON over HTTP on a Unix socket. One process serves:
 - ``POST /v1/prefetch``    accepted claims (and, on a past-intent turn, the values they replaced) + top vault evidence for a turn, pre-formatted
 - ``POST /v1/propose``     ``propose_claim``: pending, or with ``auto`` and the owner's verified words, added unreviewed
 - ``POST /v1/review``      ``review_claims``: reading is free; decisions need the owner's words
-  (or a tap on the owner's review card, sent only by the plugin's Telegram handler)
+  or a card ``tap`` (the plugin's Telegram handler checks who pressed; the sidecar trusts a ``tap``
+  as it trusts any caller of its socket)
 - ``POST /v1/evidence``    ``evidence_bundle``, identical to the read-only MCP tool (``include_history`` adds past values)
 - ``POST /v1/mirror``      Hermes built-in MEMORY/USER writes, kept as pending ``imported`` claims
 - ``POST /v1/view``        read-only text views for the ``/quoth`` chat command

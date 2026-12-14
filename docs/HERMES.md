@@ -94,7 +94,8 @@ Authorship never comes from the caller:
 - an `owner_note` claim is added with `auto` only when its `quote` is in that note of the
   serving snapshot (any served note, private areas included: the check says only yes or no);
 - a review decision needs `approval_quote`: the owner's reply that opened the current turn,
-  verified the same way, or a tap on the owner's [review card](#review-card-quoth-review);
+  verified the same way, or a `tap` of the owner's [review card](#review-card-quoth-review)
+  (the plugin checks who pressed; the sidecar trusts a `tap` as it trusts any socket caller);
 - every review request must state its `context`, and decisions are refused outside
   `primary`.
 
@@ -265,9 +266,13 @@ sidecar trusts it as it trusts every caller of its socket ([trust model](#trust-
 callback_data is `qr:<card>:<k|d|s|u>:<id shown>` (under Telegram's 64 bytes), matched by
 the handler's `pattern=^qr:`, so Hermes' own button flows are untouched; the card text stays
 under Telegram's 4,096 characters (memory 600, quote 500, at most 5 source labels of 40).
-On a Hermes without `register_telegram_handler`, in another chat surface, or on an older
-Hermes that passes the command no source, `/quoth review` answers with a hint to review in
-text, and the plugin loads as before.
+Hermes calls the command with its arguments only, so the plugin reads the chat from the
+session variables the gateway binds around it (`HERMES_SESSION_PLATFORM`, `_CHAT_ID`,
+`_USER_ID`, `_CHAT_TYPE`, through `gateway.session_context.get_session_env`). On a Hermes
+without `register_telegram_handler` or `gateway.session_context`, in another chat surface or
+with any of them empty, `/quoth review` answers with a hint to review in text, and the plugin
+loads as before. A reply from the sidecar without `ok` is shown as an error, never as an empty
+queue.
 
 ## Recall (`/v1/prefetch`)
 

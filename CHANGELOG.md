@@ -14,7 +14,7 @@ the `v*` tags.
   usual review path with a recorded approval that names it. Only the Telegram user who opened
   the card, on that card, can act, and consent memories still need the text review. It needs a
   Hermes with `register_telegram_handler`; without it the plugin loads and the text review
-  works as before. Reinstall the plugin and reload the gateway.
+  works as before. Reinstall the plugin, reload the gateway. Restart the sidecar.
 
 ### Serving
 
