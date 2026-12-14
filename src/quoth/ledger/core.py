@@ -232,14 +232,13 @@ def propose(conn: sqlite3.Connection, *, text: str, kind: str, origin: str, prop
     from their dates (`_settle`): an older-dated claim never replaces a newer one, unless it names it in `supersedes`.
 
     `auto` needs the owner's verified words: an `owner_statement`, or an `owner_note` whose quote
-    `verifier` finds in that note (an `owner_note` with a quote is always verified). An auto-added
+    `verifier` finds in that note (an `owner_note` with a quote is verified with `auto` or when a `verifier` is given). An auto-added
     claim is served by recall at once and enters the core only after the owner's review
     (`accept`); the owner's `reject` drops it. It stays pending, with `auto_refused`, when it or
     its subject's current value is `consent` ("consent_needs_review"), or as `_identity` finds
     ("has_history", "same_source"), when its subject's current value has the same date and time
     ("same_date": a tie is never settled by which arrived first; a date-only value ties its whole day), or when it names in `supersedes`
-    a claim dated after it ("dated_before_named": the owner confirms such a correction), or when
-    it restates a live claim's words as true since an earlier day ("date_differs": the owner picks the date).
+    a claim dated after it ("dated_before_named": the owner confirms such a correction).
 
     Returns {decision, claim, closest, auto_accepted}. decision is one of
     add | noop_duplicate | replace_pending | supersede_proposed.
@@ -270,8 +269,6 @@ def propose(conn: sqlite3.Connection, *, text: str, kind: str, origin: str, prop
         raise LedgerRejected("auto_needs_owner_words")  # inferences and imports always wait
     with _tx(conn):
         same, refused = _identity(conn, normalize(text), evidence_locator, valid_from, subject_key, supersedes)
-        if same is not None and valid_from and _day(valid_from) < _day(same["valid_from"] or same["recorded_at"]):
-            same, refused = None, "date_differs"  # the same words said true since earlier: the owner picks the date
         if same is not None:
             _event(conn, same["id"], "re_proposed", proposer, now, origin=origin)
             return {"decision": "noop_duplicate", "claim": _view(same), "closest": [], "auto_accepted": False}
