@@ -365,10 +365,12 @@ def owner_messages(state_db: str | Path, since: float, until: float, *, limit: i
     {messages: [{locator, timestamp, text}], next_offset}: what `authored_text` accepts (a user
     turn of a primary chat, never injected, synthetic or runtime text), each with its authored
     payload, so a locator with a quote from its text verifies. Short and repeated messages count.
+    Credentials are redacted as `episode_search` does (a quote copied from redacted text does not verify).
     Text over MAX_LISTED_CHARS is cut (`truncated`). `offset` is a position in the day's user
     rows, not a count of messages: pass `next_offset` back for the next page. SQLite skips to
     it and the page stops at `limit` messages; `next_offset` is None when no more remain.
     """
+    from ..episodes import _redact  # the one redaction list; episodes imports this module
     db = sqlite3.connect(f"file:{Path(state_db).resolve()}?mode=ro", uri=True)
     try:
         rows = db.execute(
@@ -386,6 +388,7 @@ def owner_messages(state_db: str | Path, since: float, until: float, *, limit: i
                 next_offset = position
                 break
             position += 1
+            text = _redact(text)[0]
             item = {"locator": locator, "timestamp": _utc(ts), "text": text[:MAX_LISTED_CHARS]}
             listed.append(item | ({"truncated": True} if len(text) > MAX_LISTED_CHARS else {}))
     finally:

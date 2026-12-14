@@ -1416,3 +1416,17 @@ def test_dropping_the_correction_brings_the_replaced_value_back(conn, drop):
     else:
         core.undo_auto_accept(conn, berlin, now="2026-12-13T10:00:00.000Z")
     assert _current_texts(conn) == ["Lives in Quendorf."] and core.get(conn, quendorf)["current"]
+
+
+def test_owner_messages_redacts_credentials_and_a_quote_of_the_redacted_text_is_refused(app):
+    db = sqlite3.connect(app.state_db)
+    db.execute("INSERT INTO messages(id, session_id, role, active, compacted, timestamp, content)"
+               " VALUES (9, 'tg1', 'user', 1, 0, 1765500000.0, '[Ari] My key is AKIAIOSFODNN7EXAMPLE and password: hunter2xyz99, call me Ari')")
+    db.commit()
+    db.close()
+    text = app.owner_messages({"since": "2025-12-11", "until": "2025-12-13"})["messages"][0]["text"]
+    assert "AKIAIOSFODNN7EXAMPLE" not in text and "hunter2xyz99" not in text and "[REDACTED" in text
+    with pytest.raises(core.LedgerRejected, match="quote_not_verified"):
+        _propose(app, text="Ari has a key.", quote=text, locator="hermes:tg1:9", auto=True)
+    ok = _propose(app, text="Ari goes by Ari.", quote="call me Ari", locator="hermes:tg1:9", auto=True)
+    assert ok["auto_accepted"]
