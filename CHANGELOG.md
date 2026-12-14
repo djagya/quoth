@@ -3,6 +3,21 @@
 Notable changes, newest first. Versions follow `version` in `pyproject.toml`; releases are
 the `v*` tags.
 
+## Unreleased
+
+No ledger migration and no index-contract file changed.
+
+### Memory
+
+- **`owner_messages` lists what was already taken from each message.** Every message, listed or read
+  by locator, has `cited_by`: the claims taken from it that still stand (pending, or accepted current or past), each
+  `{id, text, kind, review_status}`, from one ledger query per page. The nightly job skips what
+  Sera already proposed from a message instead of storing the fact twice.
+- **`owner_messages` reads one message whole.** With `{locator}` the tool and
+  `POST /v1/owner-messages` return that owner's message uncut (`truncated: false`), redacted as the
+  list is; `message_not_found` when it is not one. A voice-note transcript over the list's 4,000
+  characters is read in full this way. An empty `locator` is no locator.
+
 ## 0.20.1 — an earlier restatement by the owner dates a memory's shown since
 
 No ledger migration and no index-contract file changed: the ledger and the serving snapshot

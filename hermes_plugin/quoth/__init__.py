@@ -258,7 +258,11 @@ OWNER_MESSAGES_SCHEMA = {
         "List what the owner wrote in their chats in a date range, oldest first (their own words, "
         "unreviewed; runtime and injected turns excluded). Each message has a hermes:<session>:<message> "
         "locator and timestamp: to keep a fact from it, call propose_claim with its exact words as quote "
-        "and that locator. Pages: pass next_offset back as offset."),
+        "and that locator. Pages: pass next_offset back as offset. A listed text is cut at 4,000 characters "
+        "(truncated=true): pass its locator alone to read that one message whole. Each message lists the "
+        "memories already taken from it (cited_by); propose only facts not there; never reword a listed fact "
+        "(into another language either); use supersedes only when the owner's words correct or update a "
+        "listed fact."),
     "parameters": {
         "type": "object",
         "properties": {
@@ -266,8 +270,11 @@ OWNER_MESSAGES_SCHEMA = {
             "until": {"type": "string", "maxLength": 32, "description": "End, exclusive; default a day after since."},
             "limit": {"type": "integer", "minimum": 1, "maximum": 50},
             "offset": {"type": "integer", "minimum": 0},
+            "locator": {"type": "string", "maxLength": MAX_LOCATOR_CHARS,
+                        "description": "hermes:<session>:<message> of one owner's message: returns it whole, "
+                                       "instead of a date range."},
         },
-        "required": ["since"],
+        "required": [],
     },
 }
 
@@ -449,7 +456,7 @@ class QuothMemoryProvider(MemoryProvider):
                     "session_id": self._session_id}
             route = "/v1/episodes"
         elif tool_name == "owner_messages":
-            body = {k: args.get(k) for k in ("since", "until", "limit", "offset") if args.get(k) is not None}
+            body = {k: args.get(k) for k in ("since", "until", "limit", "offset", "locator") if args.get(k) is not None}
             route = "/v1/owner-messages"
         else:
             return _error(f"unknown_tool:{tool_name}")

@@ -367,7 +367,7 @@ def owner_messages(state_db: str | Path, since: float, until: float, *, limit: i
     turn of a primary chat, never injected, synthetic or runtime text), each with its authored
     payload, so a locator with a quote from its text verifies. Short and repeated messages count.
     Credentials are redacted as `episode_search` does (a quote copied from redacted text does not verify).
-    Text over MAX_LISTED_CHARS is cut (`truncated`). `offset` is a position in the day's user
+    Text over MAX_LISTED_CHARS is cut (`truncated`; `owner_message` reads it whole). `offset` is a position in the day's user
     rows, not a count of messages: pass `next_offset` back for the next page. SQLite skips to
     it and the page stops at `limit` messages; `next_offset` is None when no more remain.
     """
@@ -395,6 +395,18 @@ def owner_messages(state_db: str | Path, since: float, until: float, *, limit: i
     finally:
         db.close()
     return {"messages": listed, "next_offset": next_offset}
+
+
+def owner_message(state_db: str | Path, locator: str) -> dict | None:
+    """The owner's message at `locator` as `owner_messages` lists it, but whole (never cut), or None when it is
+    not one: a long message (a voice-note transcript) is read in full this way."""
+    from ..episodes import _redact
+    match = LOCATOR_RE.fullmatch(locator or "")
+    text = match and authored_text(state_db, match["session"], int(match["message"]))
+    if not text:
+        return None
+    return {"locator": locator, "timestamp": message_time(state_db, locator), "text": _redact(text)[0],
+            "truncated": False}
 
 
 def find_authored(state_db: str | Path, session_id: str, quote: str, scan: int = 200) -> str | None:

@@ -595,6 +595,11 @@ def test_the_nightly_job_flow_through_the_plugin(app, monkeypatch, tmp_path):
         assert out["ok"] and out["auto_accepted"] and out["claim"]["valid_from"].startswith("2025-12-07")
         review = json.loads(p.handle_tool_call("review_claims", {"action": "digest", "bucket": "unreviewed"}))
         assert review["unreviewed"] == 1 and review["group"]["items"][0]["since"] == "2025-12-07"
+        whole = json.loads(p.handle_tool_call("owner_messages", {"locator": message["locator"]}))
+        assert message["cited_by"] == []  # listed before the proposal
+        assert whole["ok"] and whole["messages"] == [message | {"truncated": False, "cited_by": [
+            {"id": out["claim"]["id"], "text": "Ari's sister Mira lives in Brask.", "kind": "person",
+             "review_status": "accepted"}]}]
     finally:
         server.shutdown()
         server.server_close()
@@ -1393,6 +1398,83 @@ def test_owner_messages_redacts_credentials_and_a_quote_of_the_redacted_text_is_
         _propose(app, text="Ari has a key.", quote=text, locator="hermes:tg1:9", auto=True)
     ok = _propose(app, text="Ari goes by Ari.", quote="call me Ari", locator="hermes:tg1:9", auto=True)
     assert ok["auto_accepted"]
+
+
+def _owner_says(app, message_id, text, ts=1_765_600_000.0):
+    db = sqlite3.connect(app.state_db)
+    db.execute("INSERT INTO messages(id, session_id, role, active, compacted, timestamp, content) VALUES (?,?,?,?,?,?,?)",
+               (message_id, "tg1", "user", 1, 0, ts, "[Ari] " + text))
+    db.commit()
+    db.close()
+    return f"hermes:tg1:{message_id}"
+
+
+def _day(app):
+    return app.owner_messages({"since": "2025-12-06", "until": "2025-12-09"})["messages"]
+
+
+def test_a_message_lists_the_live_claims_that_cite_it(app):
+    # Sera took a fact from the message in chat; the nightly job reading it sees that claim and nothing else.
+    sera = _propose(app, text="Ari moved to Quendorf.", quote="moved to Quendorf", locator="hermes:tg1:1", auto=True)
+    by_locator = {m["locator"]: m["cited_by"] for m in _day(app)}
+    taken = {"id": sera["claim"]["id"], "text": "Ari moved to Quendorf.", "kind": "identity",
+             "review_status": "accepted"}
+    assert by_locator["hermes:tg1:1"] == [taken]
+    assert by_locator["hermes:tg2:3"] == by_locator["hermes:tg2:6"] == []  # nobody cited these
+    assert app.owner_messages({"locator": "hermes:tg1:1"})["messages"][0]["cited_by"] == [taken]
+    pending = _propose(app, text="Ari likes Quendorf.", kind="preference", quote="at the start of March",
+                       locator="hermes:tg1:1")
+    assert [(c["id"], c["review_status"]) for c in _day(app)[0]["cited_by"]] == [
+        (sera["claim"]["id"], "accepted"), (pending["claim"]["id"], "pending")]
+
+
+def test_a_rejected_forgotten_or_reworded_claim_is_not_cited_by(app):
+    first = _propose(app, text="Ari moved to Quendorf.", quote="moved to Quendorf", locator="hermes:tg1:1", auto=True)
+    other = _propose(app, text="Ari likes Quendorf.", kind="preference", quote="at the start of March",
+                     locator="hermes:tg1:1")
+    core.reject(app.conn, other["claim"]["id"])
+    assert [c["id"] for c in _day(app)[0]["cited_by"]] == [first["claim"]["id"]]
+    worded = core.edit(app.conn, first["claim"]["id"], text="Ari lives in Quendorf.")
+    assert [c["id"] for c in _day(app)[0]["cited_by"]] == [worded["id"]]  # the old wording is gone
+    core.forget(app.conn, worded["id"], "wrong")
+    assert _day(app)[0]["cited_by"] == []
+    assert app.owner_messages({"locator": "hermes:tg1:1"})["messages"][0]["cited_by"] == []
+
+
+def test_a_value_a_later_one_replaced_is_still_cited_by_its_message(app):
+    # A backfilled or older fact becomes a past value; a re-read of its message must still see it taken.
+    first = _propose(app, text="Ari lives in Quendorf.", quote="moved to Quendorf", locator="hermes:tg1:1",
+                     subject_key="home", auto=True)
+    later = core.propose(app.conn, text="Ari lives in Ostrava.", kind="identity", origin="owner_statement",
+                         proposer="t", evidence_quote="moved to Ostrava", evidence_locator="hermes:tg9:1",
+                         verifier=lambda *_: True, subject_key="home",
+                         supersedes=first["claim"]["id"], valid_from="2026-12-01", auto=True)
+    assert later["auto_accepted"] and core.get(app.conn, first["claim"]["id"])["superseded_by"] == later["claim"]["id"]
+    assert [c["id"] for c in _day(app)[0]["cited_by"]] == [first["claim"]["id"]]
+
+
+def test_a_long_message_is_read_whole_by_its_locator(app):
+    # A voice-note transcript runs past the list's 4,000 characters; by its locator it comes whole, redacted.
+    long = "Я переехал в Квендорф. " * 300 + "password: hunter2xyz99 and the end."
+    locator = _owner_says(app, 21, long)
+    listed = app.owner_messages({"since": "2025-12-13", "until": "2025-12-14"})["messages"]
+    assert listed[0]["locator"] == locator and listed[0]["truncated"] and len(listed[0]["text"]) == 4000
+    whole = app.owner_messages({"locator": locator})["messages"]
+    assert len(whole) == 1 and whole[0]["truncated"] is False and whole[0]["timestamp"] == listed[0]["timestamp"]
+    assert whole[0]["text"].startswith(listed[0]["text"]) and whole[0]["text"].endswith("and the end.")
+    assert "hunter2xyz99" not in whole[0]["text"] and len(whole[0]["text"]) > 6000
+    # The assistant's words, an injected turn, a scheduled run and a message that is not there are no owner's message.
+    for bad in ("hermes:tg1:2", "hermes:tg2:5", "hermes:cron1:4", "hermes:tg1:99", "not-a-locator"):
+        with pytest.raises(sidecar.SidecarError, match="message_not_found"):
+            app.owner_messages({"locator": bad})
+
+
+def test_an_empty_locator_is_no_locator_for_owner_messages(app):
+    _owner_says(app, 25, "A message of the day.")
+    day = {"since": "2025-12-13", "until": "2025-12-14"}
+    assert app.owner_messages({"locator": "", **day}) == app.owner_messages(day)
+    with pytest.raises(sidecar.SidecarError, match="since_required"):
+        app.owner_messages({"locator": ""})
 
 
 def test_message_time_of_a_missing_state_db_is_none(tmp_path):

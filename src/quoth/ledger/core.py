@@ -1410,6 +1410,22 @@ def accepted_current(conn) -> list[tuple[int, str]]:
         f"SELECT id, text FROM claims WHERE review_status = 'accepted' AND {_CURRENT} ORDER BY id")]
 
 
+def cited_by(conn, locators: Iterable[str]) -> dict[str, list[dict]]:
+    """Per locator, the claims taken from it that still stand: pending ones, and accepted values current or
+    past (a value a later one replaced was still taken from that message), not rejected, expired, forgotten
+    or reworded away; [{id, text, kind, review_status}], oldest first."""
+    locators = list(dict.fromkeys(locators))
+    out: dict[str, list[dict]] = {loc: [] for loc in locators}
+    rows = conn.execute(
+        "SELECT id, text, kind, review_status, evidence_locator FROM claims WHERE"
+        f" ((review_status = 'pending' AND valid_to IS NULL AND superseded_by IS NULL)"
+        f" OR (review_status = 'accepted' AND NOT {_CHANGED}))"
+        f" AND evidence_locator IN ({','.join('?' * len(locators))}) ORDER BY id", locators)
+    for r in rows:
+        out[r["evidence_locator"]].append({k: r[k] for k in ("id", "text", "kind", "review_status")})
+    return out
+
+
 def servable(conn, claim_ids: Iterable[int]) -> list[dict]:
     """The given claims that are still accepted and current, in the given order."""
     out = []

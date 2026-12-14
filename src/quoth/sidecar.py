@@ -14,7 +14,8 @@ here, behind JSON over HTTP on a Unix socket. One process serves:
 - ``POST /v1/mirror``      Hermes built-in MEMORY/USER writes, kept as pending ``imported`` claims
 - ``POST /v1/view``        read-only text views for the ``/quoth`` chat command
 - ``POST /v1/episodes``    earlier chat messages: what the assistant said, or what the owner wrote
-- ``POST /v1/owner-messages`` what the owner wrote in a date range, oldest first, paged
+- ``POST /v1/owner-messages`` what the owner wrote in a date range, oldest first, paged; or one
+  message, whole, by its locator
 - ``POST /v1/ledger-view`` read-only ledger/core views for the WebUI control process, on a
   separate ``mode=ro`` connection (that process never opens the ledger file itself)
 
@@ -60,7 +61,7 @@ import numpy as np
 from . import __version__, paths
 from .ledger import core as ledger
 from .ledger.authored import (StateDbVerifier, approval, find_authored, is_assent, is_undo,
-                              message_time, owner_messages, previous_authored)
+                              message_time, owner_message, owner_messages, previous_authored)
 from .claim_index import ClaimIndex
 from .ledger.compile import compile_core, core_freshness, publish_core, published_core
 from . import history
@@ -1479,16 +1480,29 @@ class Quoth:
         """`owner_messages`: what the owner wrote from `since` until before `until` (dates or ISO
         times, UTC; `until` defaults to a day after `since`), oldest first, a page at a time, read
         from state.db with the quote check's rules (`authored.owner_messages`): each locator with
-        a quote from its text passes `propose_claim`'s quote check."""
+        a quote from its text passes `propose_claim`'s quote check. With `locator`, that one message, whole.
+        Each message lists the claims already taken from it that still stand (`cited_by`)."""
         if self.state_db is None:
             raise SidecarError("state_db_unconfigured", 503)
+        if locator := _opt_str(body, "locator"):  # an empty one is no locator: the date range
+            message = owner_message(self.state_db, locator)
+            if message is None:
+                raise SidecarError("message_not_found", 404)
+            return {"messages": self._cited([message])}
         since = _when(_opt_str(body, "since"))
         if since is None:
             raise SidecarError("since_required")
         until = _when(_opt_str(body, "until")) or since + timedelta(days=1)
         result = owner_messages(self.state_db, since.timestamp(), until.timestamp(),
                                 limit=_int(body, "limit", 20, 1, 50), offset=_int(body, "offset", 0, 0, sys.maxsize))
-        return {"since": since.isoformat(), "until": until.isoformat(), **result}
+        return {"since": since.isoformat(), "until": until.isoformat(),
+                **result, "messages": self._cited(result["messages"])}
+
+    def _cited(self, messages: list[dict]) -> list[dict]:
+        """Each message with `cited_by`: the claims taken from it that still stand: pending, or accepted current or past (one ledger query for the page)."""
+        with self.lock:
+            cited = ledger.cited_by(self.conn, [m["locator"] for m in messages])
+        return [m | {"cited_by": cited[m["locator"]]} for m in messages]
 
     def _submit_lanes(self, query: str, session_id: str, k_candidates: int = 0) -> list:
         return [(lane, lane.submit(query, session_id, k_candidates)) for lane in self._lanes()]
