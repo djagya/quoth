@@ -239,7 +239,7 @@ default `dense` ranks by cosine alone) it draws from four lists, each up to 50 d
 cosine over the snapshot's vectors, BM25 over the `unicode61` FTS5 index (title, heading,
 text), the trigram FTS5 index (substrings and inflections), and the *named* list, the chunks
 of notes the query names. A hit scores its cosine plus a bonus from each other list that holds
-it (`HYBRID_BONUS`: 0.03 for a word list's top entry, 0.3 for a named note's best chunk,
+it (`HYBRID_BONUS`: 0.03 for a word list's top entry, 0.3 for the top entry of the named list, which holds the chunks of every named note,
 half of that at rank 10), so word matches reorder near-ties and a named note outranks
 look-alikes, but a weak word match never passes a clearly better meaning match.
 Dense (cosine alone) is the default; `--retrieval hybrid` opts in.

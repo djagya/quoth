@@ -1,6 +1,6 @@
 """Read-only stdio MCP server over an evidence snapshot.
 
-``quoth mcp --db PATH`` serves one tool, ``evidence_bundle``: hybrid top-k excerpts from
+``quoth mcp --db PATH`` serves one tool, ``evidence_bundle``: top-k excerpts (dense by default) from
 an existing snapshot (a frozen DB, or a symlink pointer to one that may be swapped while
 the server runs). The server never writes: the snapshot is opened read-only and validated
 before the first call; a pointer is watched in the background, and a new target is
