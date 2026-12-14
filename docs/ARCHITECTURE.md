@@ -98,8 +98,8 @@ small bonus to the ranking score of the notes written then (validated note date,
 resolved by `when.py`); the gate still judges their real cosine. Path and
 recall-tier filters apply before ranking. The lexical lists are not
 a fallback: if the model or the vectors are missing, serving fails instead of degrading.
-Model files are never downloaded at serving time. `--retrieval dense` keeps the cosine-only
-ranking for comparison.
+Model files are never downloaded at serving time. Dense (cosine only) is the default;
+`--retrieval hybrid` opts in to the fused ranking.
 
 **Provenance a caller can act on.** Every hit names its project (top-level folder), the notes
 its chunk links to (fetchable by path, so a caller reads the canonical source rather than a

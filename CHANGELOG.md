@@ -8,7 +8,8 @@ the `v*` tags.
 ### Serving
 
 - **`quoth mcp` ranks dense by default**, like the sidecar (`recall_defaults.RETRIEVAL`). It
-  defaulted to hybrid before, against its own docs; pass `--retrieval hybrid` to keep it.
+  defaulted to hybrid (equal-weight RRF) before, against its own docs; pass `--retrieval hybrid`
+  for the reweighted hybrid below, and restart the MCP server after upgrading.
 - **Hybrid retrieval ranks by cosine plus bonuses** (`--retrieval hybrid`, `retrieval.fuse`)
   instead of equal-weight reciprocal-rank fusion. A hit scores its BGE-M3 cosine (with the
   0.19.3 date bonus) plus 0.03 for a top BM25 or trigram match and 0.3 for a note the query

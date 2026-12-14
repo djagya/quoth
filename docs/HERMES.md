@@ -242,7 +242,7 @@ of notes the query names. A hit scores its cosine plus a bonus from each other l
 it (`HYBRID_BONUS`: 0.03 for a word list's top entry, 0.3 for a named note's best chunk,
 half of that at rank 10), so word matches reorder near-ties and a named note outranks
 look-alikes, but a weak word match never passes a clearly better meaning match.
-`--retrieval dense` ranks by cosine alone (the 0.16 behaviour), for comparison.
+Dense (cosine alone) is the default; `--retrieval hybrid` opts in.
 
 Hybrid stays opt-in. It finds more answers in the top 10 and injects a few more of them on
 the golden sets, and finds notes the query names by title far more often (on the public bench

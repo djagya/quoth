@@ -73,7 +73,7 @@ A JSON string:
     }
   ],
   "provenance": {"snapshot_id": "<sha256 of the snapshot>", "indexed_at": "2026-10-28T03:12:44Z",
-                 "retrieval": "hybrid", "live_check": {"stats": 1, "hashes": 0, "unchecked": 0, "ms": 0.05}}
+                 "retrieval": "dense", "live_check": {"stats": 1, "hashes": 0, "unchecked": 0, "ms": 0.05}}
 }
 ```
 
