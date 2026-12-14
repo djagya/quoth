@@ -142,6 +142,8 @@ def _date_by_statement(conn) -> None:
     if conn.execute("PRAGMA user_version").fetchone()[0] >= _DATED_BY_STATEMENT:
         return
     with _tx(conn):
+        if conn.execute("PRAGMA user_version").fetchone()[0] >= _DATED_BY_STATEMENT:
+            return  # another process dated it while this one waited for the write lock
         for row in conn.execute(_DATED_BY_ACCEPTANCE).fetchall():
             first = row
             while first["proposer"] == "review_edit" and first["supersedes"] is not None:
