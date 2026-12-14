@@ -178,7 +178,7 @@ def _ranked(ev, query, k=6, **kw):
         return [(st.catalog().where(r["chunk_id"])[0], r["via"], r["named"]) for r in out]
 
 
-def test_undated_queries_rank_exactly_as_on_main(evidence):
+def test_undated_queries_rank_as_with_the_date_feature_off(evidence):
     for query, expected in MAIN_UNDATED[evidence.retrieval].items():
         hits = evidence.bundle(query, 6, "hash-ngram", with_scores=True)["hits"]
         assert [f"{h['path']}:{h['line_start']} {h['via']}" + (" named" if h["named"] else "")

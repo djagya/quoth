@@ -6,7 +6,7 @@ both rank through `retrieve`.
 - **hybrid** (opt-in): cosine plus a bonus (`fuse`) from each other list holding the chunk:
   the BM25 (unicode61) and trigram FTS5 lists (`search.lexical_lists`) and the *named* list,
   the chunks of notes the query names exactly (a title, frontmatter alias or vault path of
-  two or more words, `named_paths`). Word matches nudge near-ties and add candidates; they
+  two or more words, or one token mixing letters and digits such as "RTX5090", `named_paths`). Word matches nudge near-ties and add candidates; they
   never lift a weak match over a clearly better one.
 
 Every hit keeps its real cosine (computed from the matrix for lexical-only hits), so the
@@ -18,7 +18,7 @@ hits of one note come before any repeat (`ranking.diversify`).
 A query that names dates ("yesterday", "last week", "on December 11", `quoth.when`) adds
 one bounded bonus (`recall_defaults.DATE_BONUS`, cosine units) to the ranking score of the
 chunks of notes written in that range (validated note date, `quoth.dated`), in both modes
-(in hybrid, through the dense list). A date only nudges: it never names a note, and the
+(in hybrid, as part of the base score `fuse` adds its bonuses to). A date only nudges: it never names a note, and the
 gate judges the real cosine. A query without a date phrase ranks exactly as before.
 """
 from __future__ import annotations

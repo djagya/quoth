@@ -246,8 +246,8 @@ look-alikes, but a weak word match never passes a clearly better meaning match.
 
 Hybrid stays opt-in. It finds more answers in the top 10 and injects a few more of them on
 the golden sets, and finds notes the query names by title far more often (on the public bench
-dev split hit@10 .983 to .994, MRR .875 to .874). But on the 25 real questions of the owner's
-vault set its vault MRR is a few points lower than dense's (past the nightly 0.02 tolerance;
+dev split hit@10 .983 to .994, MRR .875 to .874). But on the maintainer's small set of real
+questions its vault MRR is a few points lower than dense's (past the nightly 0.02 tolerance;
 a set that small cannot separate that from noise). Dense stays the default until more real
 questions are labelled and the two are measured again.
 

@@ -518,3 +518,12 @@ def test_plugin_schema_exposes_filters(monkeypatch):
     assert {"query", "k", "path_prefix", "path", "include_explicit"} <= set(props)
     assert "ambiguous" in props["path_prefix"]["description"]
     assert "owner asks" in props["include_explicit"]["description"]
+
+
+def test_quoth_mcp_ranks_dense_by_default_like_the_sidecar():
+    # Hybrid is opt-in everywhere (D-2223 a): `quoth mcp` without --retrieval ranks as the sidecar does.
+    from quoth.cli import build_parser
+    from quoth.recall_defaults import RETRIEVAL
+    assert RETRIEVAL == "dense"
+    assert build_parser().parse_args(["mcp", "--db", "/x"]).retrieval == "dense"
+    assert build_parser().parse_args(["mcp", "--db", "/x", "--retrieval", "hybrid"]).retrieval == "hybrid"

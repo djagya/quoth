@@ -14,7 +14,7 @@ the `v*` tags.
   reorder near-ties instead of outvoting the dense list.
 - **Hybrid stays opt-in; dense stays the default.** Hybrid finds more answers in the top 10,
   injects a few more of them and finds notes the query names by title far more often, but on
-  the 25 real questions of the owner's vault set its MRR is a few points below dense's, past
+  the maintainer's small set of real questions its MRR is a few points below dense's, past
   the nightly 0.02 tolerance. That set is too small to separate the gap from noise, so the
   default is decided again once more real questions are labelled.
 - **A plain word never names a note.** A title, alias or path names a note as a phrase of
