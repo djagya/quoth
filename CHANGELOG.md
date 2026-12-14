@@ -9,19 +9,14 @@ No ledger migration and no index-contract file changed.
 
 ### Memory
 
-- **The same quote of the same source is one memory.** A proposal whose quote (folded like the
-  words) and source (`evidence_locator`) equal a live claim's is a `noop_duplicate` of it when the
-  kind is the same, whatever the text or its language: Sera's in-chat proposal and the nightly job's
-  Russian rewording of the same message no longer store the fact twice, and it restates a date the
-  owner gave ("since 2019") as any repeat does. Of another kind it waits for
-  review (`auto_refused: same_source`). Another quote from the same page or message still adds. It
-  holds only between the owner's verified quotes: a correction naming the claim (`supersedes`) and
-  proposals citing one `agreement_quote` are not repeats. A `noop_duplicate` lists the claim it repeats
-  in `closest`.
+- **`owner_messages` lists what was already taken from each message.** Every message, listed or read
+  by locator, has `cited_by`: the live claims (current or pending) that cite it, each
+  `{id, text, kind, review_status}`, from one ledger query per page. The nightly job skips what
+  Sera already proposed from a message instead of storing the fact twice.
 - **`owner_messages` reads one message whole.** With `{locator}` the tool and
   `POST /v1/owner-messages` return that owner's message uncut (`truncated: false`), redacted as the
   list is; `message_not_found` when it is not one. A voice-note transcript over the list's 4,000
-  characters is read in full this way.
+  characters is read in full this way. An empty `locator` is no locator.
 
 ## 0.20.1 — an earlier restatement by the owner dates a memory's shown since
 

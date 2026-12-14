@@ -134,16 +134,13 @@ sent, or the cited note's validated writing date), `auto` (add at once, unreview
 the owner's verified words, refused for inferences with `auto_needs_owner_words`; the claim
 stays pending and the result says `auto_refused` for consent (`consent_needs_review`), words or a source
 with a claim that is not a live value (dropped, expired, forgotten or corrected: `has_history`), another value the same source gave the
-same subject at the same instant (compared by day) without `supersedes`, or the quote and source of a live claim of another kind (`same_source`), another value of the subject dated at the same instant as its current one, or on the same day when either is only a date (a date is its midnight), without `supersedes` (`same_date`), a `supersedes` naming a claim dated after it (`dated_before_named`) or a note of the explicit recall tier
+same subject at the same instant (compared by day) without `supersedes` (`same_source`), another value of the subject dated at the same instant as its current one, or on the same day when either is only a date (a date is its midnight), without `supersedes` (`same_date`), a `supersedes` naming a claim dated after it (`dated_before_named`) or a note of the explicit recall tier
 (`private_note`); a note without a checked date needs `valid_from`, `valid_from_required`),
 `subject_key` (a stable slot such as `home_city`), `supersedes` (claim id), `confidence`
-(0–1). The owner's verified quote from the same message or note as a live claim's verified quote, of the same kind,
-is a `noop_duplicate` of that claim, whatever the text or its language (Sera's in-chat proposal and the nightly
-job's rewording of one message are one memory; it restates a date as any repeat does); not when `supersedes`
-names that claim, and not between proposals citing the owner's agreement (`agreement_quote`). Returns the reconcile `decision` (`add`, `noop_duplicate`, `replace_pending`,
+(0–1). Returns the reconcile `decision` (`add`, `noop_duplicate`, `replace_pending`,
 `supersede_proposed`), `auto_accepted`, the claim (with `valid_from`; `current` is false when it was added as history, dated earlier
 than the memory that holds now) and up
-to 3 `closest` claims (on a `noop_duplicate`, the claim it repeats). Kinds: `identity`, `preference`,
+to 3 `closest` claims. Kinds: `identity`, `preference`,
 `consent`, `correction`, `environment`, `person`, `taste`, `project_state`, `episode`,
 `pointer`. See [LEDGER.md](LEDGER.md).
 
@@ -201,9 +198,13 @@ authored text, cut at 4,000 characters, `truncated` when cut). Runtime, injected
 synthetic turns never appear; short and repeated messages do, at once. A quote copied from a
 message's text with its `locator` passes `propose_claim`'s check. With `locator` alone
 (`hermes:<session>:<message>`) it returns that one owner's message whole, never cut:
-`{messages: [{locator, timestamp, text, truncated: false}]}`, redacted as the list is
-(`404 message_not_found` when the locator is not an owner's message the list would show).
-A long message (a voice-note transcript) is read in full this way. Needs `state.db`
+`{messages: [{locator, timestamp, text, truncated: false, cited_by}]}`, redacted as the list is
+(`404 message_not_found` when the locator is not an owner's message the list would show); a long
+message (a voice-note transcript) is read in full this way. Each message, listed or read whole, has
+`cited_by`: the memories already taken from it, those claims that cite its locator as their evidence
+and are current or pending (`{id, text, kind, review_status}`; none rejected, expired, forgotten or
+reworded away). Propose only facts not there; use `supersedes` only when the owner's words correct or
+update a listed fact. Needs `state.db`
 (`503 state_db_unconfigured` without it); read-only. This is how a nightly job in
 the assistant's runtime reads the day's chats and writes memories with `auto`.
 
@@ -539,7 +540,7 @@ query string.
 | POST | `/v1/mirror` | `{action, target, content}` | `{decision, claim_id}` or `{decision: "ignored"}` |
 | POST | `/v1/view` | `{args}` | `{text}` for `/quoth` |
 | POST | `/v1/episodes` | `{query, k?, who?, session_id?}` | `{origin, answer_use, model, hits}` |
-| POST | `/v1/owner-messages` | `{since, until?, limit?, offset?}` or `{locator}` | `{since, until, messages, next_offset}`, or `{messages}` with the one message whole |
+| POST | `/v1/owner-messages` | `{since, until?, limit?, offset?}` or `{locator}` | `{since, until, messages, next_offset}`, or `{messages}` with the one message whole; each message has `cited_by` |
 | POST | `/v1/ledger-view` | `{view, ...}` | `{view}`: `claims`, `claim`, `queue`, `core` or `core_version`, over a separate read-only connection |
 
 Every success is `{"ok": true, ...}`. Every error is `{"ok": false, "error": "<code>"}` with

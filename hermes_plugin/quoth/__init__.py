@@ -102,10 +102,7 @@ PROPOSE_SCHEMA = {
         "the owner reviews it; with auto=true and the owner's verified words (quote, from this chat, "
         "a cited message or a note) it is added at once, unreviewed. Returns the decision (add, "
         "noop_duplicate, replace_pending, supersede_proposed) and the closest existing claims, so you "
-        "can supersede instead of duplicating. The owner's quote from the same message or note as a memory's quote, "
-        "of the same kind, is a noop_duplicate whatever the wording or language (closest names that memory; not "
-        "when supersedes names it, nor for agreement_quote); of another kind it waits for review "
-        "(auto_refused=same_source). claim.current=false means the claim was added as "
+        "can supersede instead of duplicating. claim.current=false means the claim was added as "
         "history: it is dated earlier than the memory that holds now, which stays current. "
         "restated=<date> on a noop_duplicate means the owner's words date the memory it repeats earlier: "
         "recall shows it since that date unless another value of the subject starts in between."),
@@ -262,7 +259,9 @@ OWNER_MESSAGES_SCHEMA = {
         "unreviewed; runtime and injected turns excluded). Each message has a hermes:<session>:<message> "
         "locator and timestamp: to keep a fact from it, call propose_claim with its exact words as quote "
         "and that locator. Pages: pass next_offset back as offset. A listed text is cut at 4,000 characters "
-        "(truncated=true): pass its locator alone to read that one message whole."),
+        "(truncated=true): pass its locator alone to read that one message whole. Each message lists the "
+        "memories already taken from it (cited_by); propose only facts not there; use supersedes only when "
+        "the owner's words correct or update a listed fact."),
     "parameters": {
         "type": "object",
         "properties": {
