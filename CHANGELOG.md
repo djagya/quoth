@@ -3,6 +3,41 @@
 Notable changes, newest first. Versions follow `version` in `pyproject.toml`; releases are
 the `v*` tags.
 
+## 0.19.3 — date phrases in a question, clean sidecar shutdown
+
+The plugin changed: reinstall it and reload the gateway. Restart the sidecar. No index-contract
+file and no ledger migration changed: deployed snapshots keep serving.
+
+### Recall
+
+- **A date in a question nudges that day's notes up.** "yesterday", "today", "this week",
+  "last week", "this month", "last month", ISO dates, `11.12`, `11.12.2026`, "December 11",
+  "the day before December 11" and the Russian forms ("вчера", "на этой неделе", "11 декабря")
+  resolve to a date range against the sidecar's clock and timezone (set `TZ`). Chunks of notes
+  whose validated note date falls in that range get one bounded score bonus
+  (`recall_defaults.DATE_BONUS`, 0.12). The gate still judges each hit's real cosine and a
+  date never names a note, so a date can change which passing hits come first, never what
+  passes. A question without a date phrase ranks exactly as before. Two dates or a span of
+  days name no date; some numbers that look like dates ("Ubuntu 22.04") are read as dates and
+  only nudge.
+- **Evals resolve dates against each row's `asked_at`:** `eval run`, the nightly gate and the
+  daily quality scorer pass it as `now` (dry runs only), so dated rows score the same whatever
+  day the job runs. The nightly code fingerprint now covers `retrieval.py` and `when.py`.
+
+### Sidecar
+
+- **SIGTERM shuts the sidecar down cleanly** (closes the socket and stops background work),
+  so an s6 restart no longer waits for the kill timeout.
+- **Episode WAL files are capped** (`journal_size_limit` 64 MiB), and background embedding
+  stops between batches once the sidecar is stopping.
+
+### Plugin
+
+- **The guide asks Sera to propose in the same turn** when the owner states a durable fact,
+  preference or decision, with their exact words as `quote`; inferred facts are still proposed
+  as inferences. The `evidence_bundle` description says a date in the query ranks notes
+  written then a little higher.
+
 ## 0.19.2 — `evidence_bundle` says it searches by meaning
 
 The plugin changed: reinstall it and reload the gateway. No code, index or ledger change.
