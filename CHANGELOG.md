@@ -3,9 +3,10 @@
 Notable changes, newest first. Versions follow `version` in `pyproject.toml`; releases are
 the `v*` tags.
 
-## Unreleased
+## 0.20.2 — owner_messages lists the memories already taken from each message and reads one whole
 
-No ledger migration and no index-contract file changed.
+No ledger migration and no index-contract file changed. Reinstall the plugin and reload the gateway;
+restart the sidecar.
 
 ### Memory
 
