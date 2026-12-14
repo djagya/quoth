@@ -1430,3 +1430,7 @@ def test_owner_messages_redacts_credentials_and_a_quote_of_the_redacted_text_is_
         _propose(app, text="Ari has a key.", quote=text, locator="hermes:tg1:9", auto=True)
     ok = _propose(app, text="Ari goes by Ari.", quote="call me Ari", locator="hermes:tg1:9", auto=True)
     assert ok["auto_accepted"]
+
+
+def test_message_time_of_a_missing_state_db_is_none(tmp_path):
+    assert message_time(tmp_path / "missing.db", "hermes:tg1:1") is None

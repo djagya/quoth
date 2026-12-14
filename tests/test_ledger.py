@@ -314,6 +314,25 @@ def test_cli_propose_takes_valid_from_and_auto(tmp_path, state_db, capsys):
     assert json.loads(capsys.readouterr().err) == {"error": "valid_from_invalid"}
 
 
+def test_cli_propose_dates_a_citing_owner_statement_by_its_message(tmp_path, state_db, capsys):
+    # As the sidecar does: no --valid-from means when the cited message was written, so a statement
+    # from last year arriving after a newer value is history, never a replacement of it.
+    from quoth.ledger.cli import main
+    db = sqlite3.connect(state_db)
+    db.execute("INSERT INTO messages(id, session_id, role, active, timestamp, content, compacted)"
+               " VALUES (9, 'tg1', 'user', 1, 1765000000.0, '[Ari] I lived in Brask before.', 0)")
+    db.commit()
+    db.close()
+    base = ["--ledger", str(tmp_path / "l.db"), "propose", "--kind", "identity", "--origin", "owner_statement",
+            "--state-db", str(state_db), "--subject-key", "city", "--auto"]
+    assert main([*base, "--text", "Lives in Quendorf.", "--valid-from", "2026-03-01",
+                 "--quote", "moved to Quendorf last spring", "--locator", "hermes:tg1:1"]) == 0
+    capsys.readouterr()
+    assert main([*base, "--text", "Lived in Brask.", "--quote", "lived in Brask before", "--locator", "hermes:tg1:9"]) == 0
+    late = json.loads(capsys.readouterr().out)["claim"]
+    assert late["valid_from"] == "2025-12-06T05:46:40.000Z" and late["current"] is False and late["superseded_by"] == 1
+
+
 def test_cli_expire_dry_run_changes_nothing_and_defaults_to_quoth_home(tmp_path, monkeypatch, capsys):
     from quoth.ledger.cli import main
     monkeypatch.setenv("QUOTH_HOME", str(tmp_path / "home"))

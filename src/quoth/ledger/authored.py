@@ -341,14 +341,15 @@ def message_time(state_db: str | Path, locator: str) -> str | None:
     match = LOCATOR_RE.fullmatch(locator or "")
     if match is None:
         return None
-    db = sqlite3.connect(f"file:{Path(state_db).resolve()}?mode=ro", uri=True)
-    try:
-        row = db.execute("SELECT timestamp FROM messages WHERE id = ? AND session_id = ?",
-                         (int(match["message"]), match["session"])).fetchone()
+    try:  # a missing state.db is no message either
+        db = sqlite3.connect(f"file:{Path(state_db).resolve()}?mode=ro", uri=True)
+        try:
+            row = db.execute("SELECT timestamp FROM messages WHERE id = ? AND session_id = ?",
+                             (int(match["message"]), match["session"])).fetchone()
+        finally:
+            db.close()
     except sqlite3.Error:
         return None
-    finally:
-        db.close()
     return _utc(row[0]) if row and row[0] else None
 
 
