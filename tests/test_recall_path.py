@@ -195,7 +195,7 @@ def test_a_gated_claim_slot_is_refilled_from_the_pool(tmp_path, state_db, monkey
             weak = [_accept(app.conn, f"Weak meaning match number {i}.") for i in range(6)]
             strong = _accept(app.conn, "Strong meaning match.")
         dense = [(cid, 0.6) for cid in weak] + [(strong, 0.9)]
-        monkeypatch.setattr(app, "_dense_work", lambda q, k, k_claims: {"hits": [], "claims": dense[:k_claims]})
+        monkeypatch.setattr(app, "_dense_work", lambda q, k, k_claims, now=None: {"hits": [], "claims": dense[:k_claims]})
         out = app.prefetch({"query": "zzz unrelated", "dry_run": True})
         assert out["claims"] == 1 and "Strong meaning match." in out["text"]
         cands = out["detail"]["candidates"]["claims"]
@@ -210,7 +210,7 @@ def test_k_claims_bounds_dense_and_lexical_claims(tmp_path, state_db, monkeypatc
         with app.lock:
             ids = [_accept(app.conn, f"Tea fact number {i}.") for i in range(10)]
         monkeypatch.setattr(app, "_dense_work",
-                            lambda q, k, k_claims: {"hits": [], "claims": [(c, 0.9) for c in ids[:k_claims]]})
+                            lambda q, k, k_claims, now=None: {"hits": [], "claims": [(c, 0.9) for c in ids[:k_claims]]})
         assert app.prefetch({"query": "tea", "dry_run": True, "k_claims": 2})["claims"] == 2
         # More than the default 6 dense claims when the caller asks for them.
         out = app.prefetch({"query": "tea", "dry_run": True, "k_claims": 8})

@@ -5,6 +5,7 @@ Quoth sidecar, so the two can never rank or bound evidence differently.
 """
 from __future__ import annotations
 
+from datetime import datetime
 import logging
 
 from . import recall_defaults as D
@@ -44,7 +45,7 @@ class ReadOnlyEvidence:
 
     def bundle(self, query=None, k: int = D.EVIDENCE_K, model: str = "bge-m3", *, path=None,
                path_prefix=None, include_explicit: bool = False, purpose: str = "explicit",
-               with_scores: bool = False, cache_query: bool = True) -> dict:
+               with_scores: bool = False, cache_query: bool = True, now: datetime | None = None) -> dict:
         """Ranked excerpts for `query`, or the chunks of one note (`path`, "Note.md#Heading").
 
         `purpose` "explicit" (the tool) or "prefetch" (the sidecar's turn pool) sets the
@@ -54,6 +55,8 @@ class ReadOnlyEvidence:
         `via` (sidecar measurement). A prefetch bundle keeps each hit's indexed-file facts for
         `check_live` on the hits a turn injects; an explicit one is checked here.
         `cache_query=False` keeps bulk lookups (the presort assist) out of the query-vector LRU.
+        `now` is the moment relative dates in the query ("yesterday") resolve against (eval runs
+        pass the question's `asked_at`; None: the server's clock).
         """
         if purpose not in D.MAX_HITS_PER_NOTE:
             raise ValueError("invalid evidence purpose")
@@ -70,7 +73,7 @@ class ReadOnlyEvidence:
                 bundle = self.note(active, path, k, filt)
             else:
                 bundle = self.retrieve(active, query, k, model, filt=filt, purpose=purpose,
-                                       with_scores=with_scores, cache_query=cache_query)
+                                       with_scores=with_scores, cache_query=cache_query, now=now)
             built_at = getattr(self.snapshot, "built_at", None)
         provenance = {"snapshot_id": identity, "indexed_at": built_at,
                       "retrieval": "note" if path is not None else self.retrieval}
@@ -92,7 +95,7 @@ class ReadOnlyEvidence:
         return self.live.check(hits)
 
     def retrieve(self, conn, query, k, model, *, filt: Filter = Filter(), purpose: str = "explicit",
-                 with_scores: bool = False, cache_query: bool = True) -> dict:
+                 with_scores: bool = False, cache_query: bool = True, now: datetime | None = None) -> dict:
         """Primary answer-evidence path: `retrieval.retrieve` top-k with bounded text and the
         answer-use contract.
 
@@ -113,7 +116,7 @@ class ReadOnlyEvidence:
         # let one long note (a 194-chunk web snapshot, a 73-chunk record) fill all 10
         # candidates, so the turn judged, and the gate scored, a pool of 2-3 notes.
         ranked = retrieve(st, model, qvec, query, k, mode=self.retrieval, filt=filt,
-                          per_note=D.MAX_HITS_PER_NOTE[purpose])
+                          per_note=D.MAX_HITS_PER_NOTE[purpose], now=now)
         hits = self._rows(conn, st, [r["chunk_id"] for r in ranked])
         if with_scores:
             for hit, r in zip(hits, ranked):

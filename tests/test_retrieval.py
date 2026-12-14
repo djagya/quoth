@@ -64,7 +64,10 @@ def vault(tmp_path):
 
 @pytest.fixture
 def snap(vault, tmp_path):
-    db_path = tmp_path / "snap.db"
+    return _snapshot(vault, tmp_path / "snap.db")
+
+
+def _snapshot(vault: Path, db_path: Path) -> Path:
     conn = open_db(db_path)
     ingest_vault(conn, vault)
     embed_chunks(conn, get_embedder("hash-ngram"), batch_size=8)
@@ -117,12 +120,111 @@ def test_a_named_note_ranks_first_and_is_marked_named(evidence):
     assert by_path["hits"][0]["path"] == "PROJECTS/Voice/Voice guide.md" and by_path["hits"][0]["named"]
 
 
-def test_short_generic_titles_never_name_a_note():
-    assert not retrieval.is_name("plan") and not retrieval.is_name("notes")
-    assert retrieval.is_name("garden") and retrieval.is_name("voice guide") and retrieval.is_name("2026 01 01")
-    names = {"voice guide": frozenset({"V.md"}), "garden": frozenset({"G.md"})}
+# A note named in a mixed-language question whose other words fill dense's top hits with
+# look-alikes: the 0.19.2 class (dense blurs an exact name or model number).
+NAMED_MISS = {
+    "HARDWARE/RTX 5090.md": "# RTX 5090\n\nBought in March; 32 GB, 575 W, needs the bigger case.\n",
+    "MONEY/Покупки.md": "# Покупки\n\nСколько стоила видеокарта? Видеокарта стоила дорого, сколько стоила"
+                        " видеокарта в магазине.\n",
+    "MONEY/Расходы.md": "# Расходы\n\nВидеокарта стоила дорого. Сколько стоила видеокарта и сколько стоил"
+                        " монитор.\n",
+    "MONEY/Бюджет.md": "# Бюджет\n\nСколько стоила новая видеокарта: видеокарта стоила больше бюджета.\n",
+}
+
+
+def test_an_exact_name_dense_ranking_misses_is_found(tmp_path):
+    vault = write_vault(tmp_path / "vault", {**NOTES, **EXTRA, **NAMED_MISS})
+    snap = _snapshot(vault, tmp_path / "snap.db")
+    query = "RTX 5090 видеокарта"
+    found = {}
+    for mode in D.RETRIEVAL_MODES:
+        ev = ReadOnlyEvidence(ServingSnapshot(str(snap)), retrieval=mode)
+        try:
+            found[mode] = _paths(ev.bundle(query, 2, "hash-ngram", purpose="prefetch", with_scores=True))
+        finally:
+            ev.snapshot.close()
+    assert "HARDWARE/RTX 5090.md" not in found["dense"]  # the miss is real
+    assert "HARDWARE/RTX 5090.md" in found["hybrid"]
+
+
+def test_fusion_adds_word_bonuses_to_cosine_falling_off_with_rank(monkeypatch):
+    """Word lists reorder near-ties and add candidates; they never lift a weak match over a
+    clearly better one. A note the query names gets the larger bonus. Scores by hand, with
+    weights 0.03 per word list, 0.3 for named and the half-weight rank at 10."""
+    monkeypatch.setattr(D, "HYBRID_BONUS", {"bm25": 0.03, "trigram": 0.03, "named": 0.3})
+    monkeypatch.setattr(D, "HYBRID_FALLOFF", 10)
+    cosine = {1: 0.70, 2: 0.68, 3: 0.60, 4: 0.45, 5: 0.40}.get
+    ranked = {"dense": [1, 2, 3], "bm25": [2, 3], "trigram": [5], "named": [4]}
+    order, lists = retrieval.fuse(ranked, cosine)
+    # 1: 0.70; 2: 0.68 + 0.03 = 0.71 (a near-tie, nudged ahead); 3: 0.60 + 0.03*10/11 = 0.627;
+    # 4: 0.45 + 0.3 = 0.75 (named); 5: 0.40 + 0.03 = 0.43 (a word-only candidate, stays last).
+    assert order == [4, 2, 1, 3, 5]
+    assert lists == {1: ["dense"], 2: ["dense", "bm25"], 3: ["dense", "bm25"], 5: ["trigram"], 4: ["named"]}
+
+
+def test_only_a_phrase_or_a_letters_and_digits_token_names_a_note():
+    for name in ("plan", "garden", "2026"):  # a plain word or a year
+        assert not retrieval.is_name(name)
+    for name in ("voice guide", "2026 01 01", "rtx 5090", "rtx5090", "h100", "qwen3"):
+        assert retrieval.is_name(name)
+    names = {"voice guide": frozenset({"V.md"}), "garden plan": frozenset({"G.md"}), "h100": frozenset({"H.md"})}
     assert retrieval.named_paths(names, "Where is the Voice-guide?") == {"V.md"}
-    assert retrieval.named_paths(names, "gardener tips") == set()  # whole words only
+    assert retrieval.named_paths(names, "gardener plans") == set()  # whole words only
+    assert retrieval.named_paths(names, "what did the H100 cost") == {"H.md"}
+
+
+# Model-number titles (one token, letters and digits) in a question whose other words fill
+# dense's top hits with look-alikes: the 0.19.2 class again, with the one-word-title case.
+MODEL_NAMES = {
+    "HARDWARE/RTX5090.md": "# RTX5090\n\nBought in March; 32 GB, 575 W, needs the bigger case.\n",
+    "HARDWARE/H100.md": "# H100\n\nRented by the hour for the training run; 80 GB.\n",
+    "MONEY/Purchases.md": "# Purchases\n\nHow much did the monitor cost? The desk cost less than the chair.\n",
+    "MONEY/Receipts.md": "# Receipts\n\nThe keyboard cost little. How much did the cable cost?\n",
+    "MONEY/Budget.md": "# Budget\n\nThe whole setup cost more than planned; how much was left?\n",
+}
+
+
+@pytest.mark.parametrize("query, note", [("how much did the RTX5090 cost", "HARDWARE/RTX5090.md"),
+                                         ("how much did the H100 cost", "HARDWARE/H100.md")])
+def test_a_one_token_model_title_is_found_where_dense_misses_it(tmp_path, query, note):
+    snap = _snapshot(write_vault(tmp_path / "vault", {**NOTES, **EXTRA, **MODEL_NAMES}), tmp_path / "snap.db")
+    found = {}
+    for mode in D.RETRIEVAL_MODES:
+        ev = ReadOnlyEvidence(ServingSnapshot(str(snap)), retrieval=mode)
+        try:
+            found[mode] = _paths(ev.bundle(query, 2, "hash-ngram", purpose="prefetch", with_scores=True))
+        finally:
+            ev.snapshot.close()
+    assert note not in found["dense"]  # the miss is real
+    assert found["hybrid"][0] == note
+
+
+# Two notes that hold the question's words next to a short note whose cosine is clearly
+# lower: equal-weight RRF lets the word lists lift the weak ones over a strong match.
+WORD_MATCHES = {
+    "FOOD/Starter notes.md": "# Starter notes\n\nFeed the starter twice a day; the starter doubles in about"
+                             " six hours before baking.\n",
+    "FOOD/Bread log.md": "# Bread log\n\nHow long does the sourdough starter need before baking?"
+                         " Usually six hours after feeding.\n",
+    "FOOD/Pantry.md": "# Pantry\n\nFlour, salt, yeast, sourdough jar on the shelf.\n",
+    "FOOD/Soup.md": "# Soup\n\nStarter course: soup. Baking tray not needed.\n",
+}
+
+
+def test_a_word_match_never_lifts_a_weak_cosine_hit_over_a_strong_one(tmp_path):
+    """Fails on equal-weight RRF fusion (main before this change), which ranks Pantry (cosine
+    0.26) and Soup (0.36) above Starter notes (0.51) because the word lists put them first."""
+    snap = _snapshot(write_vault(tmp_path / "vault", {"PROJECTS/Voice/Overview.md": EXTRA["PROJECTS/Voice/Overview.md"],
+                                                      **WORD_MATCHES}), tmp_path / "snap.db")
+    ev = ReadOnlyEvidence(ServingSnapshot(str(snap)), retrieval="hybrid")
+    try:
+        out = ev.bundle("how long does the sourdough starter need before baking", 3, "hash-ngram",
+                        purpose="prefetch", with_scores=True)
+    finally:
+        ev.snapshot.close()
+    assert _paths(out) == ["FOOD/Bread log.md", "FOOD/Starter notes.md", "FOOD/Soup.md"]
+    cosines = [h["cosine"] for h in out["hits"]]
+    assert cosines == sorted(cosines, reverse=True)
 
 
 def test_dense_mode_ranks_by_cosine_alone(snap):
@@ -416,3 +518,12 @@ def test_plugin_schema_exposes_filters(monkeypatch):
     assert {"query", "k", "path_prefix", "path", "include_explicit"} <= set(props)
     assert "ambiguous" in props["path_prefix"]["description"]
     assert "owner asks" in props["include_explicit"]["description"]
+
+
+def test_quoth_mcp_ranks_dense_by_default_like_the_sidecar():
+    # Hybrid is opt-in everywhere (D-2223 a): `quoth mcp` without --retrieval ranks as the sidecar does.
+    from quoth.cli import build_parser
+    from quoth.recall_defaults import RETRIEVAL
+    assert RETRIEVAL == "dense"
+    assert build_parser().parse_args(["mcp", "--db", "/x"]).retrieval == "dense"
+    assert build_parser().parse_args(["mcp", "--db", "/x", "--retrieval", "hybrid"]).retrieval == "hybrid"

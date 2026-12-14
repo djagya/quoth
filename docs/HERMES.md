@@ -131,8 +131,9 @@ recommendation; recorded as the assistant's proposal and always reviewed), `vali
 (when the fact became true, `YYYY-MM-DD` or an ISO time; default: when the cited message was
 sent, or the cited note's validated writing date), `auto` (add at once, unreviewed: only with
 the owner's verified words, refused for inferences with `auto_needs_owner_words`; the claim
-stays pending and the result says `auto_refused` for consent (`consent_needs_review`), words the
-owner dropped before (`dropped_by_owner`) or a note of the explicit recall tier
+stays pending and the result says `auto_refused` for consent (`consent_needs_review`), words or a source
+with a claim that is not a live value (dropped, expired, forgotten or corrected: `has_history`), another value the same source gave the
+same subject at the same instant without `supersedes` (`same_source`) or a note of the explicit recall tier
 (`private_note`); a note without a checked date needs `valid_from`, `valid_from_required`),
 `subject_key` (a stable slot such as `home_city`), `supersedes` (claim id), `confidence`
 (0–1). Returns the reconcile `decision` (`add`, `noop_duplicate`, `replace_pending`,
@@ -316,19 +317,50 @@ against it.
 
 One function (`quoth.retrieval.retrieve`) ranks vault hits for prefetch's pool and for
 `evidence_bundle`, so the two never rank differently. With `--retrieval hybrid` (opt-in; the
-default `dense` ranks by cosine alone) it fuses four lists by reciprocal rank (RRF, k = 60), each up to 50 deep: BGE-M3 cosine over
-the snapshot's vectors, BM25 over the `unicode61` FTS5 index (title, heading, text), the
-trigram FTS5 index (substrings and inflections), and the *named* list, the chunks of notes the
-query names. `--retrieval dense` ranks by cosine alone (the 0.16 behaviour), for comparison.
+default `dense` ranks by cosine alone) it draws from four lists, each up to 50 deep: BGE-M3
+cosine over the snapshot's vectors, BM25 over the `unicode61` FTS5 index (title, heading,
+text), the trigram FTS5 index (substrings and inflections), and the *named* list, the chunks
+of notes the query names. A hit scores its cosine plus a bonus from each other list that holds
+it (`HYBRID_BONUS`: 0.03 for a word list's top entry, 0.3 for the top entry of the named list, which holds the chunks of every named note,
+half of that at rank 10), so word matches reorder near-ties and a named note outranks
+look-alikes, but a weak word match never passes a clearly better meaning match.
+Dense (cosine alone) is the default; `--retrieval hybrid` opts in.
+
+Hybrid stays opt-in. It finds more answers in the top 10 and injects a few more of them on
+the golden sets, and finds notes the query names by title far more often (on the public bench
+dev split hit@10 .983 to .994, MRR .875 to .874). But on the maintainer's small set of real
+questions its vault MRR is a few points lower than dense's (past the nightly 0.02 tolerance;
+a set that small cannot separate that from noise). Dense stays the default until more real
+questions are labelled and the two are measured again.
 
 - **Cosine stays the gate's input.** Every hit keeps its real cosine, computed from the
   vectors for a hit only the lexical lists found.
 - **The name rule.** A note is *named* when its title (file stem), a frontmatter alias or
-  its vault path appears in the query as a whole phrase of two or more words, or one word of
-  6+ letters or with a digit ("Plan" or "Notes" alone never name a note). A named hit passes
+  its vault path appears in the query as a whole phrase of two or more words, or as one token
+  that mixes letters and digits ("RTX5090", "H100", "qwen3"). A plain word or a bare number
+  never names a note ("Garden", a year): on the golden sets every one-word match named a note other
+  than the answer. A named hit passes
   the cosine floor and gap (gate reason `name`); every other lexical-only hit must clear the
   floor and gap like a dense one. This is what lets an exact name or path reach the block
-  when its cosine is low, without letting a stray word match in. Dense mode names nothing.
+  when its cosine is low, without letting a stray word match in.
+- **The date rule** (both modes). A query that names one date or range (`quoth.when`: "today",
+  "yesterday", "this week", "last week", "this month", "last month", "on December 11",
+  "11.12.2025", "2026-12-11", and the Russian "сегодня", "вчера", "на этой неделе",
+  "11 декабря") adds `DATE_BONUS` (`recall_defaults`, in cosine units) to the ranking score of
+  the chunks of notes written in that range; in hybrid it is part of the cosine score the list
+  bonuses are added to. A note's date is its validated note date (filename date equal to frontmatter
+  `created`, `quoth.dated`), never an event date or mtime. `via` says `dated`. A date never
+  names a note: the gate judges the hit's real cosine like any other, so a date-only question
+  ("what did I write yesterday") ranks the day's page near the top of `evidence_bundle`, but
+  prefetch injects it only when it clears the floor and gap. Relative dates use the process's
+  local clock and timezone, so export `TZ` (e.g. `Europe/Berlin`) for the sidecar. A day and
+  month without a year is the upcoming one if it is at most 31 days ahead, otherwise the latest
+  past one. A bare `dd.mm` ("11.12") is a day and month, so some numbers that only look like
+  dates are read as dates ("Ubuntu 22.04", "12.05 EUR", "в 10.05"); one-digit parts ("3.12",
+  "1.5") and three-part versions ("0.19.2") are not read. Four digits after a day and month
+  are its year, and one outside 1990..2100 makes it no date ("born 12 May 1985"); "may" is the month only as "May" or after "on"/"in".
+  A query that names two different dates, or a span of days ("from 1 to 5 December"), gets no
+  date bonus. A misread only nudges. A query without a date phrase ranks exactly as before.
 - **Filters are pre-filters.** `path_prefix` and the recall tiers are applied in the vector
   matrix and the FTS queries, before ranking, so `k` hits come from inside the filter.
 - **Copies are dropped**: a hit whose normalized text (casefolded words) repeats an earlier

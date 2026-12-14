@@ -26,7 +26,7 @@ background, so the stdio handshake never waits for it.
 
 Retrieval over the snapshot's current chunks, by BGE-M3 cosine (default) or, with
 `--retrieval hybrid`, by BGE-M3 cosine, BM25 and trigram
-full-text lists and the notes the query names, fused by reciprocal rank (the same ranking as
+full-text lists and the notes the query names, as bonuses on the cosine (the same ranking as
 the sidecar's recall: [HERMES.md](HERMES.md#vault-retrieval)); `--retrieval dense` ranks by
 cosine alone. It returns bounded excerpts with provenance, not an answer. At most 2 hits of
 one note come before any repeat, and an excerpt repeated at another path is returned once.
@@ -73,7 +73,7 @@ A JSON string:
     }
   ],
   "provenance": {"snapshot_id": "<sha256 of the snapshot>", "indexed_at": "2026-10-28T03:12:44Z",
-                 "retrieval": "hybrid", "live_check": {"stats": 1, "hashes": 0, "unchecked": 0, "ms": 0.05}}
+                 "retrieval": "dense", "live_check": {"stats": 1, "hashes": 0, "unchecked": 0, "ms": 0.05}}
 }
 ```
 

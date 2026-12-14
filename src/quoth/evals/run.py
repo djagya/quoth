@@ -400,15 +400,17 @@ def run_set(evalset: EvalSet, target, *, k_candidates: int = DEFAULT_K_CANDIDATE
             sources = _resolved_sources(row, resolved)
             t0 = time.monotonic()
             # A reranking sidecar scores every candidate (`k_rerank`) so a sweep can widen.
+            # The question's own date ("yesterday" asked on 1 November), when it has one.
+            asked = {"now": row["asked_at"]} if row.get("asked_at") else {}
             out = target.prefetch({"query": row["question"], "dry_run": True, "k_candidates": k_candidates,
-                                   "k_rerank": k_candidates})
+                                   "k_rerank": k_candidates, **asked})
             wall = round((time.monotonic() - t0) * 1000, 2)
             explicit = None
             if explicit_on:
                 from ..sidecar import prefetch_query
                 t1 = time.monotonic()
                 explicit = target.evidence({"query": prefetch_query(row["question"]) or row["question"],
-                                            "k": EXPLICIT_K, "dry_run": True})
+                                            "k": EXPLICIT_K, "dry_run": True, **asked})
                 explicit_ms = round((time.monotonic() - t1) * 1000, 2)
             if trace is not None:
                 trace.append(trace_line(row, out, explicit, settings))
@@ -448,7 +450,7 @@ def run_set(evalset: EvalSet, target, *, k_candidates: int = DEFAULT_K_CANDIDATE
                 "fixture": evalset.manifest.get("fixture"), "split": evalset.split,
                 "skipped": evalset.skipped},
         "config": {**config, "k_candidates": k_candidates, "gold_drift": gold_drift,
-                   "context": "ignored", "asked_at": "ignored"},
+                   "context": "ignored", "asked_at": "relative dates"},
         "status": status,
         "gold_drift": drift,
         "claims_gold": claims_report,

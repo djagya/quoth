@@ -195,8 +195,8 @@ def propose(conn: sqlite3.Connection, *, text: str, kind: str, origin: str, prop
     `verifier` finds in that note (an `owner_note` with a quote is always verified). An auto-added
     claim is served by recall at once and enters the core only after the owner's review
     (`accept`); the owner's `reject` drops it. It stays pending, with `auto_refused`, when it or
-    its subject's current value is `consent` ("consent_needs_review"), or when the owner
-    dropped, forgot or reworded the same text before ("dropped_by_owner").
+    its subject's current value is `consent` ("consent_needs_review"), or as `_identity` finds
+    ("has_history", "same_source").
 
     Returns {decision, claim, closest, auto_accepted}. decision is one of
     add | noop_duplicate | replace_pending | supersede_proposed.
@@ -225,33 +225,17 @@ def propose(conn: sqlite3.Connection, *, text: str, kind: str, origin: str, prop
         raise LedgerRejected("locator_required")
     elif auto:
         raise LedgerRejected("auto_needs_owner_words")  # inferences and imports always wait
-    key = normalize(text)
     with _tx(conn):
+        same, refused = _identity(conn, normalize(text), evidence_locator, valid_from, subject_key, supersedes)
+        if same is not None:
+            _event(conn, same["id"], "re_proposed", proposer, now, origin=origin)
+            return {"decision": "noop_duplicate", "claim": _view(same), "closest": [], "auto_accepted": False}
         current = _current(conn)
-        # The same past value recorded again (a re-run over the same day) is a duplicate too.
-        twins = [] if valid_from is None else conn.execute(
-            "SELECT * FROM claims WHERE review_status = 'accepted' AND superseded_by IS NOT NULL"
-            " AND substr(valid_from, 1, 10) = ?", (valid_from[:10],)).fetchall()
-        for row in [*current, *twins]:
-            if normalize(row["text"]) == key:
-                _event(conn, row["id"], "re_proposed", proposer, now, origin=origin)
-                return {"decision": "noop_duplicate", "claim": _view(row), "closest": [],
-                        "auto_accepted": False}
         if supersedes is not None:
             target = conn.execute(f"SELECT * FROM claims WHERE id = ? AND {_CURRENT}", (supersedes,)).fetchone()
             if target is None:
                 raise LedgerRejected("supersedes_not_current")
             subject_key = target["subject_key"]  # an explicit replacement joins its target's subject
-        # The same source stating the subject at the same instant again is a re-run, whatever its wording.
-        if subject_key and valid_from and evidence_locator:
-            rerun = conn.execute(
-                f"SELECT * FROM claims WHERE review_status = 'accepted' AND NOT {_FORGOTTEN} AND subject_key = ?"
-                " AND evidence_locator = ? AND coalesce(valid_from, recorded_at) = ? ORDER BY id DESC",
-                (subject_key, evidence_locator, valid_from)).fetchone()
-            if rerun is not None:
-                _event(conn, rerun["id"], "re_proposed", proposer, now, origin=origin)
-                return {"decision": "noop_duplicate", "claim": _view(rerun), "closest": [],
-                        "auto_accepted": False}
         # Latest-wins collapse: older pending proposals for the key expire; a newer one stays.
         replaced_pending = [r["id"] for r in current if subject_key and r["subject_key"] == subject_key
                             and r["review_status"] == "pending"
@@ -267,14 +251,9 @@ def propose(conn: sqlite3.Connection, *, text: str, kind: str, origin: str, prop
                     and r["valid_to"] is None and r["superseded_by"] is None]
         decision = ("supersede_proposed" if standing or supersedes is not None
                     else "replace_pending" if replaced_pending else "add")
-        refused = None
-        if auto and (kind == "consent" or any(r["kind"] == "consent" for r in standing)):
+        if kind == "consent" or any(r["kind"] == "consent" for r in standing):
             refused = "consent_needs_review"  # consent and boundaries are the owner's call, always reviewed
-        elif auto and any(normalize(r["text"]) == key for r in conn.execute(
-                f"SELECT text FROM claims WHERE review_status = 'rejected' OR (review_status = 'accepted'"
-                f" AND {_CHANGED})")):
-            refused = "dropped_by_owner"  # the owner dropped, forgot or reworded these words once
-        auto = auto and refused is None
+        refused, auto = (refused, refused is None) if auto else (None, False)
         _event(conn, claim_id, "proposed", proposer, now, origin=origin, kind=kind, decision=decision)
         for old in replaced_pending:
             conn.execute("UPDATE claims SET review_status = 'expired', superseded_at = ?,"
@@ -387,6 +366,30 @@ def _settle(conn, claim_id, actor, now, **detail) -> list[int]:
         else:
             _event(conn, row["id"], "superseded", actor, now, by=by)
     return restored
+
+
+def _identity(conn, key, locator, valid_from, subject_key, supersedes) -> tuple[sqlite3.Row | None, str | None]:
+    """What a proposal (normalized words `key`, source `locator`) restates, in one lookup over all claims:
+    (live claim, None) is a no-op, (None, reason) stays pending (docs/LEDGER.md, "The same fact again")."""
+    rows = conn.execute(f"SELECT *, {_CURRENT} AS cur, review_status = 'accepted' AND NOT {_FORGOTTEN}"
+                        f" OR review_status = 'pending' AND {_CURRENT} AS live FROM claims").fetchall()
+    by_id, cited = {r["id"]: r for r in rows}, [r for r in rows if locator and r["evidence_locator"] == locator]
+    removed = False
+    for match in (r for r in rows if normalize(r["text"]) == key or locator and r["evidence_locator"] == locator):
+        row = match
+        while (edit := by_id.get(row["superseded_by"])) and edit["supersedes"] == row["id"] \
+                and edit["proposer"] == "review_edit" and edit["review_status"] == "accepted":
+            row = edit  # the owner's edit words the same value anew
+        if row["live"] and normalize(match["text"]) == key \
+                and (match["cur"] or (row["valid_from"] or "")[:10] == (valid_from or "-")[:10]):
+            return row, None
+        removed = removed or row is not match or not match["live"]  # anything but a live value
+    if removed:
+        return None, "has_history"  # these words or this source have a history: the owner decides
+    if supersedes is None and subject_key and valid_from and any(
+            r["live"] and r["subject_key"] == subject_key and r["valid_from"] == valid_from for r in cited):
+        return None, "same_source"  # a second value or a rewording: the owner tells which
+    return None, None
 
 
 def _changed(conn, claim_id) -> bool:
@@ -986,17 +989,15 @@ def undo_batch(conn, batch: str, *, actor: str = "owner", via: str | None = None
                 _event(conn, claim_id, "review_undone", actor, now, undo_of=batch, was="rejected", **_via(via))
                 results.append({"id": claim_id, "undone": "rejected", "review_status": status})
                 continue
+            if row["review_status"] != "accepted" or _changed(conn, claim_id) \
+                    or decision == "reviewed" and row["reviewed_at"] is None:
+                errors.append({"id": claim_id, "error": "changed_since"})
+                continue
             if decision == "reviewed":
                 # The owner's "ok" on an auto-added claim: it is unreviewed again, out of the core.
-                if row["review_status"] != "accepted" or row["reviewed_at"] is None:
-                    errors.append({"id": claim_id, "error": "changed_since"})
-                    continue
                 conn.execute("UPDATE claims SET reviewed_at = NULL, review_note = NULL WHERE id = ?", (claim_id,))
                 _event(conn, claim_id, "review_undone", actor, now, undo_of=batch, was="reviewed", **_via(via))
                 results.append({"id": claim_id, "undone": "reviewed", "review_status": "accepted"})
-                continue
-            if row["review_status"] != "accepted" or _changed(conn, claim_id):
-                errors.append({"id": claim_id, "error": "changed_since"})
                 continue
             edited = row["proposer"] == "review_edit" and row["supersedes"] is not None
             if edited:

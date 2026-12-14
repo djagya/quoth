@@ -235,7 +235,7 @@ def test_claims_gate_judges_the_dense_pool_in_eval_and_live(tmp_path, state_db, 
                                origin="assistant_proposal", proposer="t", reason="r")["claim"]["id"]
             core.accept(app.conn, cid, actor="t")
         dense = [(90001 + i, 0.95 - i / 100) for i in range(sidecar.CLAIM_POOL + 1)] + [(cid, 0.70)]
-        monkeypatch.setattr(app, "_dense_work", lambda q, k, k_claims: {"hits": [], "claims": dense[:k_claims]})
+        monkeypatch.setattr(app, "_dense_work", lambda q, k, k_claims, now=None: {"hits": [], "claims": dense[:k_claims]})
         query = "which oolong tea do I drink in the morning"
         live = app.prefetch({"query": query, "dry_run": True})
         deep = app.prefetch({"query": query, "dry_run": True, "k_candidates": 20})
