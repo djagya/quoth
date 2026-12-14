@@ -1483,7 +1483,7 @@ class Quoth:
         a quote from its text passes `propose_claim`'s quote check. With `locator`, that one message, whole."""
         if self.state_db is None:
             raise SidecarError("state_db_unconfigured", 503)
-        if (locator := _opt_str(body, "locator")) is not None:
+        if locator := _opt_str(body, "locator"):  # an empty one is no locator: the date range
             message = owner_message(self.state_db, locator)
             if message is None:
                 raise SidecarError("message_not_found", 404)

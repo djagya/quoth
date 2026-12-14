@@ -1456,6 +1456,61 @@ def test_a_long_message_is_read_whole_by_its_locator(app):
             app.owner_messages({"locator": bad})
 
 
+def test_the_nightly_rewording_restates_the_date_the_owner_gave(app):
+    # Sera stores "since 2019" at the message time (no date); the nightly job words it again with the year.
+    locator = _owner_says(app, 22, "I have lived in Berlin since 2019.")
+    sera = _propose(app, text="Ari lives in Berlin.", quote="lived in Berlin since 2019", session_id="tg1", auto=True)
+    assert sera["auto_accepted"]
+    night = _propose(app, text="Ари живёт в Берлине с 2019 года.", quote="lived in  Berlin since 2019", locator=locator,
+                     valid_from="2019-01-01")
+    assert night["decision"] == "noop_duplicate" and night["claim"]["id"] == sera["claim"]["id"]
+    assert night["restated"] == "2019-01-01T00:00:00.000Z"
+    assert [c["id"] for c in night["closest"]] == [sera["claim"]["id"]]
+
+
+def test_the_nightly_rewording_restates_nothing_when_the_source_has_a_history(app):
+    locator = _owner_says(app, 22, "I have lived in Berlin since 2019. I like tea.")
+    sera = _propose(app, text="Ari lives in Berlin.", quote="lived in Berlin since 2019", session_id="tg1", auto=True)
+    tea = _propose(app, text="Ari likes tea.", quote="I like tea", session_id="tg1", auto=True, subject_key="drink")
+    core.reject(app.conn, tea["claim"]["id"])  # the owner removed something from this message
+    night = _propose(app, text="Ари живёт в Берлине.", quote="lived in Berlin since 2019", locator=locator,
+                     valid_from="2019-01-01")
+    assert night["decision"] == "noop_duplicate" and night["claim"]["id"] == sera["claim"]["id"]
+    assert "restated" not in night
+
+
+def test_a_correction_citing_the_quote_of_the_claim_it_replaces_is_no_repeat(app):
+    # "My daughter turns 6 next week": Sera stored "is 5"; the correction cites the same words and names that claim.
+    locator = _owner_says(app, 23, "My daughter turns 6 next week.")
+    old = _propose(app, text="Owner's daughter is 5.", quote="daughter turns 6 next week", session_id="tg1",
+                   auto=True, subject_key="daughter_age")
+    fix = _propose(app, text="Owner's daughter turns 6 next week.", quote="daughter turns 6 next week", locator=locator,
+                   supersedes=old["claim"]["id"], subject_key="daughter_age", valid_from="2025-12-20")
+    assert fix["decision"] == "supersede_proposed" and fix["claim"]["supersedes"] == old["claim"]["id"]
+    assert fix["claim"]["id"] != old["claim"]["id"]
+
+
+def test_two_commitments_under_one_agreement_are_two_proposals(app):
+    _owner_says(app, 24, "yes, do both of those")
+    first = _propose(app, text="Sera will book the dentist.", kind="project_state", agreement_quote="do both of those",
+                     session_id="tg1")
+    second = _propose(app, text="Sera will renew the passport.", kind="project_state", agreement_quote="do both of those",
+                      session_id="tg1")
+    assert second["decision"] != "noop_duplicate" and second["claim"]["id"] != first["claim"]["id"]
+    assert first["claim"]["review_status"] == second["claim"]["review_status"] == "pending"
+    # The owner's own words of that quote are not a repeat of the assistant's pending proposals.
+    own = _propose(app, text="Ari wants both done.", kind="project_state", quote="do both of those", session_id="tg1")
+    assert own["decision"] != "noop_duplicate" and own["claim"]["origin"] == "owner_statement"
+
+
+def test_an_empty_locator_is_no_locator_for_owner_messages(app):
+    _owner_says(app, 25, "A message of the day.")
+    day = {"since": "2025-12-13", "until": "2025-12-14"}
+    assert app.owner_messages({"locator": "", **day}) == app.owner_messages(day)
+    with pytest.raises(sidecar.SidecarError, match="since_required"):
+        app.owner_messages({"locator": ""})
+
+
 def test_message_time_of_a_missing_state_db_is_none(tmp_path):
     assert message_time(tmp_path / "missing.db", "hermes:tg1:1") is None
 

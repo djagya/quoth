@@ -35,7 +35,7 @@ DAYS = ["2026-12-0%d" % d for d in range(1, 6)] + [None]  # None: undated, true 
 KEYS = ["city", "city", "home", None]
 # The same quote in other words: what the nightly job proposes again from a message Sera already cited.
 REWORDS = ["Живёт в Браске.", "Живёт в Квендорфе.", "Ari's home is Ostrava."]
-OPS = ["prop"] * 5 + ["propsup", "propsup", "tie", "restate", "restate", "rerun", "reword", "reword", "accept",
+OPS = ["prop"] * 5 + ["propsup", "propsup", "tie", "restate", "restate", "rerun", "reword", "reword", "correct", "agree", "accept",
                       "reject", "edit", "forget", "undo", "undo_auto", "expire", "reopen"]
 # Who says it: (origin, verified). Only the owner's verified words restate a date.
 ORIGINS = [("owner_statement", True), ("owner_note", True), ("owner_note", False), ("assistant_proposal", False),
@@ -145,7 +145,7 @@ class Walk:
         text, loc = text or rnd.choice(WORDS), loc or rnd.choice(LOCS)
         day, key = rnd.choice(DAYS) if day is False else day, rnd.choice(KEYS) if key is False else key
         (origin, verified), now = origin, self.now()
-        quote = (quote or text) if verified else None
+        quote = (quote or text) if verified else quote  # an agreement's quote is recorded, not verified
         self.proposals.append((text, (origin, verified), loc, day, key, sup, quote, kind))
         out = core.propose(self.conn, text=text, kind=kind, origin=origin, proposer="job",
                            evidence_quote=quote, evidence_locator=loc,
@@ -155,7 +155,9 @@ class Walk:
         words = normalize(text)
         at = day if day and "T" in day else "%sT00:00:00.000Z" % day if day else now  # a date is its midnight
         # Live claims the job gave this quote of this source: one of the proposal's kind is the same memory.
-        cited = [r for r in rows if quote and _live(rows, r) and r["id"] in self.cite
+        # Only the owner's verified words match, and a correction naming the claim (or its wordings) repeats nothing.
+        cited = [r for r in rows if quote and verified and _live(rows, r) and r["id"] in self.cite
+                 and r["id"] not in (self.family(sup) if sup is not None else ())
                  and (normalize(self.cite[r["id"]][0]), self.cite[r["id"]][1]) == (normalize(quote), loc)]
         same_kind = [r["id"] for r in cited if self.cite[r["id"]][2] == kind]
         if out["decision"] == "noop_duplicate":
@@ -164,9 +166,8 @@ class Walk:
             assert _live(rows, next(r for r in rows if r["id"] == target)), ("a no-op onto a claim that no longer stands", target)
             assert [c["id"] for c in out["closest"]] == [target], ("a no-op's closest does not name what it repeats", out)
             if not self.repeats(rows, text, day):  # not the same words: the same quote of the same source, reworded
-                assert target in same_kind and "restated" not in out, \
+                assert target in same_kind, \
                     ("a no-op without the same words or a live claim's quote of this source and kind", target, cited, out)
-                return None
             history = [r for r in rows if (normalize(r["text"]) == words or r["evidence_locator"] == loc)
                        and not _live(rows, r)]  # what an auto-add may not have: neither may a restatement
             earlier = verified and not history and at < self.date[target]  # the owner's words: it held before its date
@@ -193,7 +194,7 @@ class Walk:
         cid = out["claim"]["id"]
         self.key[cid] = key if key or sup is None else self.key.get(sup)
         self.sup[cid], self.date[cid] = sup, at
-        if quote:
+        if quote and verified:
             self.cite[cid] = (quote, loc, kind)
         if day in (None, now):  # a time equal to the instant it was recorded cannot be told from no date
             self.undated.add(cid)
@@ -248,6 +249,19 @@ class Walk:
                              rnd.choice(REWORDS), rnd.choice(ORIGINS[:2]), loc,
                              rnd.choice([quote, quote.upper() + "!", " %s. " % quote]),
                              kind if rnd.random() < 0.7 else "preference")
+        elif op == "correct":  # a correction of a live claim cites the very quote and source the claim cites
+            ids = [r["id"] for r in rows if _cur(r) and r["id"] in self.cite]
+            if ids:
+                target = rnd.choice(ids)
+                quote, loc, kind = self.cite[target]
+                self.propose(rows, target, rnd.choice(DAYS), self.key.get(target), rnd.choice(WORDS + REWORDS),
+                             rnd.choice(ORIGINS[:2]), loc, quote, kind)
+        elif op == "agree":  # "yes, do both": the assistant's proposals cite one agreement; one kind, any words;
+            loc = rnd.choice(LOCS)  # the owner's own proposal of those words is no repeat of them either
+            for origin in [("assistant_proposal", False)] * 2 + [("owner_statement", True)]:
+                self.propose(rows, None, rnd.choice(DAYS), rnd.choice(KEYS), rnd.choice(WORDS + REWORDS), origin, loc,
+                             "yes, do both of those")
+                rows = _rows(conn)
         elif op == "accept":
             ids = [r["id"] for r in rows if r["review_status"] == "pending" and _cur(r)]
             ids += [r["id"] for r in rows if r["review_status"] == "accepted" and r["auto_accepted"]

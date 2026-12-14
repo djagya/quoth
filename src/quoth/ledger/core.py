@@ -272,7 +272,7 @@ def propose(conn: sqlite3.Connection, *, text: str, kind: str, origin: str, prop
         raise LedgerRejected("auto_needs_owner_words")  # inferences and imports always wait
     with _tx(conn):
         same, refused = _identity(conn, normalize(text), evidence_locator, valid_from, subject_key, supersedes,
-                                  evidence_quote, kind)
+                                  evidence_quote if verified else None, kind)
         if same is not None:  # a restatement takes what an auto-add takes: verified words without a history
             restated = _restate(conn, same, valid_from or now, evidence_locator, proposer, now, origin,
                                 restate and verified and refused is None)
@@ -532,31 +532,37 @@ def _settle(conn, claim_id, actor, now, **detail) -> list[int]:
 
 
 def _identity(conn, key, locator, valid_from, subject_key, supersedes, quote, kind) -> tuple[sqlite3.Row | None, str | None]:
-    """What a proposal (normalized words `key`, source `locator`, `quote` from it, `kind`) restates, in one lookup
-    over all claims: (live claim, None) is a no-op that may restate its date, (live claim, reason) one that may not:
-    these words or this source have a history ("has_history"), or it is a live claim's quote from the same source
-    in other words ("same_source"); (None, reason) stays pending (docs/LEDGER.md, "The same fact again")."""
+    """What a proposal (normalized words `key`, source `locator`, `kind`, and `quote` when it is the owner's verified
+    words from that source) restates, in one lookup over all claims: (live claim, None) is a no-op that may restate
+    its date, (live claim, "has_history") one that may not: these words or this source have a history; (None, reason)
+    stays pending (docs/LEDGER.md, "The same fact again"). A live claim whose verified quote of the same source
+    is the same in any words is the same fact; of another kind it waits ("same_source"), and a correction naming
+    that claim (through the owner's edits) is no repeat."""
     rows = conn.execute(f"SELECT *, {_CURRENT} AS cur, review_status = 'accepted' AND NOT {_FORGOTTEN}"
                         f" OR review_status = 'pending' AND {_CURRENT} AS live FROM claims").fetchall()
     by_id, cited = {r["id"]: r for r in rows}, [r for r in rows if locator and r["evidence_locator"] == locator]
-    quoted = normalize(quote) if quote and locator else None
+    quoted = normalize(quote) if quote else None
     removed, same, sourced = False, None, None
-    for match in (r for r in rows if normalize(r["text"]) == key or locator and r["evidence_locator"] == locator):
-        row = match
+
+    def worded(row):  # the claim the owner's edits word this value as now
         while (edit := by_id.get(row["superseded_by"])) and edit["supersedes"] == row["id"] \
                 and edit["proposer"] == "review_edit" and edit["review_status"] == "accepted":
-            row = edit  # the owner's edit words the same value anew
+            row = edit
+        return row
+    target = worded(by_id[supersedes]) if supersedes in by_id else None
+    for match in (r for r in rows if normalize(r["text"]) == key or locator and r["evidence_locator"] == locator):
+        row = worded(match)
         if same is None and row["live"] and normalize(match["text"]) == key \
                 and (match["cur"] or valid_from and _day(row["valid_from"]) == _day(valid_from)):
             same = row
-        if row["live"] and quoted and match["evidence_locator"] == locator and (sourced is None or sourced["kind"] != kind) \
-                and normalize(match["evidence_quote"] or "") == quoted:
+        if row["live"] and quoted and match["evidence_locator"] == locator and match["quote_verified"] and (target is None or row["id"] != target["id"]) \
+                and (sourced is None or sourced["kind"] != kind) and normalize(match["evidence_quote"] or "") == quoted:
             sourced = row  # the same quote of the same source: one of that kind first
         removed = removed or row is not match or not match["live"]  # anything but a live value
     if same is not None:
         return same, "has_history" if removed else None
-    if sourced is not None and sourced["kind"] == kind:
-        return sourced, "same_source"  # the same fact again in other words or another language: never a second memory
+    if sourced is not None and sourced["kind"] == kind:  # the same fact in other words or another language: never a second memory
+        return sourced, "has_history" if removed else None
     if removed:
         return None, "has_history"  # these words or this source have a history: the owner decides
     if sourced is not None:

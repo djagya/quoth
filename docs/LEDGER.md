@@ -123,12 +123,18 @@ below apply in this order:
   the first restated date after it.
 - **The same quote from the same source as a live claim** (`evidence_quote` folded like the words,
   the same `evidence_locator`: a message or a note path; live as above), in other words or another
-  language: with the same kind, `noop_duplicate` of that claim, recorded as a re-proposal and never
-  a restatement (the same words of the same source carry no earlier date); the reply's `closest`
-  names it. Sera proposing a fact in the chat and the nightly job proposing it again from the same
-  message, reworded and in Russian, is one memory. With another kind it is stored but stays pending
-  (`same_source`): the owner tells whether it is a second fact. A different quote from the same
-  page or message (another fact) is unaffected, and so are claims without a quote.
+  language: with the same kind, `noop_duplicate` of that claim, which takes a restatement as the
+  rule above does (the owner's verified words dated earlier carry the date: "I have lived in Berlin
+  since 2019" stored at the message time, then proposed again with 2019, restates it; a source with
+  a removed claim does not); the reply's `closest` names it. Sera proposing a fact in the chat and
+  the nightly job proposing it again from the same message, reworded and in Russian, is one memory.
+  With another kind it is stored but stays pending (`same_source`): the owner tells whether it is a
+  second fact. A different quote from the same page or message (another fact) is unaffected, and so
+  are claims without a quote. The rule is only between the owner's verified words: a claim's quote
+  must be verified and so must the proposal's, so an assistant proposal citing the owner's agreement
+  ("yes, do both of those") never absorbs, or is absorbed by, another that cites it. A proposal that
+  names the claim in `supersedes` (or one of its wordings through the owner's edits) is a correction
+  of it, not a repeat, though it cites the same words.
 - **Words or a source with any other history** (a claim with the same words, or one citing the
   same source, is not a live value: rejected, expired, forgotten, or a wording an owner's edit
   replaced, whether or not the edit still stands; any words, any subject): the proposal is stored
@@ -183,7 +189,7 @@ and stay in the core. Health counts `unreviewed`.
 
 | Decision | When |
 |---|---|
-| `noop_duplicate` | the same words as a current claim, or as a live value dated the same day, or the same quote from the same source as a live claim of the same kind ("The same fact again"); counted as a re-proposal. With `restated` (a date), the owner's verified words dated it earlier: recorded, shown, nothing moved |
+| `noop_duplicate` | the same words as a current claim, or as a live value dated the same day, or the owner's verified quote from the same source as a live claim's, of the same kind ("The same fact again"); counted as a re-proposal. With `restated` (a date), the owner's verified words dated it earlier: recorded, shown, nothing moved |
 | `replace_pending` | a pending claim with the same `subject_key` exists and is not dated later; it expires (latest wins) |
 | `supersede_proposed` | its subject has a current accepted claim (the same `subject_key`, or explicit `supersedes`); on acceptance the dates decide which is current, except that one named in `supersedes` is always replaced |
 | `add` | otherwise |

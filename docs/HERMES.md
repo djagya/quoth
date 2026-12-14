@@ -137,9 +137,10 @@ with a claim that is not a live value (dropped, expired, forgotten or corrected:
 same subject at the same instant (compared by day) without `supersedes`, or the quote and source of a live claim of another kind (`same_source`), another value of the subject dated at the same instant as its current one, or on the same day when either is only a date (a date is its midnight), without `supersedes` (`same_date`), a `supersedes` naming a claim dated after it (`dated_before_named`) or a note of the explicit recall tier
 (`private_note`); a note without a checked date needs `valid_from`, `valid_from_required`),
 `subject_key` (a stable slot such as `home_city`), `supersedes` (claim id), `confidence`
-(0–1). The same quote from the same message or note as a live claim of the same kind is a `noop_duplicate` of
-that claim, whatever the text or its language (Sera's in-chat proposal and the nightly job's rewording of one
-message are one memory). Returns the reconcile `decision` (`add`, `noop_duplicate`, `replace_pending`,
+(0–1). The owner's verified quote from the same message or note as a live claim's verified quote, of the same kind,
+is a `noop_duplicate` of that claim, whatever the text or its language (Sera's in-chat proposal and the nightly
+job's rewording of one message are one memory; it restates a date as any repeat does); not when `supersedes`
+names that claim, and not between proposals citing the owner's agreement (`agreement_quote`). Returns the reconcile `decision` (`add`, `noop_duplicate`, `replace_pending`,
 `supersede_proposed`), `auto_accepted`, the claim (with `valid_from`; `current` is false when it was added as history, dated earlier
 than the memory that holds now) and up
 to 3 `closest` claims (on a `noop_duplicate`, the claim it repeats). Kinds: `identity`, `preference`,
