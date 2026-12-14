@@ -298,6 +298,9 @@ class Walk:
                 r = by_id[c]
                 assert r["superseded_by"] is None or r["valid_to"] >= r["valid_from"], \
                     ("a past value ends before it began", c, r["valid_from"], r["valid_to"])
+                nxt = r["superseded_by"]  # ...and ends where the next value begins, when that one is dated after it
+                assert c in self.forgotten or nxt is None or self.date[nxt] < self.date[c] \
+                    or r["valid_to"] == self.date[nxt], ("a past value does not end where the next begins", c, r, nxt)
         unreviewed = {r["id"] for r in rows if r["auto_accepted"] and r["reviewed_at"] is None}
         in_core = set(compile_core(self.conn, budget_chars=100000)["claim_ids"])
         assert not in_core & (unreviewed | self.removed), ("unreviewed or removed in the core", in_core)
