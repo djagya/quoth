@@ -35,9 +35,8 @@ request, 404 unknown path, 405 wrong method (with ``Allow``), 409 ``assist_busy`
 from __future__ import annotations
 
 import argparse
-from datetime import datetime, timedelta, timezone
 from concurrent.futures import Future, ThreadPoolExecutor, TimeoutError as FutureTimeout
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler
 import json
 import logging
