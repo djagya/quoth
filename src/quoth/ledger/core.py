@@ -270,8 +270,9 @@ def propose(conn: sqlite3.Connection, *, text: str, kind: str, origin: str, prop
         raise LedgerRejected("auto_needs_owner_words")  # inferences and imports always wait
     with _tx(conn):
         same, refused = _identity(conn, normalize(text), evidence_locator, valid_from, subject_key, supersedes)
-        if same is not None:
-            restated = _restate(conn, same, valid_from or now, evidence_locator, proposer, now, origin, verified)
+        if same is not None:  # a restatement takes what an auto-add takes: verified words without a history
+            restated = _restate(conn, same, valid_from or now, evidence_locator, proposer, now, origin,
+                                verified and refused is None)
             return {"decision": "noop_duplicate", "claim": _view(same), "closest": [], "auto_accepted": False,
                     **restated}
         current = _current(conn)
@@ -526,20 +527,23 @@ def _settle(conn, claim_id, actor, now, **detail) -> list[int]:
 
 def _identity(conn, key, locator, valid_from, subject_key, supersedes) -> tuple[sqlite3.Row | None, str | None]:
     """What a proposal (normalized words `key`, source `locator`) restates, in one lookup over all claims:
-    (live claim, None) is a no-op, (None, reason) stays pending (docs/LEDGER.md, "The same fact again")."""
+    (live claim, history) is a no-op, (None, reason) stays pending (docs/LEDGER.md, "The same fact again").
+    `history` ("has_history" or None) says whether these words or this source have a history other than a live value."""
     rows = conn.execute(f"SELECT *, {_CURRENT} AS cur, review_status = 'accepted' AND NOT {_FORGOTTEN}"
                         f" OR review_status = 'pending' AND {_CURRENT} AS live FROM claims").fetchall()
     by_id, cited = {r["id"]: r for r in rows}, [r for r in rows if locator and r["evidence_locator"] == locator]
-    removed = False
+    removed, same = False, None
     for match in (r for r in rows if normalize(r["text"]) == key or locator and r["evidence_locator"] == locator):
         row = match
         while (edit := by_id.get(row["superseded_by"])) and edit["supersedes"] == row["id"] \
                 and edit["proposer"] == "review_edit" and edit["review_status"] == "accepted":
             row = edit  # the owner's edit words the same value anew
-        if row["live"] and normalize(match["text"]) == key \
+        if same is None and row["live"] and normalize(match["text"]) == key \
                 and (match["cur"] or valid_from and _day(row["valid_from"]) == _day(valid_from)):
-            return row, None
+            same = row
         removed = removed or row is not match or not match["live"]  # anything but a live value
+    if same is not None:
+        return same, "has_history" if removed else None
     if removed:
         return None, "has_history"  # these words or this source have a history: the owner decides
     if supersedes is None and subject_key and valid_from and any(
@@ -550,7 +554,8 @@ def _identity(conn, key, locator, valid_from, subject_key, supersedes) -> tuple[
 
 def _restate(conn, row, at, locator, actor, now, origin, verified) -> dict:
     """`row`, a live claim (`_identity`), said again as true since `at`. Backed by the owner's verified words
-    (`verified`) and earlier than its start, it is recorded on the claim: one `restated` event with the date,
+    whose words and source have no history but live values (`verified`, the rule of an auto-add) and earlier
+    than its start, it is recorded on the claim: one `restated` event with the date,
     the source and the origin, read by `spans` (the value's start and order never change). Anything else is
     a re-proposal (`re_proposed`). Returns the reply's `restated` (the date), or nothing."""
     if verified and at < (row["valid_from"] or row["recorded_at"]):
