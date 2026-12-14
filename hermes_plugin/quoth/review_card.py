@@ -39,8 +39,9 @@ TIMEOUT = 20.0
 MAX_SOURCES = 5  # source labels shown in the header
 IN_TEXT = ("Review cards work in your private Telegram chat with the assistant. To review in text, "
            "say \"review my unreviewed memories\".")
-NO_CARD = ("The review card is not available in this gateway until it restarts (after a plugin install or "
-           "reload). To review in text, say \"review my unreviewed memories\".")
+NO_CARD = ("The review card needs the gateway's Telegram handler: it is wired when the gateway starts "
+           "(restart it after a plugin install or reload). To review in text, say \"review my unreviewed memories\".")
+NOT_SENT = ("ConnectionRefusedError", "FileNotFoundError")  # the request never reached the sidecar
 NOTHING = "Nothing to review: every memory added without review has been reviewed."
 UNREACHABLE = "Quoth sidecar is not reachable right now."
 LOST = "Quoth did not answer; the card shows where things stand."
@@ -173,23 +174,20 @@ class ReviewCards:
                 return STALE
             if int(parts[3]) != card.shown:
                 return ALREADY  # a second tap on a memory already decided (or an older view)
-            tapped, action = card.shown, ACTIONS[parts[2]]
+            action = ACTIONS[parts[2]]
             try:
                 note = await asyncio.to_thread(self._apply, card, action)
             except Refused as exc:
                 note = _say(exc.code)
-            except SidecarUnavailable:  # the reply was lost: the tap may have landed
-                note = LOST
-            if note is None:
-                card.shown = None  # applied: it counts once, whatever the re-read brings
+            except SidecarUnavailable as exc:  # never sent (nothing changed), or a lost reply (it may have landed)
+                note = UNREACHABLE if str(exc) in NOT_SENT else LOST
+            if note in (None, LOST):
+                card.shown = None  # applied, or maybe: these buttons count once, whatever the re-read brings
             try:
                 data = await asyncio.to_thread(self._data, card)
             except (SidecarUnavailable, Refused) as exc:
                 why = UNREACHABLE if isinstance(exc, SidecarUnavailable) else f"Quoth refused: {exc.code}."
                 return f"Done, but the next memory could not be read. {why} {RESTART}" if note is None else why
-            if note == LOST and action in ("keep", "drop") and (data.get("item") or {}).get("id") == tapped \
-                    and card.taps and card.taps[-1][1] == tapped:
-                card.taps.pop()  # still waiting for review: the lost tap never landed
             text, markup = self._render(card, data)  # also after a refusal: it moves past a decided memory
             try:
                 await query.edit_message_text(text=text, parse_mode="HTML", reply_markup=markup)
@@ -202,7 +200,8 @@ class ReviewCards:
     def _apply(self, card: Card, action: str) -> str | None:
         """Record one tap; the refusal to show, or None. Keep and Drop go through the sidecar's
         review route with the tap as their approval; Undo reverses the last tap. A tap is recorded
-        before the call: a lost reply may still have landed, so only a refusal drops the record."""
+        before the call: a lost reply may still have landed, so only a refusal or a request that never
+        reached the sidecar drops the record."""
         if action == "skip":
             card.taps.append(("skip", card.shown, None))
             return None
@@ -228,6 +227,10 @@ class ReviewCards:
                                   "tap": locator})
         except Refused:
             card.taps.pop()
+            raise
+        except SidecarUnavailable as exc:
+            if str(exc) in NOT_SENT:
+                card.taps.pop()
             raise
         if not reply.get("results"):
             card.taps.pop()

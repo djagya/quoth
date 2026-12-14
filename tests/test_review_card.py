@@ -292,7 +292,7 @@ class Flaky:
     def post(self, path, body, timeout=None):
         verdict = self.rule(body) if self.rule else None
         if verdict == "down":
-            raise self.unavailable("connection refused")
+            raise self.unavailable("ConnectionRefusedError")  # what the client raises when nothing listens
         if verdict not in (None, "lose"):
             return {"ok": False, "error": verdict}
         reply = self.real.post(path, body, timeout=timeout)
@@ -646,7 +646,7 @@ def test_a_reloaded_plugin_says_the_card_needs_a_restart_in_the_owners_chat(app,
     plugin.register(ctx)
     _memory(app, "Lives in Quendorf.", "2026-03-01")
     reply = _open(ctx)
-    assert reply == _rc(plugin).NO_CARD and "restarts" in reply
+    assert reply == _rc(plugin).NO_CARD and "restart" in reply
 
 
 def test_a_lost_keep_that_never_landed_is_not_counted(app, wired, loop, flaky):
@@ -664,3 +664,17 @@ def test_a_tap_does_not_hold_up_the_owners_other_messages(wired):
     _, _, native = wired
     ((_, handler),) = native.handlers
     assert handler.block is False  # PTB runs it beside other updates; the card's lock orders taps
+
+
+def test_a_lost_reply_then_a_failed_read_does_not_let_the_old_buttons_count_twice(app, wired, loop, flaky):
+    plugin, ctx, native = wired
+    a = _memory(app, "Lives in Quendorf.", "2026-03-01")
+    _memory(app, "Plays the cello.", "2026-11-02")
+    _open(ctx)
+    keep = _buttons(native.bot.sent[0].markup)["Keep"]
+    flaky.rule = lambda body: "lose" if body["action"] == "accept" else "down" if body["action"] == "card" else None
+    _tap(loop, native, keep)  # landed, reply lost, and the re-read failed
+    flaky.rule = None
+    assert _tap(loop, native, keep).answers == ["Already done."]  # the old button does not count it again
+    (card,) = plugin.REVIEW_CARDS.cards.values()
+    assert card.count("keep") == 1 and _state(app, a) == ("accepted", True)
