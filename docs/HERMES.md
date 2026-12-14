@@ -250,7 +250,7 @@ query names. `--retrieval dense` ranks by cosine alone (the 0.16 behaviour), for
   when its cosine is low, without letting a stray word match in.
 - **The date rule** (both modes). A query that names one date or range (`quoth.when`: "today",
   "yesterday", "this week", "last week", "this month", "last month", "on December 11",
-  "on 11.12", "2026-12-11", and the Russian "сегодня", "вчера", "на этой неделе",
+  "11.12.2025", "2026-12-11", and the Russian "сегодня", "вчера", "на этой неделе",
   "11 декабря") puts the notes written in that range first, in cosine order, at most as many
   as the list is deep. A note's date is its validated note date (filename date equal to
   frontmatter `created`, `quoth.dated`), never an event date or mtime. `via` says `dated`. When the
@@ -261,8 +261,10 @@ query names. `--retrieval dense` ranks by cosine alone (the 0.16 behaviour), for
   clock and timezone, so export `TZ` (e.g. `Europe/Berlin`) for the sidecar. A day and month
   without a year is the upcoming one if it is at most 31 days ahead, otherwise the latest past
   one. Numbers that only look like dates are not dates ("Ubuntu 22.04", "12.05 EUR", "3 may be
-  enough"): a bare `dd.mm` counts only after a date preposition ("on 11.12", "на 11.12"), a year
-  needs four digits, and "may" is the month only as "May" or after "on"/"in". A query that names
+  enough"): a bare `dd.mm` is never read (write the month or the year: "11 December",
+  "11.12.2025"), a year needs four digits and is the year of "11 December 2025" unless a
+  currency or unit follows ("5 мая 2000 рублей" is 5 May, this year's rule), and "may" is the
+  month only as "May" or after "on"/"in". A query that names
   two different dates gets no date ranking. A query without a date phrase ranks exactly as before.
 - **Filters are pre-filters.** `path_prefix` and the recall tiers are applied in the vector
   matrix and the FTS queries, before ranking, so `k` hits come from inside the filter.

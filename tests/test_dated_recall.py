@@ -111,9 +111,8 @@ MAIN_UNDATED = {
 }
 
 
-@pytest.fixture
-def snap(tmp_path):
-    vault = write_vault(tmp_path / "vault", {**NOTES, **EXTRA, **DATED})
+def _snapshot(tmp_path, files):
+    vault = write_vault(tmp_path / "vault", files)
     db_path = tmp_path / "snap.db"
     conn = open_db(db_path)
     ingest_vault(conn, vault)
@@ -126,6 +125,11 @@ def snap(tmp_path):
         "status": "frozen_current_vault_candidate", "integrity": "ok", "schema": "validate_evidence_db",
         "built_at": BUILT_AT}))
     return db_path
+
+
+@pytest.fixture
+def snap(tmp_path):
+    return _snapshot(tmp_path, {**NOTES, **EXTRA, **DATED})
 
 
 @pytest.fixture(params=["dense", "hybrid"])
@@ -207,18 +211,7 @@ def test_a_wide_date_range_adds_no_more_dated_chunks_than_the_retrieval_depth(tm
     pages = {f"ME/mornings pages/2026-12-{d:02d}.md": f"---\ncreated: 2026-12-{d:02d}\n---\n# Morning\n\n"
                                                       f"Page number {d}: {'word' * d} and a thought.\n"
              for d in range(1, 13)}
-    vault = write_vault(tmp_path / "vault", pages)
-    db_path = tmp_path / "snap.db"
-    conn = open_db(db_path)
-    ingest_vault(conn, vault)
-    embed_chunks(conn, get_embedder("hash-ngram"), batch_size=8)
-    conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-    conn.execute("PRAGMA journal_mode=DELETE")
-    conn.close()
-    db_path.with_suffix(".manifest.json").write_text(json.dumps({
-        "db": str(db_path.resolve()), "db_sha256": sha(db_path), "db_bytes": db_path.stat().st_size,
-        "status": "frozen_current_vault_candidate", "integrity": "ok", "schema": "validate_evidence_db",
-        "built_at": BUILT_AT}))
+    db_path = _snapshot(tmp_path, pages)
     seen = []
     real = retrieval._distinct
     monkeypatch.setattr(retrieval, "_distinct", lambda conn, order: seen.append(len(order)) or real(conn, order))
@@ -228,3 +221,16 @@ def test_a_wide_date_range_adds_no_more_dated_chunks_than_the_retrieval_depth(tm
     finally:
         ev.snapshot.close()
     assert seen and seen[0] <= 8
+
+
+def test_a_year_in_the_query_names_that_years_note(tmp_path):
+    pages = {f"ME/mornings pages/{y}-12-11.md": f"---\ncreated: {y}-12-11\n---\n# Morning\n\nThe move to the new flat,"
+                                                f" boxes everywhere ({y}).\n" for y in (2025, 2026)}
+    ev = ReadOnlyEvidence(ServingSnapshot(str(_snapshot(tmp_path, pages))), retrieval="dense")
+    try:
+        # Without the year the yearless rule would pick 2026-12-11 (today is 2026-12-13).
+        (path, via, named), *_ = _ranked(ev, "on 11 December 2025 about the move", now=NOW)
+        assert path == PAGE("2025-12-11") and named and "dated" in via
+        assert _ranked(ev, "on 11 December about the move", now=NOW)[0][0] == PAGE("2026-12-11")
+    finally:
+        ev.snapshot.close()

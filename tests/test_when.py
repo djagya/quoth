@@ -43,13 +43,14 @@ def days(query, now):
     ("on December 20", (D(2026, 12, 20), D(2026, 12, 20))),  # at most a month ahead: upcoming
     ("on January 20", (D(2026, 1, 20), D(2026, 1, 20))),     # further ahead: the past one
     ("встреча 14 декабря 07:00", (D(2026, 12, 14), D(2026, 12, 14))),  # "декабря 07" is no date
-    ("on 11.12", (D(2026, 12, 11), D(2026, 12, 11))),                  # a bare 11.12 is not a date
-    ("на 11.12 была заметка", (D(2026, 12, 11), D(2026, 12, 11))),
     ("on 3 May", (D(2026, 5, 3), D(2026, 5, 3))),
     ("May 3rd", (D(2026, 5, 3), D(2026, 5, 3))),
     ("what did I write on may 5", (D(2026, 5, 5), D(2026, 5, 5))),
     ("Dec 11", (D(2026, 12, 11), D(2026, 12, 11))),
     ("заплатил 5 мая 2000 рублей", (D(2026, 5, 5), D(2026, 5, 5))),   # 2000 is an amount, not the year
+    ("on 5 May 2000 km we drove", (D(2026, 5, 5), D(2026, 5, 5))),
+    ("on 5 May 2000 EUR", (D(2026, 5, 5), D(2026, 5, 5))),
+    ("5 мая 2000 р. заплатил", (D(2026, 5, 5), D(2026, 5, 5))),
     ("5 мая 2025 года", (D(2025, 5, 5), D(2025, 5, 5))),
     ("on 11.12.2025.", (D(2025, 12, 11), D(2025, 12, 11))),
     ("что я писал 11 декабря", (D(2026, 12, 11), D(2026, 12, 11))),
@@ -59,6 +60,13 @@ def days(query, now):
     ("December 11, 2025", (D(2025, 12, 11), D(2025, 12, 11))),
     ("11 декабря 2025 года", (D(2025, 12, 11), D(2025, 12, 11))),
     ("11.12.2025", (D(2025, 12, 11), D(2025, 12, 11))),
+    # a year after the month, then any word (typed by hand)
+    ("what did I write on 11 December 2025 about the move", (D(2025, 12, 11), D(2025, 12, 11))),
+    ("what did I write on December 11, 2025 about the move", (D(2025, 12, 11), D(2025, 12, 11))),
+    ("December 11, 2025 notes", (D(2025, 12, 11), D(2025, 12, 11))),
+    ("что я писал 11 декабря 2025 про работу", (D(2025, 12, 11), D(2025, 12, 11))),
+    ("on 5 May 2025 we", (D(2025, 5, 5), D(2025, 5, 5))),
+    ("on 11 December 2025 I wrote", (D(2025, 12, 11), D(2025, 12, 11))),
     ("2026-12-11", (D(2026, 12, 11), D(2026, 12, 11))),
 ])
 def test_a_date_phrase_resolves_to_its_range(query, expected):
@@ -81,6 +89,9 @@ def test_a_date_phrase_resolves_to_its_range(query, expected):
     "macOS 14.10 update broke wifi", "upgrade node 20.11", "paid 15.03 euro for the taxi", "price 12.05 EUR",
     "I paid 12.05 for lunch", "встреча в 10.05", "в 09.05 встреча", "в 12.10 созвон", "версия 12.10",
     "version 2.10.12", "Next.js 14.2.25 CVE", "Ruby 3.3.10", "11.12", "11.12.99", "5.3.25",
+    # a bare day.month is never read, even after a preposition (it was, before r4: these accept less)
+    "on 11.12", "на 11.12 была заметка", "on 22.04 Ubuntu", "price of 12.05 EUR", "cost of 15.03 euro",
+    "за 12.10 евро",
     # "may" the verb and "Jan" the name
     "maybe 3 may be enough", "may 5 people join?", "option 2 may be cheaper", "step 1 may fail",
     "the 2 may differ", "we may 3D print it", "ask Jan 3 questions",

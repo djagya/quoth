@@ -1,4 +1,4 @@
-"""The dates a query asks about: "yesterday", "this week", "on December 11", "11.12",
+"""The dates a query asks about: "yesterday", "this week", "on December 11", "11.12.2025",
 "вчера", "на этой неделе", "11 декабря" become one inclusive (first, last) date range.
 
 Relative phrases resolve against `now`, an aware datetime whose own calendar date is
@@ -8,9 +8,11 @@ latest one not after today (11 December asked on 5 January is last year's). Week
 Monday. A query that names two different dates or ranges names none: guessing which one was
 meant would rank the wrong notes first.
 
-Numbers that merely look like dates are not dates: a bare "12.05" counts only after a date
-preposition ("on 12.05", "на 12.05"), a year needs four digits (1990..2100) and must not be
-followed by a currency or unit word, and "may" is the month only as "May" or after "on"/"in".
+Numbers that merely look like dates are not dates: a bare "11.12" (no year) is never read
+("Ubuntu 22.04", "12.05 EUR"), only "11.12.2025" and "2025-12-11"; a year needs four digits
+(1990..2100) and is the year of "11 December 2025" unless a currency or unit word follows
+("5 мая 2000 рублей" is 5 May of the yearless rule, 2000 being the amount); and "may" is the
+month only as "May" or after "on"/"in".
 
 `past` says the query looks back at notes: "yesterday", "last week", "last month", an explicit
 date that is today or earlier. "Today", "this week", "this month" and future dates are mostly
@@ -31,17 +33,14 @@ _MONTHS.update({p: i for i, p in enumerate(("янв", "фев", "мар", "ап�
 _UPCOMING = timedelta(days=31)
 _DAY = r"(?P<day>\d{1,2})(?:st|nd|rd|th|-го|-е)?"
 _Y = r"(?:199\d|20\d\d|2100)"
-# A year after the month is the year only when nothing like a unit follows ("5 мая 2000 рублей").
-_YEAR = rf"(?:,?\s+(?P<year>{_Y})(?!\d)(?=\s*(?:$|[^\w\s]|г(?!\w)|года|year)))?"
+# A year after the month is the year unless a currency or unit follows ("5 мая 2000 рублей").
+_UNIT = r"руб\w*|р\b|евро|eur\b|euro\b|usd\b|\$|€|доллар\w*|dollar\w*|%|km\b|kg\b|шт\b"
+_YEAR = rf"(?:,?\s+(?P<year>{_Y})(?!\d)(?!\s*(?:{_UNIT})))?"
 _ON = r"(?P<on>\b(?:on|in)\s+)?"  # "on 3 may": the only way a lowercase "may" is the month
-_PREP = r"\b(?:on|of|на|от|за|к|до|с|по)\s+"  # a day and month without a year follow one of these
 
 _EXPLICIT = [re.compile(p, re.I) for p in (
     rf"(?<![\d.-])(?P<year>{_Y})-(?P<month>\d{{2}})-(?P<day>\d{{2}})(?!\d)",             # 2026-12-11
     rf"(?<![\d.,])(?P<day>\d{{1,2}})\.(?P<month>\d{{1,2}})\.(?P<year>{_Y})(?![\d]|\.\d)",  # 11.12.2026
-    # Two digits each, so "Python 3.12" or "1.5 hours" are never a date; and only after a
-    # preposition, so a price, a time or a version ("12.05 EUR", "в 10.05", "Ubuntu 22.04") is not.
-    rf"{_PREP}(?P<day>\d{{2}})\.(?P<month>\d{{2}})(?![\d]|\.\d)",                          # on 11.12
     rf"{_ON}\b{_DAY}\s+(?P<mon>{_EN}|{_RU})\.?(?!\w){_YEAR}",                              # 11 декабря
     # Month first in English only: in Russian "декабря 07" is the date's tail and a time.
     rf"{_ON}\b(?P<mon>{_EN})(?P<dot>\.)?\s+{_DAY}(?!\w){_YEAR}",                            # December 11
