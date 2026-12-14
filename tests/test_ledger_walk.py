@@ -247,6 +247,10 @@ class Walk:
             assert len(current) <= 1, ("two current values in one subject", current)
             if values:
                 self.check_order(by_id, values, current)
+            for c in values:  # a past value never ends before it began
+                r = by_id[c]
+                assert r["superseded_by"] is None or core._day(r["valid_to"]) >= core._day(r["valid_from"]), \
+                    ("a past value ends before it began", c, r["valid_from"], r["valid_to"])
         unreviewed = {r["id"] for r in rows if r["auto_accepted"] and r["reviewed_at"] is None}
         in_core = set(compile_core(self.conn, budget_chars=100000)["claim_ids"])
         assert not in_core & (unreviewed | self.removed), ("unreviewed or removed in the core", in_core)

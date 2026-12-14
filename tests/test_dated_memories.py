@@ -1454,3 +1454,34 @@ def test_a_backfilled_older_fact_naming_the_current_value_waits_for_review(conn)
                  loc="Morning Pages/2024-05-03.md")
     assert oslo["auto_refused"] == "dated_before_named" and not oslo["auto_accepted"]
     assert _current_texts(conn) == ["Lives in Berlin."]
+
+
+@pytest.mark.parametrize("later", ["rewording of the same message", "backfill of a later page"])
+def test_a_pending_correction_is_not_expired_by_a_proposal_that_names_nothing(conn, later):
+    # Sera's "I moved to Berlin in March" names Quendorf and waits (dated before it); a later proposal
+    # of the same key that names nothing must not expire it: the owner still gets to confirm it.
+    quendorf = _fact(conn, "Lives in Quendorf.", "2026-11-20", key="home_city", now="2026-11-21T10:00:00.000Z")["claim"]["id"]
+    sera = _fact(conn, "Lives in Berlin.", "2026-03-01", key="home_city", supersedes=quendorf, loc=SAME,
+                 now="2026-12-12T10:00:00.000Z")
+    assert sera["auto_refused"] == "dated_before_named"
+    if later == "rewording of the same message":
+        _fact(conn, "Moved to Berlin in March.", "2026-03-01", key="home_city", loc=SAME, now="2026-12-13T03:00:00.000Z")
+    else:
+        _fact(conn, "Lives in Berlin-Mitte.", "2026-04-10", key="home_city", loc="Morning Pages/2026-04-10.md",
+              now="2026-12-13T03:00:00.000Z")
+    assert core.get(conn, sera["claim"]["id"])["review_status"] == "pending"
+    core.accept(conn, sera["claim"]["id"], now="2026-12-13T09:00:00.000Z")
+    want = ["Lives in Berlin."] if later == "rewording of the same message" else ["Lives in Berlin-Mitte."]
+    assert [t for t in _current_texts(conn) if t != "Moved to Berlin in March."] == want  # Quendorf is past
+
+
+def test_a_past_value_ends_where_the_next_value_dated_after_it_starts(conn):
+    # Rask, then Sera's pending Bree naming Rask, then the job's Arn dated between them; the owner accepts Bree.
+    rask = _fact(conn, "Lives in Rask.", "2026-01-10", key="home_city", now="2026-12-01T10:00:00.000Z")["claim"]["id"]
+    bree = _fact(conn, "Lives in Bree.", "2026-12-04", key="home_city", supersedes=rask, auto=False,
+                 now="2026-12-04T10:00:00.000Z")["claim"]["id"]
+    arn = _fact(conn, "Lives in Arn.", "2026-12-03", key="home_city", now="2026-12-05T03:00:00.000Z")["claim"]["id"]
+    core.accept(conn, bree, now="2026-12-05T09:00:00.000Z")
+    for cid in (rask, arn):
+        row = core.get(conn, cid)
+        assert row["valid_to"] is None or row["valid_to"][:10] >= row["valid_from"][:10], row

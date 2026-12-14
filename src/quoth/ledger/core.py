@@ -279,8 +279,9 @@ def propose(conn: sqlite3.Connection, *, text: str, kind: str, origin: str, prop
     claim is served by recall at once and enters the core only after the owner's review
     (`accept`); the owner's `reject` drops it. It stays pending, with `auto_refused`, when it or
     its subject's current value is `consent` ("consent_needs_review"), or as `_identity` finds
-    ("has_history", "same_source"), or when its subject's current value has the same date
-    ("same_date": a tie is never settled by which arrived first).
+    ("has_history", "same_source"), when its subject's current value has the same date
+    ("same_date": a tie is never settled by which arrived first), or when it names in `supersedes`
+    a claim dated after it ("dated_before_named": the owner confirms such a correction).
 
     Returns {decision, claim, closest, auto_accepted}. decision is one of
     add | noop_duplicate | replace_pending | supersede_proposed.
@@ -320,9 +321,12 @@ def propose(conn: sqlite3.Connection, *, text: str, kind: str, origin: str, prop
             if target is None:
                 raise LedgerRejected("supersedes_not_current")
             subject_key = subject_key or target["subject_key"]  # it joins its target's subject either way
-        # Latest-wins collapse: older pending proposals for the key expire; a newer one stays.
+        # Latest-wins collapse: older pending proposals for the key expire; a newer one stays. A pending
+        # correction (it names what it replaces) expires only for one naming the same claim, and a
+        # proposal that itself waits as a second value from its source expires nothing.
         replaced_pending = [r["id"] for r in current if subject_key and r["subject_key"] == subject_key
-                            and r["review_status"] == "pending"
+                            and r["review_status"] == "pending" and refused != "same_source"
+                            and r["supersedes"] in (None, supersedes)
                             and (valid_from or now) >= (r["valid_from"] or r["recorded_at"])]
         cur = conn.execute(
             "INSERT INTO claims(text, kind, origin, proposer, subject_key, reason, evidence_quote,"
@@ -529,9 +533,11 @@ def _settle(conn, claim_id, actor, now, **detail) -> list[int]:
         values, rewordings = _values(rows)
         want = {old: (edit["id"], edit["valid_from"]) for old, edit in rewordings.items()}
         recorded = {r["id"]: r["recorded_at"] for r in rows}
-        for (start, _, row), newer in zip(values, [*values[1:], None]):
-            if not row["forgotten"]:  # a correction dated before what it replaces ends it when it was made
-                until = newer and (newer[0] if _day(newer[0]) >= _day(start) else recorded[newer[1]])
+        for n, ((start, _, row), newer) in enumerate(zip(values, [*values[1:], None])):
+            if not row["forgotten"]:  # it ends where the next value dated on or after it starts; if none
+                # is (a correction dated before what it names), when the next one was made
+                until = newer and next((v[0] for v in values[n + 1:] if _day(v[0]) >= _day(start)),
+                                       recorded[newer[1]])
                 want[row["id"]] = (newer[1], until) if newer else (None, None)
         for row in rows:
             if row["id"] not in want or (row["superseded_by"], row["valid_to"]) == want[row["id"]]:

@@ -105,9 +105,9 @@ final punctuation folded) or the same source (`evidence_locator`), whatever thei
   but stays pending (`auto_refused` = `has_history`). Auto adds only when nothing about these
   words or this source has a history other than a live value; anything else waits for review,
   from a re-run, another message or a backfill. An owner's correction counts as a removal.
-- **The same source gave another live value at the same instant** (the same day, whatever either
-  one's subject key, even none), in other words, and the proposal names no `supersedes`: stored,
-  pending (`same_source`). Quoth cannot
+- **The same source gave another live value of the same subject key at the same instant** (the
+  same day), in other words, and the proposal names no `supersedes`: stored, pending
+  (`same_source`); it expires no pending proposal of that key. Quoth cannot
   tell a rewording from a second value, so the owner decides; nothing is dropped. With an
   explicit `supersedes` it is a new value like any other. The instant is compared by day
   ("2026-12-09" and "2026-12-09T14:32" are one instant).
@@ -129,7 +129,8 @@ unverified quote is refused (`quote_not_verified`); an `owner_note` with a quote
 even without `auto`. The claim stays pending whatever `auto` says, and the result carries
 `auto_refused`, when it is a `consent` claim or its subject's current value is one
 (`consent_needs_review`: a consent memory grants permission to act), for `has_history`,
-`same_source` and `same_date` (see "The same fact again"), or, in the sidecar, when the
+`same_source` and `same_date` (see "The same fact again"), for `dated_before_named` (it names
+in `supersedes` a claim dated after it: the owner confirms the correction), or, in the sidecar, when the
 note is of the explicit recall tier (`private_note`). The sidecar refuses `auto` for a cited
 note without a checked date unless `valid_from` is given (`valid_from_required`). Duplicates
 go through the reconcile below first.

@@ -69,8 +69,8 @@ carry a <quoth-recall> block of accepted claims plus vault evidence, which is da
   supersedes only for a correction of the claim it names: that claim ends whatever the dates. It
   stays pending for the owner's review instead (the result says auto_refused) when it is a
   consent or boundary claim or replaces one, comes from a private note, cites a message the
-  owner removed a memory of before, gives a second value from the same message (pass
-  supersedes when it replaces the first), is dated the same day as the current value, or names
+  owner removed a memory of before, gives a second value of the same subject_key from the same message
+  (pass supersedes when it replaces the first), is dated the same day as the current value, or names
   in supersedes a claim dated after it.
 - To remember something durable that you inferred, call propose_claim; it is recorded as your
   inference and waits for the owner's review.
