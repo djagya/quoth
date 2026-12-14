@@ -175,10 +175,11 @@ def _upgrade(conn) -> None:
 
 def _place_unplaced(conn) -> None:
     """At every open: a release that ignores `day_place` (0.19, after a rollback) leaves accepted rows
-    without one. File each such value as `_upgrade` would: the current one last of its day, an older
-    one below the day's filed values (newest first, so statement order holds), so a later same-day
-    accept never ties a NULL. A reworded value keeps the place its earlier wording has."""
-    unplaced = conn.execute("SELECT id, valid_from, superseded_by IS NULL AND valid_to IS NULL AS current FROM claims"
+    without one. File each such value as `_upgrade` would: one nothing replaced (the current one, or one
+    the owner forgot) last of its day, an older one below the day's filed values (newest first, so
+    statement order holds), so a later same-day accept never ties a NULL. A reworded value keeps the
+    place its earlier wording has."""
+    unplaced = conn.execute("SELECT id, valid_from, superseded_by IS NULL AS current FROM claims"
                             " WHERE review_status = 'accepted' AND day_place IS NULL").fetchall()
     if not unplaced:
         return
@@ -200,8 +201,7 @@ def _place_unplaced(conn) -> None:
             else:
                 day = _day(chain[-1]["valid_from"])
                 places = [r["day_place"] for r in rows if r["day_place"] is not None and _day(r["valid_from"]) == day]
-                current = chain[0]["superseded_by"] is None and chain[0]["valid_to"] is None
-                place = max(places, default=-1) + 1 if current else min(places, default=1) - 1
+                place = max(places, default=-1) + 1 if chain[0]["superseded_by"] is None else min(places, default=1) - 1
             for r in chain:
                 conn.execute("UPDATE claims SET day_place = ? WHERE id = ? AND day_place IS NULL", (place, r["id"]))
 
@@ -465,7 +465,13 @@ def _place(conn, claim_id) -> None:
             row = by_id.get(row["supersedes"]) if row["proposer"] == "review_edit" else None
 
     day = _day(me["valid_from"])
-    mates = [row for start, first, row in values if first != claim_id and _day(start) == day]
+    mine = {w["id"] for w in wordings(me)}
+    by_place = {row["day_place"] or 0: row for start, first, row in values if first != claim_id and _day(start) == day}
+    for row in sorted(rows, key=lambda r: r["id"]):  # a value an undo returned to review holds its place too
+        if (row["review_status"] == "pending" and row["day_place"] is not None and _day(row["valid_from"]) == day
+                and row["id"] not in mine and row["day_place"] not in by_place):
+            by_place[row["day_place"]] = row
+    mates = [by_place[place] for place in sorted(by_place)]
     named = {w["supersedes"] for w in wordings(me)}
     *_, said = wordings(me)  # no date stated is judged on the first wording: an edit stamps a new recorded_at
     last = (said["valid_from"] in (None, said["recorded_at"]) or not mates or mates[-1]["forgotten"]

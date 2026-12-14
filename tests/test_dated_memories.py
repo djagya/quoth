@@ -1209,6 +1209,17 @@ def test_a_later_undated_statement_of_the_day_becomes_current_whether_accepted_o
     assert fennel and core.get(conn, fennel)["superseded_by"] is not None
 
 
+@pytest.mark.parametrize("fennel_date", [None, "2026-12-10T14:00:00Z"])
+def test_a_value_an_undo_returned_to_review_is_a_mate_of_the_day_a_newcomer_is_filed_against(conn, fennel_date):
+    fennel = _fact(conn, "Works at Fennel.", fennel_date, key="job", now="2026-12-10T15:00:00.000Z")["claim"]["id"]
+    core.undo_auto_accept(conn, fennel, now="2026-12-10T16:00:00.000Z")
+    ember = _fact(conn, "Works at Ember.", "2026-12-10", key="job", now="2026-12-11T03:00:00.000Z")
+    assert ember["auto_accepted"] and _accepted_now(conn) == ["Works at Ember."]  # nothing else stands yet
+    core.accept(conn, fennel, now="2026-12-11T09:00:00.000Z", batch="hermes:tg1:m9")
+    # Fennel was filed first (and, undated, is the day's newest): the backfilled Ember sits under it
+    assert _accepted_now(conn) == ["Works at Fennel."]
+
+
 def test_open_files_rows_a_rolled_back_release_wrote_without_a_place(tmp_path):
     conn = core.open_ledger(tmp_path / "ledger.db")
     fennel = _fact(conn, "Works at Fennel.", "2026-12-06", key="job")["claim"]["id"]
@@ -1232,6 +1243,27 @@ def test_open_files_rows_a_rolled_back_release_wrote_without_a_place(tmp_path):
     newer = _fact(conn, "Works at Oak.", "2026-12-07", key="job")  # the owner accepts a same-day value
     core.accept(conn, newer["claim"]["id"], now=NOW, batch="hermes:tg1:m4")
     assert _accepted_now(conn) == ["Works at Grove."]  # filed under the standing value, not tied with a NULL
+    conn.close()
+
+
+def test_open_files_a_value_the_owner_forgot_after_a_rollback_last_of_its_day(tmp_path):
+    conn = core.open_ledger(tmp_path / "ledger.db")
+    ember = _fact(conn, "Works at Ember.", "2026-12-10", key="job", now="2026-12-10T08:00:00.000Z")["claim"]["id"]
+    conn.close()
+    # 0.19.3 after a rollback: accepts Fennel the same day (no place), the owner forgets it again
+    old = core.open_ledger(tmp_path / "ledger.db")
+    fennel = old.execute(
+        "INSERT INTO claims(text, kind, origin, proposer, subject_key, evidence_quote, evidence_locator,"
+        " quote_verified, review_status, reviewed_at, valid_from, valid_to, forget_reason, recorded_at)"
+        " VALUES ('Works at Fennel.', 'identity', 'owner_statement', 'job', 'job', 'q', 'hermes:tg1:f', 1, 'accepted',"
+        " '2026-12-10T09:30:00.000Z', '2026-12-10T09:00:00.000Z', '2026-12-10T10:00:00.000Z', 'wrong',"
+        " '2026-12-10T09:00:00.000Z')").lastrowid
+    old.execute("UPDATE claims SET superseded_by = ?, valid_to = ? WHERE id = ?", (fennel, "2026-12-10T09:00:00.000Z", ember))
+    old.close()
+    conn = core.open_ledger(tmp_path / "ledger.db")  # forward again
+    assert _accepted_now(conn) == []
+    _fact(conn, "Works at Oak.", "2026-11-01", key="job", accept=True)  # any settle of the subject
+    assert _accepted_now(conn) == [] and not core.get(conn, ember)["current"]
     conn.close()
 
 
