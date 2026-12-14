@@ -132,7 +132,7 @@ sent, or the cited note's validated writing date), `auto` (add at once, unreview
 the owner's verified words, refused for inferences with `auto_needs_owner_words`; the claim
 stays pending and the result says `auto_refused` for consent (`consent_needs_review`), words or a source
 with a claim that is not a live value (dropped, expired, forgotten or corrected: `has_history`), another value the same source gave the
-same subject at the same instant (compared by day) without `supersedes` (`same_source`), another value of the subject dated the same day as its current one without `supersedes` (`same_date`), a `supersedes` naming a claim dated after it (`dated_before_named`) or a note of the explicit recall tier
+same subject at the same instant (compared by day) without `supersedes` (`same_source`), another value of the subject dated at the same instant as its current one (the same date with no time, say; a date is its midnight) without `supersedes` (`same_date`), a `supersedes` naming a claim dated after it (`dated_before_named`) or a note of the explicit recall tier
 (`private_note`); a note without a checked date needs `valid_from`, `valid_from_required`),
 `subject_key` (a stable slot such as `home_city`), `supersedes` (claim id), `confidence`
 (0–1). Returns the reconcile `decision` (`add`, `noop_duplicate`, `replace_pending`,
@@ -498,7 +498,7 @@ Integer fields are clamped to their range (`max(lo, min(n, hi))`); for example `
 ```json
 {"ok": true, "schema": "quoth-sidecar/v1", "version": "0.17.0", "status": "green",
  "ledger": {"status": "green", "reasons": [], "pending": 2, "accepted_current": 10,
-            "oldest_pending_age_days": 0.0, "dropped_copies": 0},
+            "oldest_pending_age_days": 0.0, "dropped_copies": 0, "unreviewed": 0},
  "evidence": {"status": "ok", "state": "admitted", "snapshot_id": "<sha256>", "pointer": true,
               "watcher": {"interval_s": 5.0, "last_poll_age_s": 1.2}},
  "quote_verification": true,
@@ -512,7 +512,8 @@ Integer fields are clamped to their range (`max(lo, min(n, hi))`); for example `
 `status` is `red` when the ledger is red (more than 40 pending, the oldest older than 14
 days, or with `--core-dir` a stale core) or `evidence.status` is anything but `ok` or
 `disabled`. `ledger.dropped_copies` counts pending copies of memories the owner already
-dropped (the review's `dropped_copies` bucket).
+dropped (the review's `dropped_copies` bucket); `ledger.unreviewed` counts auto-added memories
+the owner has not reviewed yet.
 
 With `--core-dir`, `core` says whether the published core still matches the ledger, and
 `core_publish` shows the last publish after a review:

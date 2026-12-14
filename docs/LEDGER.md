@@ -43,7 +43,7 @@ Without either, it is the time the claim was proposed (`recorded_at`). It is sto
 `recorded_at` (when memory recorded it) and `evidence_locator`, an edit keeps it, and recall
 shows it ("since 2026-12-09"). Earlier releases dated a claim by its acceptance; opening
 such a ledger dates those claims once by when they were proposed (an edit by its original),
-files each day's values in the order they stood (the current one last, in `day_place`, a
+files the values of each instant in the order they stood (the current one last, in `day_place`, a
 column older releases ignore), then settles each subject it touched by those dates (only
 `valid_from`, `day_place` and the current and past values change); SQLite's `user_version` marks
 that it ran (older releases ignore it). Joined subjects keep one current value: that settle can
@@ -56,29 +56,34 @@ its subject). Only claims that stand join subjects together: accepted ones the o
 forgotten, and a pending claim the owner's accepted edit rewords. A pending claim's link waits
 for the owner, and a dropped, expired or forgotten claim joins nothing, so removing a
 replacement that linked two subjects leaves each settled on its own. A subject's current value and past values follow from one source, its accepted
-claims ordered by the day of `valid_from` (a time of day never outranks the day: "2026-12-09"
-and "2026-12-09T14:32" are one day), then by their place among that day's values, and are
-rewritten from it after every change (accept, drop, edit, undo):
+claims ordered by `valid_from` (a date is its midnight, UTC: "2026-12-09" comes before
+"2026-12-09T14:32", and two values dated "2026-12-09" are one instant, a tie), then by their place
+among that instant's values, and are rewritten from it after every change (accept, drop, edit, undo):
 
-- the newest value is current; each older one is a past value whose `valid_to` is the next
-  newer value's `valid_from` and whose `superseded_by` is that value's first wording;
+- the newest value is current; each older one is a past value whose `valid_to` is the start of
+  the next value dated at or after it and whose `superseded_by` is the next value's first wording;
 - an owner's edit rewords a value: the old wording is not a value of its own;
 - a value that a standing value (accepted, not forgotten) names in `supersedes` (any wording of it) is
-  placed just before it, whatever its date: a correction ("I moved to Berlin in March", dated before a
-  value 0.19 left) replaces what it names, and ends it when the correction was made. Only an older date
-  with no such link is history. Such a correction is never added unreviewed (`dated_before_named`): the
-  owner confirms it. Drop or forget a correction dated before what it replaced and that value stands
+  placed just before it when that one is placed at or before the named value's date: a correction
+  ("I moved to Berlin in March", dated before a value 0.19 left) replaces what it names, and ends it
+  when the correction was made (never before the value began). A correction dated after what it names
+  places nothing: both sort by date, so a backfilled value dated between them lands between them
+  (0.19 linked each value of a key to the one before it). An older date with no link is history. A
+  correction dated before what it names is never added unreviewed (`dated_before_named`): the owner
+  confirms it. Drop or forget a correction dated before what it replaced and that value stands
   again; a newer correction forgotten leaves nothing current, like any forgotten value;
 - a value the owner forgot keeps its place: nothing older comes back, and it is never shown;
-- a value's place among its day's values is filed once, when it is accepted (`day_place`), and
-  kept by each of its wordings (the pending one an edit reworded too): last (the newest of the
-  day) when it names one of them in `supersedes`, its first wording states no date (the clock
-  dates it, so it is the newest) or the day's last value was forgotten; otherwise first, under
-  the value that stands. The day's values it is filed against include ones an undo returned to
+- a value's place among the values of its instant is filed once, when it is accepted (`day_place`),
+  and kept by each of its wordings (the pending one an edit reworded too): last (the newest of the
+  instant) when it names one of them in `supersedes`, its first wording states no date (the clock
+  dates it, so it is the newest) or the instant's last value was forgotten; otherwise first, under
+  the value that stands. The values it is filed against include ones an undo returned to
   review (they hold their place). Nothing later re-decides it: dropping or undoing a later value,
   forgetting the one that stood, or accepting a value again after an undo never lets arrival
-  order pick between two values of one day. Opening a ledger also files accepted rows a
-  rolled-back release wrote without a place (one nothing replaced, the current or a forgotten one, last).
+  order pick between two values of one instant. Opening a ledger also takes accepted rows a
+  rolled-back release wrote without a place: it dates those that release dated by their acceptance
+  by when they were proposed and settles their subjects, as the upgrade does, then files them (one
+  nothing replaced, the current or a forgotten one, last).
 
 So for facts with their own dates, the order in which they arrive, are accepted, dropped or
 undone does not matter: a backfill of old notes after today's chat leaves today's value current
@@ -111,9 +116,10 @@ final punctuation folded) or the same source (`evidence_locator`), whatever thei
   tell a rewording from a second value, so the owner decides; nothing is dropped. With an
   explicit `supersedes` it is a new value like any other. The instant is compared by day
   ("2026-12-09" and "2026-12-09T14:32" are one instant).
-- **Another value of the subject dated the same day as its current value** (any source), and the
-  proposal names no `supersedes` for it: stored, pending (`same_date`). Which of two values on one
-  day is later is not in the dates, so arrival order never settles it: the owner decides. When
+- **Another value of the subject dated at the same instant as its current value** (any source:
+  two values dated by the same day, for one), and the proposal names no `supersedes` for it: stored,
+  pending (`same_date`). Which of the two is later is not in the dates, so arrival order never
+  settles it: the owner decides. A date-only value of the day of a timed one is earlier (midnight). When
   the owner accepts it (or edits it, then accepts), it is filed under the value that stands,
   which stays current, and kept as history from that day, unless it names the current value in
   `supersedes` (then it is filed last and replaces it).

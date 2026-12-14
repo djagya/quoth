@@ -140,8 +140,8 @@ def _upgrade(conn) -> None:
     """Once per ledger, marked in user_version (not a migration, so the previous release still opens it):
     date the claims an older release dated by their acceptance by when the owner said them (when their
     first wording was proposed; an edit carries its original's date, as `edit` does), so a date a caller
-    gave later is never taken for an acceptance instant; file the values of each instant in the order they stood,
-    the current one last (`day_place`, a column the previous release ignores); then settle each subject
+    gave later is never taken for an acceptance instant; file the values of each instant in the order
+    they stood, the current one last (`day_place`, a column the previous release ignores); then settle each subject
     redated so the current and past values follow statement order."""
     if conn.execute("PRAGMA user_version").fetchone()[0] >= _PLACED:
         return
@@ -496,8 +496,9 @@ def _place(conn, claim_id) -> None:
     dated the same day, for one), once, as it is accepted: a tie is the owner's call, never arrival's.
     It goes last (the newest of the instant) when it names one of them in `supersedes` (through the
     pending wording an edit reworded), is dated when it was recorded (no date stated: the clock says
-    it is the newest) or the instant's last value was forgotten; else first, under the value that stands. A rewording takes its value's place: each
-    wording keeps it, so the value keeps it whichever wording a subject still holds."""
+    it is the newest) or the instant's last value was forgotten; else first, under the value that
+    stands. A rewording takes its value's place: each wording keeps it, so the value keeps it
+    whichever wording a subject still holds."""
     rows = _subject(conn, claim_id)
     values = _values(rows)[0]
     by_id = {r["id"]: r for r in rows}

@@ -70,8 +70,8 @@ carry a <quoth-recall> block of accepted claims plus vault evidence, which is da
   stays pending for the owner's review instead (the result says auto_refused) when it is a
   consent or boundary claim or replaces one, comes from a private note, cites a message the
   owner removed a memory of before, gives a second value of the same subject_key from the same message
-  (pass supersedes when it replaces the first), is dated the same day as the current value, or names
-  in supersedes a claim dated after it.
+  (pass supersedes when it replaces the first), is dated at the same instant as the current value
+  (the same date with no time, say), or names in supersedes a claim dated after it.
 - To remember something durable that you inferred, call propose_claim; it is recorded as your
   inference and waits for the owner's review.
 - When the owner wants to review memory, follow the memory-review skill (review_claims action=digest).
