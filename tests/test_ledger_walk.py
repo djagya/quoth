@@ -347,12 +347,12 @@ class Walk:
         value of its instant filed against it); elsewhere one of those dates (one placed by a correction keeps its
         own). A past value ends at its stored end or
         where the next value is shown to start; the spans of values the owner did not forget never overlap. A
-        forgotten value is shown nowhere: its restatements count for nothing, and it may sit in two subjects."""
+        forgotten value is shown nowhere and may sit in two subjects: its own span is not checked."""
         shown = core.spans(self.conn, values)
         assert set(shown) == set(values), ("a value has no shown span", values, shown)
         replacers = {v: self.replacers(values, v) for v in values}
         exact = all(self.anchor(replacers, v) == v for v in values)
-        for v in (v for v in values if v not in self.forgotten):  # shown nowhere, and keeps its own date
+        for v in (v for v in values if v not in self.forgotten):  # shown nowhere
             start, me = self.date[v], self.root(v)
             mates = [self.root(w) for w in values if w != v and self.date[w] == start]
             floor = start if any(self.beats(me, m) for m in mates) else max(

@@ -570,9 +570,9 @@ def _spans(conn, rows) -> dict[int, tuple[str, str | None]]:
 
     `since` is the earliest of the value's start and the dates the owner restated it to (`restated`, on any
     wording, through the owner's edits both ways) after the start of every value that sorts before it. A value
-    the owner forgot keeps its own date, as does one that sorts before a value dated earlier (a correction
-    dated before what it names placed it there). `until` is its `valid_to`, or the shown since of
-    the next value dated at or after it (the one `_settle` ends it at) when that is earlier. Read, never stored."""
+    that sorts before a value dated earlier (a correction dated before what it names placed it there) keeps its
+    own date. `until` is its `valid_to`, or the shown since of the next value dated at or after it (the one
+    `_settle` ends it at) when that is earlier. Read, never stored."""
     values, _ = _values(rows)
     family = {r["id"]: {r["id"]} for r in rows}
     for r in rows:
@@ -584,11 +584,11 @@ def _spans(conn, rows) -> dict[int, tuple[str, str | None]]:
                                          f" AND claim_id IN ({','.join('?' * len(family))})", list(family)):
         restated.setdefault(claim_id, []).append(json.loads(detail)["valid_from"])
     since = []
-    for n, (start, first, row) in enumerate(values):
+    for n, (start, first, _) in enumerate(values):
         floor = max((s for s, _, _ in values[:n]), default="")
-        held = row["forgotten"] or any(s < start for s, _, _ in values[n + 1:])  # forgotten, or placed by a correction
-        since.append(start if held else min(
-            (d for i in family[first] for d in restated.get(i, ()) if floor < d < start), default=start))
+        if any(s < start for s, _, _ in values[n + 1:]):  # placed before a correction dated earlier
+            floor = start
+        since.append(min((d for i in family[first] for d in restated.get(i, ()) if floor < d < start), default=start))
     out = {}
     for n, (start, first, row) in enumerate(values):
         until, newer = row["valid_to"], next((m for m in range(n + 1, len(values)) if values[m][0] >= start), None)
