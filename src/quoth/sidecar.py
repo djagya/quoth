@@ -265,10 +265,11 @@ def review_card(conn, *, skip: list[int]) -> dict:
     nxt = next((c for c in waiting if c["id"] not in passed), None)
     item = None
     if nxt is not None:
-        item = {"id": nxt["id"], "text": nxt["text"], "kind": nxt["kind"], "since": (nxt["valid_from"] or "")[:10],
+        since, until = ledger.spans(conn, [nxt["id"]])[nxt["id"]]
+        item = {"id": nxt["id"], "text": nxt["text"], "kind": nxt["kind"], "since": since[:10],
                 "quote": nxt["evidence_quote"], "source": _source(nxt), "locator": nxt["evidence_locator"]}
         if not nxt["current"]:
-            item.update(until=(nxt["valid_to"] or "")[:10], replaced_by=nxt["superseded_by"])
+            item.update(until=(until or "")[:10], replaced_by=nxt["superseded_by"])
     return {"unreviewed": len(waiting), "by_kind": dict(Counter(c["kind"] for c in waiting).most_common()),
             "by_source": dict(Counter(_source(c) for c in waiting).most_common()),
             "dates": [min(dates), max(dates)] if dates else [], "item": item}
@@ -602,6 +603,9 @@ class Quoth:
             served = history.interleave([c for c in pool_claims if claim_gate[c["id"]]["passed"]],
                                         past_values, k_claims, D.HISTORY_PER_CLAIM)
             claims = [c for c in served if not c.get("history_of")]
+        with self.lock:  # a current claim's "since" as shown (`ledger.spans`), read for what is injected only
+            shown = ledger.spans(self.conn, [c["id"] for c in claims])
+        served = [c | {"since": shown[c["id"]][0]} if c["id"] in shown else c for c in served]
         if not dry:
             with self.lock:  # use_count counts what was injected, after the gate (current claims)
                 ledger.mark_claims_used(self.conn, [c["id"] for c in claims])
@@ -1125,9 +1129,10 @@ class Quoth:
             locator, origin = None, "assistant_proposal"
         # The source is checked by its field: a note against the snapshot, a message in state.db.
         # When the fact became true: as given, else when the cited note or message was written.
-        valid_from, refused = _opt_str(body, "valid_from"), None
+        valid_from, refused, restate = _opt_str(body, "valid_from"), None, True
         if origin == "owner_note":
             note = self._note_quote(locator, quote)
+            restate = not (note and note["explicit"])  # a private note's words never date a memory unreviewed
             verifier = lambda _locator, _quote: note is not None  # noqa: E731
             if note and fields["auto"] and note["explicit"]:
                 fields["auto"], refused = False, "private_note"  # a private note's words wait for review
@@ -1141,11 +1146,12 @@ class Quoth:
         with self.lock:
             result = ledger.propose(
                 self.conn, origin=origin, reason=reason, evidence_quote=quote or None,
-                evidence_locator=locator, verifier=verifier, valid_from=valid_from, **fields)
+                evidence_locator=locator, verifier=verifier, valid_from=valid_from, restate=restate, **fields)
         refused = result.get("auto_refused", refused)
         out = {"decision": result["decision"], "auto_accepted": result["auto_accepted"],
                "claim": _claim_view(result["claim"]), "closest": result["closest"],
-               **({"auto_refused": refused} if refused else {})}
+               **({"auto_refused": refused} if refused else {}),
+               **({"restated": result["restated"]} if "restated" in result else {})}
         if result["auto_accepted"]:
             # Accepted memory changed without a review: publish the core like a review would.
             core = self._republish_core()
@@ -1933,7 +1939,7 @@ def format_recall(claims: list[dict], hits: list[dict], vault_note: str | None =
                 lines.append(f"  - #{c['id']} previously ({history.span(c)}; replaced by #{c['superseded_by']},"
                              f" not current): {c['text']}{tag}")
             else:
-                since = f" (since {c['valid_from'][:10]})" if c.get("valid_from") else ""
+                since = f" (since {c['since'][:10]})" if c.get("since") else ""
                 lines.append(f"- #{c['id']} {c['kind']}{since}: {c['text']}{tag}")
     if hits:
         label = indexed_label(indexed_at)

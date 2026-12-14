@@ -103,7 +103,9 @@ PROPOSE_SCHEMA = {
         "a cited message or a note) it is added at once, unreviewed. Returns the decision (add, "
         "noop_duplicate, replace_pending, supersede_proposed) and the closest existing claims, so you "
         "can supersede instead of duplicating. claim.current=false means the claim was added as "
-        "history: it is dated earlier than the memory that holds now, which stays current."),
+        "history: it is dated earlier than the memory that holds now, which stays current. "
+        "restated=<date> on a noop_duplicate means the owner's words date the memory it repeats earlier: "
+        "recall shows it since that date unless another value of the subject starts in between."),
     "parameters": {
         "type": "object",
         "properties": {

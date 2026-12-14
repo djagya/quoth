@@ -286,6 +286,8 @@ class MemoryViews:
             c = ledger.get(conn, claim_id)
             if c is None:
                 raise MemoryViewError(404, "claim_unknown")
+            # When its value held, as recall shows it (`ledger.spans`): the owner may have restated it earlier.
+            c["since"], c["until"] = ledger.spans(conn, [claim_id]).get(claim_id, (c["valid_from"], c["valid_to"]))
             events = ledger.claim_events(conn, claim_id, detail=True)
             tip = ledger.current_suggestion(conn, claim_id)
             chain = self._chain(conn, c)

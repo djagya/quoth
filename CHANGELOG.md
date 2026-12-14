@@ -3,6 +3,18 @@
 Notable changes, newest first. Versions follow `version` in `pyproject.toml`; releases are
 the `v*` tags.
 
+## Unreleased
+
+### Memory
+
+- **An earlier restatement is shown, never moved.** The owner's verified words repeating a memory
+  with an earlier date (a backfilled morning page) record one `restated` event with that date and
+  source; the propose reply carries `restated`. Nothing is copied and no stored date, review status
+  or current value changes. Recall, the review card, the unreviewed digest, past values and the
+  control panel show the value since the earliest restated date that no other value of its subject
+  reaches (`ledger.spans`, read each time). A restatement counts as a re-proposal in health and
+  the proposal audit.
+
 ## 0.20.0 — dated memories, auto-add from the owner's words, a Telegram review card; hybrid retrieval reweighted (still opt-in)
 
 The ledger upgrade is one-way: back up `ledger.db` before the first start (0.19 does not read
