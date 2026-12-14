@@ -39,11 +39,13 @@ def conn(tmp_path):
     c.close()
 
 
-def _fact(conn, text, valid_from=None, *, key="city", auto=True, now=NOW, kind="identity", accept=False):
+def _fact(conn, text, valid_from=None, *, key="city", auto=True, now=NOW, kind="identity", accept=False,
+          loc=None, supersedes=None):
+    # Each fact comes from its own message unless `loc` names the one it shares.
     out = core.propose(conn, text=text, kind=kind, origin="owner_statement", proposer="job",
-                       evidence_quote="quoted words", evidence_locator="hermes:tg1:1",
+                       evidence_quote="quoted words", evidence_locator=loc or f"hermes:tg1:{text}",
                        verifier=lambda loc, q: True, subject_key=key, valid_from=valid_from,
-                       auto=auto, now=now)
+                       auto=auto, now=now, supersedes=supersedes)
     if accept:
         core.accept(conn, out["claim"]["id"], now=now)
     return out
@@ -55,7 +57,7 @@ def test_valid_from_is_stored_beside_recorded_time_and_locator(conn):
     out = _fact(conn, "Lives in Quendorf.", "2026-03-01", auto=False)
     claim = out["claim"]
     assert claim["valid_from"] == "2026-03-01T00:00:00.000Z" and claim["recorded_at"] == NOW
-    assert claim["evidence_locator"] == "hermes:tg1:1" and claim["review_status"] == "pending"
+    assert claim["evidence_locator"] == "hermes:tg1:Lives in Quendorf." and claim["review_status"] == "pending"
     core.accept(conn, claim["id"], now=NOW)
     assert core.get(conn, claim["id"])["valid_from"] == "2026-03-01T00:00:00.000Z"  # kept on accept
     # Without a date, the fact holds from when it is accepted (as before).
@@ -295,9 +297,9 @@ def test_undoing_an_edit_leaves_the_original_unreviewed_and_out_of_the_core(conn
 
 
 def test_words_the_owner_dropped_or_forgot_are_not_auto_added_again(conn):
-    dropped = _fact(conn, "Ari lives in Brask.", "2026-02-01")["claim"]["id"]
+    dropped = _fact(conn, "Ari lives in Brask.", "2026-02-01", loc="hermes:tg1:1")["claim"]["id"]
     core.reject(conn, dropped, now=NOW)
-    again = _fact(conn, "Ari lives in Brask!", "2026-02-01")
+    again = _fact(conn, "Ari lives in Brask!", "2026-02-01", loc="hermes:tg1:1")
     assert again["auto_accepted"] is False and again["auto_refused"] == "dropped_by_owner"
     assert again["claim"]["review_status"] == "pending" and core.recall(conn, "Brask") == []
     kept = _fact(conn, "Ari keeps bees.", key=None, auto=False, accept=True)["claim"]["id"]
@@ -645,45 +647,121 @@ def _row(conn, claim_id):
                               " FROM claims WHERE id = ?", (claim_id,)).fetchone())
 
 
-def test_a_rerun_from_the_same_source_at_the_same_instant_is_a_duplicate_not_a_zero_length_past_value(conn):
-    first = _fact(conn, "Lives in Brask.", "2026-12-09")["claim"]["id"]
-    again = _fact(conn, "Ari lives in Brask.", "2026-12-09")  # the nightly job words it differently
-    assert again["decision"] == "noop_duplicate" and again["claim"]["id"] == first
+SAME = "hermes:tg1:1"  # one message the nightly job extracts more than once
+LATER = "2026-12-15T03:00:00.000Z"
+
+
+def test_a_rerun_in_other_words_waits_for_review_and_leaves_no_zero_length_past_value(conn):
+    first = _fact(conn, "Lives in Brask.", "2026-12-09", loc=SAME)["claim"]["id"]
+    again = _fact(conn, "Ari lives in Brask.", "2026-12-09", loc=SAME)  # the nightly job words it differently
+    assert again["auto_refused"] == "same_source" and again["claim"]["review_status"] == "pending"
     assert core.history(conn, [first]) == {} and core.get(conn, first)["current"]
-    assert conn.execute("SELECT count(*) FROM claims").fetchone()[0] == 1
     # Another source stating another value at the same instant is a real past value.
-    other = core.propose(conn, text="Lives in Quendorf.", kind="identity", origin="owner_statement",
-                         proposer="job", evidence_quote="quoted words", evidence_locator="hermes:tg9:4",
-                         verifier=lambda loc, q: True, subject_key="city", valid_from="2026-12-09", auto=True,
-                         now=NOW)["claim"]["id"]
+    other = _fact(conn, "Lives in Quendorf.", "2026-12-09", loc="hermes:tg9:4")["claim"]["id"]
     assert [p["id"] for p in core.history(conn, [other])[other]] == [first]
-    # The same source at the same instant again, after a later value took over: still a duplicate.
+    # The same source at the same instant again, after a later value took over: it still waits.
     _fact(conn, "Lives in Ostrava.", "2026-12-11")
-    assert _fact(conn, "Ari lived in Brask.", "2026-12-09")["decision"] == "noop_duplicate"
+    late = _fact(conn, "Ari lived in Brask.", "2026-12-09", loc=SAME)
+    assert late["auto_refused"] == "same_source" and late["claim"]["review_status"] == "pending"
 
 
 @pytest.mark.parametrize("reason", ["", "wrong"])
 def test_a_forgotten_fact_stays_untouched_when_a_rerun_with_new_wording_is_dropped(conn, reason):
-    first = _fact(conn, "Lives in Brask.", "2026-12-09", accept=True)["claim"]["id"]
+    first = _fact(conn, "Lives in Brask.", "2026-12-09", accept=True, loc=SAME)["claim"]["id"]
     core.forget(conn, first, reason, now=NOW)
     forgotten = _row(conn, first)
-    rerun = _fact(conn, "Ari lives in Brask.", "2026-12-09")  # a forgotten row is no duplicate
-    assert rerun["decision"] != "noop_duplicate" and rerun["claim"]["current"]
+    rerun = _fact(conn, "Ari lives in Brask.", "2026-12-09", loc=SAME)
+    assert rerun["auto_refused"] == "dropped_by_owner" and rerun["claim"]["review_status"] == "pending"
     assert _row(conn, first) == forgotten
     core.reject(conn, rerun["claim"]["id"], now=NOW)  # the owner drops the rerun too
     assert _row(conn, first) == forgotten and not core.get(conn, first)["current"]
     assert core.recall(conn, "Brask") == []
 
 
-def test_an_owner_edit_stays_current_and_reviewed_when_the_same_source_reruns_the_same_day(conn):
-    first = _fact(conn, "Lives in Brask.", "2026-12-09")["claim"]["id"]
+@pytest.mark.parametrize("auto", [True, False], ids=["auto-added", "pending"])
+def test_a_rerun_of_a_fact_the_owner_edited_is_a_no_op(conn, auto):
+    first = _fact(conn, "Lives in Brask.", "2026-12-09", loc=SAME, auto=auto)["claim"]["id"]
     edited = core.edit(conn, first, text="Lives in Brask (since December).", now=NOW)["id"]
-    again = _fact(conn, "Ari lives in Brask.", "2026-12-09")
-    assert again["decision"] == "noop_duplicate" and again["claim"]["id"] in (first, edited)
+    for words in ("Lives in Brask!", "lives in brask (since december)"):  # the words it proposed, or the owner's
+        again = _fact(conn, words, "2026-12-09", loc=SAME)
+        assert again["decision"] == "noop_duplicate" and again["claim"]["id"] == edited
+    # In other words it cannot be told from a second value: it waits for the owner.
+    other = _fact(conn, "Ari lives in Brask.", "2026-12-09", loc=SAME)
+    assert other["auto_refused"] == ("dropped_by_owner" if auto else "same_source")
     now_current = core.get(conn, edited)
     assert now_current["current"] and now_current["reviewed_at"] is not None
     assert core.history(conn, [edited]) == {}
-    assert conn.execute("SELECT count(*) FROM claims").fetchone()[0] == 2
+
+
+@pytest.mark.parametrize("remove", ["forget", "drop"])
+@pytest.mark.parametrize("key", ["city", "home", None], ids=["same subject", "other subject", "no subject"])
+def test_a_fact_the_owner_removed_never_comes_back_auto_added_from_its_source(conn, remove, key):
+    first = _fact(conn, "Lives in Quendorf.", "2026-12-09", loc=SAME)["claim"]["id"]
+    if remove == "forget":
+        core.forget(conn, first, "wrong", now=NOW)
+    else:
+        core.reject(conn, first, now=NOW)
+    removed = _row(conn, first)
+    for words in ("The owner lives in Quendorf now.", "Lives in Quendorf."):  # other words, or the same
+        again = _fact(conn, words, "2026-12-09", key=key, loc=SAME, now=LATER)
+        assert again["auto_accepted"] is False and again["auto_refused"] == "dropped_by_owner"
+        assert again["claim"]["review_status"] == "pending"  # kept for the owner, never discarded
+        assert core.recall(conn, "Quendorf") == [] and _row(conn, first) == removed
+
+
+def test_a_rerun_that_arrived_before_the_owner_removed_the_fact_still_waits(conn):
+    first = _fact(conn, "Lives in Quendorf.", "2026-12-09", loc=SAME)["claim"]["id"]
+    rerun = _fact(conn, "The owner lives in Quendorf now.", "2026-12-09", loc=SAME)["claim"]["id"]
+    core.forget(conn, first, "wrong", now=NOW)
+    assert core.get(conn, rerun)["review_status"] == "pending" and core.recall(conn, "Quendorf") == []
+
+
+@pytest.mark.parametrize("remove", ["forget", "drop"])
+def test_the_owner_restating_a_removed_fact_in_a_new_message_auto_adds(conn, remove):
+    first = _fact(conn, "Lives in Quendorf.", "2026-12-09", loc=SAME)["claim"]["id"]
+    if remove == "forget":
+        core.forget(conn, first, "wrong", now=NOW)
+    else:
+        core.reject(conn, first, now=NOW)
+    again = _fact(conn, "Lives in Quendorf.", "2026-12-12", loc="hermes:tg1:40", now=LATER)
+    assert again["auto_accepted"] and _standing(conn) == [again["claim"]["id"]]
+
+
+def test_a_live_same_fact_is_a_no_op(conn):
+    first = _fact(conn, "Lives in Quendorf.", "2026-12-09", loc=SAME)["claim"]["id"]
+    for loc in (SAME, "hermes:tg1:41"):  # a rerun, or the owner saying it again
+        again = _fact(conn, "lives in quendorf!", "2026-12-09", loc=loc)
+        assert again["decision"] == "noop_duplicate" and again["claim"]["id"] == first
+    assert conn.execute("SELECT count(*) FROM claims").fetchone()[0] == 1
+
+
+@pytest.mark.parametrize("order", [("Lives in Berlin.", "Lives in Munich."), ("Lives in Munich.", "Lives in Berlin.")],
+                         ids=["Berlin then Munich", "Munich then Berlin"])
+@pytest.mark.parametrize("named", [True, False], ids=["supersedes", "no supersedes"])
+def test_one_source_giving_two_values_at_one_instant(conn, order, named):
+    a = _fact(conn, order[0], "2026-12-09", loc=SAME)["claim"]["id"]
+    b = _fact(conn, order[1], "2026-12-09", loc=SAME, supersedes=a if named else None)
+    if named:  # an explicit replacement is never a duplicate: it is the current value
+        assert b["decision"] == "supersede_proposed" and b["auto_accepted"] and "auto_refused" not in b
+        assert _standing(conn) == [b["claim"]["id"]]
+        assert [p["id"] for p in core.history(conn, [b["claim"]["id"]])[b["claim"]["id"]]] == [a]
+    else:  # a second value or a rewording: kept for the owner, never dropped
+        assert b["auto_refused"] == "same_source" and b["claim"]["review_status"] == "pending"
+        assert _standing(conn) == [a] and [i for i, _ in core.pending_current(conn)] == [b["claim"]["id"]]
+
+
+@pytest.mark.parametrize("change", ["forget", "edit"])
+def test_undoing_an_ok_leaves_a_memory_changed_since_alone(conn, change):
+    cid = _fact(conn, "Lives in Quendorf.", "2026-12-09")["claim"]["id"]
+    core.accept(conn, cid, now=NOW, batch="hermes:tg1:50")  # the owner's "ok" on an auto-added memory
+    if change == "forget":
+        core.forget(conn, cid, "moved away", now=NOW)
+    else:
+        core.edit(conn, cid, text="Lives in Quendorf, by the river.", now=NOW)
+    before = _row(conn, cid)
+    out = core.undo_batch(conn, "hermes:tg1:50", now=NOW)
+    assert out["errors"] == [{"id": cid, "error": "changed_since"}] and out["results"] == []
+    assert _row(conn, cid) == before and before[-1] == NOW  # still reviewed
 
 
 def test_history_survives_two_current_claims_in_one_subject_written_by_legacy_code(conn):
