@@ -1169,6 +1169,72 @@ def test_history_lists_tie_mates_in_the_order_the_owner_filed_them(conn, order):
     assert [h["id"] for h in core.history(conn, [grove])[grove]] == [fennel, ember]
 
 
+def test_a_value_accepted_again_after_undo_batch_keeps_the_place_it_was_filed_in(conn):
+    fennel = _fact(conn, "Works at Fennel.", "2026-12-07", key="job", auto=False)["claim"]["id"]
+    core.accept(conn, fennel, now=NOW, batch="hermes:tg1:m1")
+    ember = _fact(conn, "Works at Ember.", "2026-12-07", key="job")
+    assert ember["auto_refused"] == "same_date"
+    core.accept(conn, ember["claim"]["id"], now=NOW, batch="hermes:tg1:m2")
+    assert _accepted_now(conn) == ["Works at Fennel."]  # the owner filed Ember under Fennel
+    core.undo_batch(conn, "hermes:tg1:m1", now=NOW)  # Fennel back to review: Ember stands alone
+    assert _accepted_now(conn) == ["Works at Ember."]
+    core.accept(conn, fennel, now=NOW, batch="hermes:tg1:m3")
+    assert _accepted_now(conn) == ["Works at Fennel."]
+
+
+def test_a_value_accepted_after_undo_auto_accept_keeps_the_place_it_was_filed_in(conn):
+    fennel = _fact(conn, "Works at Fennel.", "2026-12-07", key="job")["claim"]["id"]
+    ember = _fact(conn, "Works at Ember.", "2026-12-07", key="job")["claim"]["id"]
+    core.accept(conn, ember, now=NOW, batch="hermes:tg1:m2")  # the owner files Ember under Fennel
+    assert _accepted_now(conn) == ["Works at Fennel."]
+    core.undo_auto_accept(conn, fennel, now=NOW)
+    assert _accepted_now(conn) == ["Works at Ember."]
+    core.accept(conn, fennel, now=NOW, batch="hermes:tg1:m3")
+    assert _accepted_now(conn) == ["Works at Fennel."]
+
+
+@pytest.mark.parametrize("mode", ["accept", "edit"])
+def test_a_later_undated_statement_of_the_day_becomes_current_whether_accepted_or_edited(conn, mode):
+    fennel = _fact(conn, "Works at Fennel.", None, key="job", now="2026-12-10T09:00:00.000Z")["claim"]["id"]
+    ember = _fact(conn, "Works at Ember.", None, key="job", now="2026-12-10T15:00:00.000Z")
+    assert ember["auto_refused"] == "same_date"
+    ember = ember["claim"]["id"]
+    assert _accepted_now(conn) == ["Works at Fennel."]
+    later = "2026-12-11T08:00:00.000Z"
+    if mode == "accept":
+        core.accept(conn, ember, now=later, batch="hermes:tg1:m2")
+    else:
+        core.edit(conn, ember, text="Works at Ember now.", now=later, batch="hermes:tg1:m2")
+    assert _accepted_now(conn) == ["Works at Ember." if mode == "accept" else "Works at Ember now."]
+    assert fennel and core.get(conn, fennel)["superseded_by"] is not None
+
+
+def test_open_files_rows_a_rolled_back_release_wrote_without_a_place(tmp_path):
+    conn = core.open_ledger(tmp_path / "ledger.db")
+    fennel = _fact(conn, "Works at Fennel.", "2026-12-06", key="job")["claim"]["id"]
+    conn.close()
+    # 0.19 after a rollback: accepts two more values of the day, writes no day_place, dates by the accept instant
+    old = core.open_ledger(tmp_path / "ledger.db")
+    rows = []
+    for text, at in (("Works at Ember.", "2026-12-07T10:00:00.000Z"), ("Works at Grove.", "2026-12-07T11:00:00.000Z")):
+        cid = old.execute(
+            "INSERT INTO claims(text, kind, origin, proposer, subject_key, evidence_quote, evidence_locator,"
+            " quote_verified, review_status, reviewed_at, valid_from, recorded_at)"
+            " VALUES (?, 'identity', 'owner_statement', 'job', 'job', 'q', ?, 1, 'accepted', ?, ?, ?)",
+            (text, f"hermes:tg1:{text}", at, at, at)).lastrowid
+        rows.append(cid)
+    old.execute("UPDATE claims SET superseded_by = ?, valid_to = ? WHERE id = ?", (rows[0], "2026-12-07T10:00:00.000Z", fennel))
+    old.execute("UPDATE claims SET superseded_by = ?, valid_to = ? WHERE id = ?", (rows[1], "2026-12-07T11:00:00.000Z", rows[0]))
+    old.close()
+    conn = core.open_ledger(tmp_path / "ledger.db")
+    assert conn.execute("SELECT count(*) FROM claims WHERE review_status = 'accepted' AND day_place IS NULL").fetchone()[0] == 0
+    assert _accepted_now(conn) == ["Works at Grove."]
+    newer = _fact(conn, "Works at Oak.", "2026-12-07", key="job")  # the owner accepts a same-day value
+    core.accept(conn, newer["claim"]["id"], now=NOW, batch="hermes:tg1:m4")
+    assert _accepted_now(conn) == ["Works at Grove."]  # filed under the standing value, not tied with a NULL
+    conn.close()
+
+
 def test_open_files_a_0_19_days_values_with_the_current_one_last(tmp_path):
     old = core.open_ledger(tmp_path / "ledger.db")
     # 0.19: Ember, said earlier that day but accepted later, replaced Fennel.

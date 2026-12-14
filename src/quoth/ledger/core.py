@@ -122,6 +122,7 @@ def open_ledger(path: str | Path) -> sqlite3.Connection:
     conn.execute("CREATE INDEX IF NOT EXISTS claims_supersedes ON claims(supersedes)")
     conn.execute("CREATE INDEX IF NOT EXISTS claims_superseded_by ON claims(superseded_by)")
     _upgrade(conn)
+    _place_unplaced(conn)
     conn.execute("PRAGMA foreign_keys = ON")
     return conn
 
@@ -170,6 +171,39 @@ def _upgrade(conn) -> None:
                 settled.update(r["id"] for r in _subject(conn, claim_id))
                 _settle(conn, claim_id, "upgrade", _now())
         conn.execute(f"PRAGMA user_version = {_PLACED}")
+
+
+def _place_unplaced(conn) -> None:
+    """At every open: a release that ignores `day_place` (0.19, after a rollback) leaves accepted rows
+    without one. File each such value as `_upgrade` would: the current one last of its day, an older
+    one below the day's filed values (newest first, so statement order holds), so a later same-day
+    accept never ties a NULL. A reworded value keeps the place its earlier wording has."""
+    unplaced = conn.execute("SELECT id, valid_from, superseded_by IS NULL AND valid_to IS NULL AS current FROM claims"
+                            " WHERE review_status = 'accepted' AND day_place IS NULL").fetchall()
+    if not unplaced:
+        return
+    past = sorted((r for r in unplaced if not r["current"]), key=lambda r: (r["valid_from"] or "", r["id"]), reverse=True)
+    unplaced = [r["id"] for r in past + sorted((r for r in unplaced if r["current"]), key=lambda r: (r["valid_from"] or "", r["id"]))]
+    with _tx(conn):
+        for claim_id in unplaced:
+            rows = _subject(conn, claim_id)
+            by_id = {r["id"]: r for r in rows if r["review_status"] == "accepted"}
+            if by_id[claim_id]["day_place"] is not None:
+                continue  # a wording of a value filed already in this pass
+            chain, row = [], by_id[claim_id]
+            while row is not None:  # the value's accepted wordings, newest first
+                chain.append(row)
+                row = by_id.get(row["supersedes"]) if row["proposer"] == "review_edit" else None
+            placed = [r["day_place"] for r in chain if r["day_place"] is not None]
+            if placed:
+                place = placed[0]
+            else:
+                day = _day(chain[-1]["valid_from"])
+                places = [r["day_place"] for r in rows if r["day_place"] is not None and _day(r["valid_from"]) == day]
+                current = chain[0]["superseded_by"] is None and chain[0]["valid_to"] is None
+                place = max(places, default=-1) + 1 if current else min(places, default=1) - 1
+            for r in chain:
+                conn.execute("UPDATE claims SET day_place = ? WHERE id = ? AND day_place IS NULL", (place, r["id"]))
 
 
 def _statements(sql: str) -> Iterable[str]:
@@ -421,6 +455,8 @@ def _place(conn, claim_id) -> None:
     if me["proposer"] == "review_edit" and me["supersedes"] in rewordings:
         conn.execute("UPDATE claims SET day_place = ? WHERE id = ?", (by_id[me["supersedes"]]["day_place"], claim_id))
         return
+    if me["day_place"] is not None:
+        return  # accepted before (an undo returned it to review): it keeps the place it was filed in
 
     def wordings(row):
         """A value's wordings, back through the owner's edits to the words first proposed."""
@@ -431,7 +467,8 @@ def _place(conn, claim_id) -> None:
     day = _day(me["valid_from"])
     mates = [row for start, first, row in values if first != claim_id and _day(start) == day]
     named = {w["supersedes"] for w in wordings(me)}
-    last = (me["valid_from"] == me["recorded_at"] or not mates or mates[-1]["forgotten"]
+    *_, said = wordings(me)  # no date stated is judged on the first wording: an edit stamps a new recorded_at
+    last = (said["valid_from"] in (None, said["recorded_at"]) or not mates or mates[-1]["forgotten"]
             or any(w["id"] in named for m in mates for w in wordings(m)))
     places = [r["day_place"] for r in rows if r["id"] != claim_id and r["day_place"] is not None
               and _day(r["valid_from"]) == day]
