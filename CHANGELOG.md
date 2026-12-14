@@ -3,6 +3,16 @@
 Notable changes, newest first. Versions follow `version` in `pyproject.toml`; releases are
 the `v*` tags.
 
+## Unreleased
+
+### Memory
+
+- **An earlier restatement moves a memory's start.** The same words proposed with a date before an
+  accepted memory's start (unreviewed ones too) move its start there, with one `moved_earlier`
+  event naming the new evidence; nothing is copied and review status is unchanged, and the value
+  before it now ends at the new date. When another value of the subject starts between the two dates
+  nothing moves (`crosses_value`). The propose reply says which (`restated`).
+
 ## 0.20.0 — dated memories, auto-add from the owner's words, a Telegram review card; hybrid retrieval reweighted (still opt-in)
 
 The ledger upgrade is one-way: back up `ledger.db` before the first start (0.19 does not read

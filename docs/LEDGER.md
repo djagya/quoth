@@ -102,6 +102,17 @@ final punctuation folded) or the same source (`evidence_locator`), whatever thei
   edits to its last wording): `noop_duplicate`, and nothing is stored. A re-run of a day, or the
   owner saying it again, adds nothing, and a re-run of the words an owner's edit replaced leaves
   the edit standing.
+- **The same words dated earlier than an accepted value's start** (reviewed or not; a backfilled
+  morning page saying again what a later chat said): the value has held since that earlier date.
+  Its start moves there, every wording of it, its review status stays as it is, and the subject is
+  settled once, so the value before it now ends at the new date. One `moved_earlier` event on the
+  claim records the proposal's `evidence_locator` and the old and new dates; the reply carries
+  `restated` = `moved_earlier` and `moved_from` (the old start). Nothing moves when another claim
+  holding a place in the subject's order (an accepted value, forgotten too, or one an undo returned
+  to review) starts between the new date and the value's start, either end included
+  (`restated` = `crosses_value`): which of the two came first is the owner's call, never guessed.
+  The same or a later date changes nothing (`later_or_same_date`). Dates compare as instants (a
+  date is its midnight, UTC). A pending claim said again stays as it is.
 - **Words or a source with any other history** (a claim with the same words, or one citing the
   same source, is not a live value: rejected, expired, forgotten, or a wording an owner's edit
   replaced, whether or not the edit still stands; any words, any subject): the proposal is stored
@@ -156,7 +167,7 @@ and stay in the core. Health counts `unreviewed`.
 
 | Decision | When |
 |---|---|
-| `noop_duplicate` | the same words as a current claim, or as a live value dated the same day ("The same fact again"); counted as a re-proposal |
+| `noop_duplicate` | the same words as a current claim, or as a live value dated the same day ("The same fact again"); counted as a re-proposal. For an accepted value, `restated` says whether its start moved earlier (`moved_earlier`) or why not (`later_or_same_date`, `crosses_value`) |
 | `replace_pending` | a pending claim with the same `subject_key` exists and is not dated later; it expires (latest wins) |
 | `supersede_proposed` | its subject has a current accepted claim (the same `subject_key`, or explicit `supersedes`); on acceptance the dates decide which is current, except that one named in `supersedes` is always replaced |
 | `add` | otherwise |
