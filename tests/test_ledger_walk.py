@@ -344,7 +344,8 @@ class Walk:
         words restated it to (any wording) that no other value reaches, else since its own date. A value reaches it
         when it starts at or after that date and sorts before the value: dated before it, or of its instant and filed
         under it. Exact where the model fixes the order (no value placed beside a replacer dated before it, and every
-        value of its instant filed against it); elsewhere one of those dates. A past value ends at its stored end or
+        value of its instant filed against it); elsewhere one of those dates (one placed by a correction keeps its
+        own). A past value ends at its stored end or
         where the next value is shown to start; the spans of values the owner did not forget never overlap. A
         forgotten value is shown nowhere: its restatements count for nothing, and it may sit in two subjects."""
         shown = core.spans(self.conn, values)

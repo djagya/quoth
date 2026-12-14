@@ -1663,6 +1663,17 @@ def test_a_value_dated_between_a_restated_date_and_the_start_moves_the_shown_sin
     assert _shown(conn, quendorf) == (D[8], None) and _shown(conn, ostrava) == (D[7], D[8])
 
 
+def test_a_value_a_correction_dated_before_it_replaced_keeps_its_own_shown_date(conn):
+    # Quendorf (September) restated to July; then the owner confirms Ostrava since May replaces Quendorf. Quendorf
+    # now sorts before Ostrava: shown from July it would overlap Ostrava more than it did; it keeps September.
+    _, quendorf = _quendorf_since_september(conn)
+    _fact(conn, "Lives in Quendorf.", "2026-07-01", loc="hermes:page:july")
+    ostrava = _fact(conn, "Lives in Ostrava.", "2026-05-01", supersedes=quendorf)
+    assert ostrava["auto_refused"] == "dated_before_named"
+    core.accept(conn, ostrava["claim"]["id"], now=NOW)
+    assert core.get(conn, ostrava["claim"]["id"])["current"] and _shown(conn, quendorf)[0] == D[9]
+
+
 def test_words_the_owner_dropped_never_restate_a_date(conn):
     # Brask from a March message, dropped by the owner; Brask again from a June message, kept after review. A re-run
     # of the March message repeats the June value but brings back no date the owner dropped.
