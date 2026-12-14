@@ -673,7 +673,8 @@ def test_a_lost_reply_then_a_failed_read_does_not_let_the_old_buttons_count_twic
     _open(ctx)
     keep = _buttons(native.bot.sent[0].markup)["Keep"]
     flaky.rule = lambda body: "lose" if body["action"] == "accept" else "down" if body["action"] == "card" else None
-    _tap(loop, native, keep)  # landed, reply lost, and the re-read failed
+    first = _tap(loop, native, keep)  # landed, reply lost, and the re-read failed
+    assert first.answers[0].endswith("Send /quoth review to go on.")  # the card is spent: say how to go on
     flaky.rule = None
     assert _tap(loop, native, keep).answers == ["Already done."]  # the old button does not count it again
     (card,) = plugin.REVIEW_CARDS.cards.values()

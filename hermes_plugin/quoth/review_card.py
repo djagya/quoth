@@ -187,7 +187,7 @@ class ReviewCards:
                 data = await asyncio.to_thread(self._data, card)
             except (SidecarUnavailable, Refused) as exc:
                 why = UNREACHABLE if isinstance(exc, SidecarUnavailable) else f"Quoth refused: {exc.code}."
-                return f"Done, but the next memory could not be read. {why} {RESTART}" if note is None else why
+                return f"Done, but the next memory could not be read. {why} {RESTART}" if note is None else f"{why} {RESTART}"
             text, markup = self._render(card, data)  # also after a refusal: it moves past a decided memory
             try:
                 await query.edit_message_text(text=text, parse_mode="HTML", reply_markup=markup)
