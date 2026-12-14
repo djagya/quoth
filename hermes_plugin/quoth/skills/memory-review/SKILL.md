@@ -149,8 +149,8 @@ Memories quoted from the owner's own words may have been added at once
 (`auto`); they are recalled already but enter the core only once reviewed.
 When `digest` shows `unreviewed` N > 0, offer them after the topic rounds
 (or when the owner asks): "N memories were added without review. Go through
-them? (ok / skip)". On Telegram, also say that `/quoth review` shows them one at
-a time with buttons. Then page `action=digest bucket=unreviewed limit=20`:
+them? (ok / skip)". Where the chat has buttons, also say that `/quoth review`
+shows them one at a time with buttons. Then page `action=digest bucket=unreviewed limit=20`:
 items come in the order they became true, each as one line:
 
     3. Lives in Quendorf. (since 2026-03-01)
