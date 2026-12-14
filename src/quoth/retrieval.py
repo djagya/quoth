@@ -14,10 +14,17 @@ relevance gate still judges cosine. Filters (`Filter`: a folder prefix, excluded
 tiers) apply before ranking, in the matrix and in the FTS query, never after the cut.
 Excerpts whose normalized text repeats an earlier hit are dropped, and at most `per_note`
 hits of one note come before any repeat (`ranking.diversify`).
+
+A query that names dates ("yesterday", "last week", "on December 11", `quoth.when`) adds
+one bounded bonus (`recall_defaults.DATE_BONUS`, cosine units) to the ranking score of the
+chunks of notes written in that range (validated note date, `quoth.dated`), in both modes
+(in hybrid, through the dense list). A date only nudges: it never names a note, and the
+gate judges the real cosine. A query without a date phrase ranks exactly as before.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import PurePosixPath
 import re
 import unicodedata
@@ -28,6 +35,7 @@ from . import recall_defaults as D
 from .ranking import diversify
 from .search import RRF_K, lexical_lists
 from .serving_cache import top
+from .when import span
 
 _WORD = re.compile(r"\w+", re.UNICODE)
 
@@ -150,12 +158,14 @@ def excerpt_key(text: str) -> str:
 # ---------------------------------------------------------------- retrieve
 
 def retrieve(st, model: str, qvec: np.ndarray, query: str, k: int, *, mode: str = D.RETRIEVAL,
-             filt: Filter = Filter(), per_note: int | None = None) -> list[dict]:
+             filt: Filter = Filter(), per_note: int | None = None, now: datetime | None = None) -> list[dict]:
     """Up to `k` vault candidates, best first: ``{chunk_id, cosine, via, named}``.
 
     `st` is the snapshot's `serving_cache.ConnState`, `qvec` the query vector. `via` names
-    the lists that found the hit ("dense", "bm25", "trigram", "named", joined by "+");
-    `named` is True when the query names the hit's note.
+    the lists that found the hit ("dense", "bm25", "trigram", "named", joined by "+"; "dated"
+    when the note was written in the range the query names); `named` is True when the query
+    names the hit's note.
+    `now` resolves relative dates (None: the server's local clock and timezone).
     """
     if mode not in D.RETRIEVAL_MODES:
         raise RetrievalInputError("invalid_retrieval")
@@ -166,7 +176,13 @@ def retrieve(st, model: str, qvec: np.ndarray, query: str, k: int, *, mode: str 
     sims = mat @ qvec if ids.size else np.zeros(0, dtype=np.float32)
     mask = st.mask(model, filt)
     depth = max(k, D.HYBRID_DEPTH) if mode == "hybrid" else max(k, 4 * k)
-    dense = top(ids, sims, depth, mask) if ids.size else []
+    dates = span(query, now or datetime.now().astimezone())
+    dated = st.dates().paths_between(dates[0].isoformat(), dates[1].isoformat()) if dates else set()
+    by = sims
+    if dated:  # the only way a date reaches ranking; the gate still judges `sims`
+        by = sims.copy()
+        by[np.isin(ids, [cid for p in dated for cid in catalog.by_path.get(p, ())])] += D.DATE_BONUS
+    dense = top(ids, by, depth, mask) if ids.size else []
     named = named_paths(st.names(), query) if mode == "hybrid" else set()
     if mode == "dense":
         order = [cid for cid, _ in dense]
@@ -195,8 +211,8 @@ def retrieve(st, model: str, qvec: np.ndarray, query: str, k: int, *, mode: str 
     out = []
     for cid in order[:k]:
         path = catalog.where(cid)[0]
-        out.append({"chunk_id": cid, "cosine": _cosine(ids, sims, cid), "via": "+".join(lists[cid]),
-                    "named": path in named})
+        out.append({"chunk_id": cid, "cosine": _cosine(ids, sims, cid),
+                    "via": "+".join(lists[cid] + ["dated"] * (path in dated)), "named": path in named})
     return out
 
 
