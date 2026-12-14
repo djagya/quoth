@@ -481,11 +481,11 @@ class QuothMemoryProvider(MemoryProvider):
 REVIEW_CARDS = ReviewCards(lambda: SidecarClient(_socket_path(_hermes_home())))
 
 
-def handle_quoth_command(raw_args: str = "", source=None) -> str | None:
+def handle_quoth_command(raw_args: str = "") -> str | None:
     """/quoth: read-only views of the ledger and recall, rendered by the sidecar; `/quoth review`
-    posts the review card (Hermes passes `source`, the chat and user the command came from)."""
+    posts the review card (the chat comes from the session variables Hermes binds, not an argument)."""
     if (raw_args or "").strip().lower() == "review":
-        return REVIEW_CARDS.open(source)
+        return REVIEW_CARDS.open()
     try:
         reply = SidecarClient(_socket_path(_hermes_home())).post(
             "/v1/view", {"args": raw_args or ""}, timeout=TOOL_TIMEOUT)

@@ -6,7 +6,10 @@ classes. The sidecar is real, over its Unix socket.
 from __future__ import annotations
 
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
+import contextvars
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -153,9 +156,32 @@ def _rc(plugin):
     return sys.modules[plugin.__name__ + ".review_card"]
 
 
-def _source(user=OWNER, chat_type="dm"):
-    return SimpleNamespace(platform=SimpleNamespace(value="telegram"), chat_id=str(CHAT), user_id=str(user),
-                           chat_type=chat_type)
+SESSION_VARS = {name: contextvars.ContextVar(name, default=None) for name in (
+    "HERMES_SESSION_PLATFORM", "HERMES_SESSION_CHAT_ID", "HERMES_SESSION_USER_ID", "HERMES_SESSION_CHAT_TYPE")}
+
+
+@pytest.fixture(autouse=True)
+def gateway_session_context(monkeypatch):
+    """The fork's `gateway.session_context.get_session_env`: the ContextVar wins when set (even to
+    ""), else os.environ, else the default."""
+    def get_session_env(name, default=""):
+        value = SESSION_VARS[name].get()
+        return value if value is not None else os.getenv(name, default)
+    pkg, mod = types.ModuleType("gateway"), types.ModuleType("gateway.session_context")
+    mod.get_session_env, pkg.session_context = get_session_env, mod
+    monkeypatch.setitem(sys.modules, "gateway", pkg)
+    monkeypatch.setitem(sys.modules, "gateway.session_context", mod)
+
+
+def _command(ctx, args, *, platform="telegram", chat=CHAT, user=OWNER, chat_type="dm"):
+    """Run the plugin command as the Hermes fork's gateway does (run_inbound.py): the session
+    variables bound for this message, then `plugin_handler(user_args)` positionally on an executor
+    thread that carries the context."""
+    bound = contextvars.copy_context()
+    for name, value in zip(SESSION_VARS, (platform, chat, user, chat_type)):
+        bound.run(SESSION_VARS[name].set, None if value is None else str(value))
+    with ThreadPoolExecutor(1) as pool:
+        return pool.submit(bound.run, ctx.commands["quoth"], args).result(20)
 
 
 def _memory(app, text, since, *, kind="identity", note=None):
@@ -168,8 +194,8 @@ def _memory(app, text, since, *, kind="identity", note=None):
     return out["claim"]["id"]
 
 
-def _open(ctx, user=OWNER, chat_type="dm"):
-    return ctx.commands["quoth"]("review", source=_source(user, chat_type))
+def _open(ctx, **session):
+    return _command(ctx, "review", **session)
 
 
 def _tap(loop, native, data, user=OWNER, message_id=None, chat=CHAT):
@@ -242,6 +268,129 @@ def test_owner_taps_keep_drop_skip_through_to_the_summary(app, wired, loop):
 def test_nothing_to_review_posts_no_card(app, wired):
     _, ctx, native = wired
     assert _open(ctx).startswith("Nothing to review") and native.bot.sent == []
+
+
+# ------------------------------------------------------------------ the sidecar fails
+
+class Flaky:
+    """The sidecar client with a rule: `rule(body)` is None (pass through), "lose" (the sidecar
+    does it, the reply is lost) or an error code (the sidecar refuses, `ok` false)."""
+
+    def __init__(self, real, unavailable):
+        self.real, self.unavailable, self.rule = real, unavailable, None
+
+    def post(self, path, body, timeout=None):
+        verdict = self.rule(body) if self.rule else None
+        if verdict not in (None, "lose"):
+            return {"ok": False, "error": verdict}
+        reply = self.real.post(path, body, timeout=timeout)
+        if verdict == "lose":
+            raise self.unavailable("timeout")
+        return reply
+
+
+@pytest.fixture
+def flaky(wired):
+    plugin, _, _ = wired
+    cards = plugin.REVIEW_CARDS
+    client = Flaky(cards._client(), sys.modules[plugin.__name__ + ".client"].SidecarUnavailable)
+    cards._client = lambda: client
+    return client
+
+
+def test_a_refused_read_is_an_error_not_an_empty_queue(app, wired, flaky):
+    """An old sidecar answers `unknown_action` to the card read: that is not "nothing to review"."""
+    _, ctx, native = wired
+    _memory(app, "Lives in Quendorf.", "2026-03-01")
+    flaky.rule = lambda body: "unknown_action" if body["action"] == "card" else None
+    assert _open(ctx) == "Quoth refused: unknown_action; nothing changed." and native.bot.sent == []
+
+
+def test_a_refused_read_after_keep_is_not_a_finished_review(app, wired, loop, flaky):
+    _, ctx, native = wired
+    a = _memory(app, "Lives in Quendorf.", "2026-03-01")
+    _memory(app, "Plays the cello.", "2026-11-02")
+    _open(ctx)
+    flaky.rule = lambda body: "internal" if body["action"] == "card" else None
+    q = _tap(loop, native, _buttons(native.bot.sent[0].markup)["Keep"])
+    assert _state(app, a) == ("accepted", True)  # the Keep landed
+    assert q.edits == [] and "Quoth refused: internal" in q.answers[0] and "/quoth review" in q.answers[0]
+    assert "review done" not in q.answers[0]
+
+
+def _two_keeps_and_a_third(app, ctx, loop, native):
+    ids = [_memory(app, f"Memory {n}.", f"2026-11-0{n}") for n in (1, 2, 3)]
+    _open(ctx)
+    view = _tap(loop, native, _buttons(native.bot.sent[0].markup)["Keep"]).edits[0]
+    view = _tap(loop, native, _buttons(view.markup)["Keep"]).edits[0]
+    return ids, view
+
+
+def test_a_repeated_undo_after_a_read_failure_undoes_once(app, wired, loop, flaky):
+    _, ctx, native = wired
+    (a, b, _c), view = _two_keeps_and_a_third(app, ctx, loop, native)
+    undo = _buttons(view.markup)["Undo"]
+    flaky.rule = lambda body: "internal" if body["action"] == "card" else None
+    q = _tap(loop, native, undo)
+    assert q.edits == [] and _state(app, b) == ("accepted", False)  # the undo landed
+    flaky.rule = None
+    assert _tap(loop, native, undo).answers == ["Already done."]  # the same button again
+    assert _state(app, a) == ("accepted", True)  # the keep before it is untouched
+    assert sum(e["action"] == "review_undone" for e in _events(app, b) + _events(app, a)) == 1
+
+
+def test_a_repeated_skip_after_a_read_failure_counts_once(app, wired, loop, flaky):
+    plugin, ctx, native = wired
+    a = _memory(app, "Lives in Quendorf.", "2026-03-01")
+    _memory(app, "Plays the cello.", "2026-11-02")
+    _open(ctx)
+    skip = _buttons(native.bot.sent[0].markup)["Skip"]
+    flaky.rule = lambda body: "internal" if body["action"] == "card" else None
+    assert _tap(loop, native, skip).edits == []
+    flaky.rule = None
+    assert _tap(loop, native, skip).answers == ["Already done."]
+    (card,) = plugin.REVIEW_CARDS.cards.values()
+    assert card.skipped() == [a]
+
+
+def test_a_refused_tap_redraws_the_card_past_a_decided_memory(app, wired, loop):
+    _, ctx, native = wired
+    a = _memory(app, "Lives in Quendorf.", "2026-03-01")
+    _memory(app, "Plays the cello.", "2026-11-02")
+    _open(ctx)
+    keep = _buttons(native.bot.sent[0].markup)["Keep"]
+    _review(app, action="reject", ids=[a], tap="tap:0123456789ab:1")  # decided elsewhere meanwhile
+    q = _tap(loop, native, keep)
+    assert q.answers == ["That memory is no longer waiting for review."]
+    assert "<b>Plays the cello.</b>" in q.edits[0].text and _state(app, a) == ("rejected", True)
+
+
+def test_a_lost_reply_redraws_the_card(app, wired, loop, flaky):
+    _, ctx, native = wired
+    a = _memory(app, "Lives in Quendorf.", "2026-03-01")
+    _memory(app, "Plays the cello.", "2026-11-02")
+    _open(ctx)
+    flaky.rule = lambda body: "lose" if body["action"] == "accept" else None
+    q = _tap(loop, native, _buttons(native.bot.sent[0].markup)["Keep"])
+    assert _state(app, a) == ("accepted", True)  # it landed; the reply did not
+    assert "<b>Plays the cello.</b>" in q.edits[0].text and q.answers[0].startswith("Quoth did not answer")
+
+
+def test_replacing_a_card_waits_for_a_tap_in_flight(app, wired, loop):
+    plugin, ctx, native = wired
+    _memory(app, "Lives in Quendorf.", "2026-03-01")
+    _open(ctx)
+    cards = plugin.REVIEW_CARDS
+    (old,) = cards.cards.values()
+    new = _rc(plugin).Card("f" * 12, old.chat_id, old.user_id)
+    asyncio.run_coroutine_threadsafe(cards._lock.acquire(), loop).result(5)  # a tap holds the lock
+    posting = asyncio.run_coroutine_threadsafe(cards._post(new, "t", None), loop)
+    for _ in range(5):  # let the loop run: the post is waiting for the lock
+        asyncio.run_coroutine_threadsafe(asyncio.sleep(0), loop).result(5)
+    assert not posting.done() and list(cards.cards.values()) == [old]
+    loop.call_soon_threadsafe(cards._lock.release)
+    posting.result(5)
+    assert list(cards.cards.values()) == [new]
 
 
 # ------------------------------------------------------------------ refusals change nothing
@@ -352,7 +501,9 @@ def test_model_tools_cannot_send_a_tap(app, socket_path, monkeypatch):
 
 def test_register_telegram_handler_contract(app, wired):
     """Hermes fork: `ctx.register_telegram_handler(factory)`; the adapter calls `factory(native,
-    adapter)` at connect, and PTB runs the first matching handler, so ours is scoped by pattern."""
+    adapter)` at connect, and PTB runs the first matching handler, so ours is scoped by pattern.
+    The command is called as run_inbound.py does: `plugin_handler(user_args)`, no source, the chat
+    read from the session variables the gateway binds."""
     plugin, ctx, native = wired
     assert ctx.factories == [plugin.REVIEW_CARDS.factory]
     ((group, handler),) = native.handlers
@@ -360,9 +511,20 @@ def test_register_telegram_handler_contract(app, wired):
     for prefix in CORE_PREFIXES:
         assert not re.match(handler.pattern, prefix + "x")  # core button flows stay untouched
     _memory(app, "x" * 600, "2026-03-01")
-    _open(ctx)
+    assert _command(ctx, "review") is None  # posted
+    assert native.bot.sent[0].chat_id == str(CHAT)
     for data in _buttons(native.bot.sent[0].markup).values():
         assert re.match(handler.pattern, data) and len(data.encode()) <= 64
+
+
+@pytest.mark.parametrize("session", [
+    {"platform": None}, {"chat": None}, {"user": None}, {"chat_type": None},  # an unbound variable
+    {"platform": ""}, {"chat": ""}, {"user": ""}, {"chat_type": ""},  # bound empty, as the gateway does
+    {"platform": "discord"}, {"chat_type": "group"}, {"chat_type": "channel"}], ids=str)
+def test_no_card_unless_the_session_is_a_telegram_private_chat(app, wired, session):
+    plugin, ctx, native = wired
+    _memory(app, "Lives in Quendorf.", "2026-03-01")
+    assert _open(ctx, **session) == _rc(plugin).IN_TEXT and native.bot.sent == []
 
 
 def test_the_plugin_loads_without_the_telegram_api(app, socket_path, monkeypatch):
@@ -372,17 +534,9 @@ def test_the_plugin_loads_without_the_telegram_api(app, socket_path, monkeypatch
     ctx = Ctx(with_telegram=False)
     plugin.register(ctx)
     _memory(app, "Lives in Quendorf.", "2026-03-01")
-    review = ctx.commands["quoth"]
-    assert review("review", source=_source()) == _rc(plugin).IN_TEXT  # no card: review in text
-    assert review("review") == _rc(plugin).IN_TEXT  # an older Hermes passes no source
-    assert "/quoth review" in review("")  # the other views work as before
+    assert _open(ctx) == _rc(plugin).IN_TEXT  # no card: review in text
+    assert "/quoth review" in ctx.commands["quoth"]("")  # the other views work as before
     assert "telegram" not in sys.modules
-
-
-def test_no_card_outside_a_private_chat(app, wired):
-    plugin, ctx, native = wired
-    _memory(app, "Lives in Quendorf.", "2026-03-01")
-    assert _open(ctx, chat_type="group") == _rc(plugin).IN_TEXT and native.bot.sent == []
 
 
 def test_the_card_fits_one_telegram_message_and_escapes_html(app, wired):
