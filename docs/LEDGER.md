@@ -41,7 +41,7 @@ refused), else the sidecar takes the date of the cited source: when the owner's 
 sent, or the cited note's validated writing date (filename date equal to its `created`).
 Without either, it is the time the claim was proposed (`recorded_at`). It is stored beside
 `recorded_at` (when memory recorded it) and `evidence_locator`, an edit keeps it, and recall
-shows it ("since 2026-12-09"). Earlier releases dated a claim by its acceptance; opening
+shows it ("since 2026-12-09", or an earlier date the owner's words restated it to: "The same fact again"). Earlier releases dated a claim by its acceptance; opening
 such a ledger dates those claims once by when they were proposed (an edit by its original),
 files the values of each instant in the order they stood (the current one last, in `day_place`, a
 column migration 5 adds), then settles each subject it touched by those dates (only
@@ -102,17 +102,23 @@ final punctuation folded) or the same source (`evidence_locator`), whatever thei
   edits to its last wording): `noop_duplicate`, and nothing is stored. A re-run of a day, or the
   owner saying it again, adds nothing, and a re-run of the words an owner's edit replaced leaves
   the edit standing.
-- **The same words dated earlier than an accepted value's start** (reviewed or not; a backfilled
-  morning page saying again what a later chat said): the value has held since that earlier date.
-  Its start moves there, every wording of it, its review status stays as it is, and the subject is
-  settled once, so the value before it now ends at the new date. One `moved_earlier` event on the
-  claim records the proposal's `evidence_locator` and the old and new dates; the reply carries
-  `restated` = `moved_earlier` and `moved_from` (the old start). Nothing moves when another claim
-  holding a place in the subject's order (an accepted value, forgotten too, or one an undo returned
-  to review) starts between the new date and the value's start, either end included
-  (`restated` = `crosses_value`): which of the two came first is the owner's call, never guessed.
-  The same or a later date changes nothing (`later_or_same_date`). Dates compare as instants (a
-  date is its midnight, UTC). A pending claim said again stays as it is.
+- **The same words, in the owner's verified words, dated earlier than the claim it repeats** (a
+  backfilled morning page saying again what a later chat said): still `noop_duplicate`, and the
+  claim's dates, its review status and which value is current stay exactly as they were. One
+  `restated` event on the claim records the earlier date, the proposal's `evidence_locator` and its
+  origin; the reply carries `restated` (that date). It takes what an auto-add takes: an
+  `owner_statement`, or an `owner_note` whose quote was verified, and words and a source with no
+  history but live values (below). Anything else (an inference, an import, an unverified note, the
+  same or a later date, words the owner dropped before) is a plain re-proposal. Dates compare as
+  instants (a date is its midnight, UTC).
+
+  Recall, the review card, `digest bucket=unreviewed`, the past values and the control panel show a
+  value **since** the earliest of its own date and the dates it was restated to (through the owner's
+  edits) that no other value of its subject reaches: none dated before it, or of its instant and
+  filed under it, starts at or after that date. A past value is shown until the next value is shown
+  to start, when that is before its stored end. This is read each time and never stored, so a value
+  that arrives later between a restated date and the value's start just moves the shown "since" to
+  the first restated date after it.
 - **Words or a source with any other history** (a claim with the same words, or one citing the
   same source, is not a live value: rejected, expired, forgotten, or a wording an owner's edit
   replaced, whether or not the edit still stands; any words, any subject): the proposal is stored
@@ -167,7 +173,7 @@ and stay in the core. Health counts `unreviewed`.
 
 | Decision | When |
 |---|---|
-| `noop_duplicate` | the same words as a current claim, or as a live value dated the same day ("The same fact again"); counted as a re-proposal. For an accepted value, `restated` says whether its start moved earlier (`moved_earlier`) or why not (`later_or_same_date`, `crosses_value`) |
+| `noop_duplicate` | the same words as a current claim, or as a live value dated the same day ("The same fact again"); counted as a re-proposal. With `restated` (a date), the owner's verified words dated it earlier: recorded, shown, nothing moved |
 | `replace_pending` | a pending claim with the same `subject_key` exists and is not dated later; it expires (latest wins) |
 | `supersede_proposed` | its subject has a current accepted claim (the same `subject_key`, or explicit `supersedes`); on acceptance the dates decide which is current, except that one named in `supersedes` is always replaced |
 | `add` | otherwise |
@@ -333,7 +339,8 @@ current claim that replaced them (`ledger.core.history`, `quoth.history`):
   past-tense verb in the same sentence, so "Before I go, where do I live?" is not a past
   question. Callers override it with `include_history` (true forces, false turns it off).
 - **How.** One recursive SQL query back over the `superseded_by` links of the turn's pool
-  claims, run only on a past turn; other turns run no extra query. Past values are ordered
+  claims, run only on a past turn (every turn reads the shown "since" of the claims it injects,
+  one subject lookup each, about 1 ms for six on a 2,000-claim ledger). Past values are ordered
   by `valid_from`, and each one's end is when the next newer value began. A past value shares its current
   claim's gate verdict and counts toward the same claims cap (6), right after its current
   claim, newest first, at most 3 per claim.

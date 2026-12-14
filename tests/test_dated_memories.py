@@ -1663,6 +1663,19 @@ def test_a_value_dated_between_a_restated_date_and_the_start_moves_the_shown_sin
     assert _shown(conn, quendorf) == (D[8], None) and _shown(conn, ostrava) == (D[7], D[8])
 
 
+def test_words_the_owner_dropped_never_restate_a_date(conn):
+    # Brask from a March message, dropped by the owner; Brask again from a June message, kept after review. A re-run
+    # of the March message repeats the June value but brings back no date the owner dropped.
+    march = _fact(conn, "Lives in Brask.", "2026-03-01", loc="hermes:tg1:march")["claim"]["id"]
+    core.reject(conn, march, now=NOW)
+    june = _fact(conn, "Lives in Brask.", "2026-06-01", loc="hermes:tg1:june")
+    assert june["auto_refused"] == "has_history"
+    core.accept(conn, june["claim"]["id"], now=NOW)
+    again = _fact(conn, "Lives in Brask.", "2026-03-01", loc="hermes:tg1:march")
+    assert again["decision"] == "noop_duplicate" and again["claim"]["id"] == june["claim"]["id"] and "restated" not in again
+    assert _shown(conn, june["claim"]["id"]) == (D[6], None)
+
+
 def test_a_restatement_counts_as_a_re_proposal_in_health(conn):
     _quendorf_since_september(conn)
     _fact(conn, "Lives in Quendorf.", "2026-05-01")

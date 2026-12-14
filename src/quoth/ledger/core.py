@@ -527,8 +527,8 @@ def _settle(conn, claim_id, actor, now, **detail) -> list[int]:
 
 def _identity(conn, key, locator, valid_from, subject_key, supersedes) -> tuple[sqlite3.Row | None, str | None]:
     """What a proposal (normalized words `key`, source `locator`) restates, in one lookup over all claims:
-    (live claim, history) is a no-op, (None, reason) stays pending (docs/LEDGER.md, "The same fact again").
-    `history` ("has_history" or None) says whether these words or this source have a history other than a live value."""
+    (live claim, None) is a no-op that may restate its date, (live claim, "has_history") one that may not: these
+    words or this source have a history; (None, reason) stays pending (docs/LEDGER.md, "The same fact again")."""
     rows = conn.execute(f"SELECT *, {_CURRENT} AS cur, review_status = 'accepted' AND NOT {_FORGOTTEN}"
                         f" OR review_status = 'pending' AND {_CURRENT} AS live FROM claims").fetchall()
     by_id, cited = {r["id"]: r for r in rows}, [r for r in rows if locator and r["evidence_locator"] == locator]
@@ -569,8 +569,9 @@ def _spans(conn, rows) -> dict[int, tuple[str, str | None]]:
     """{claim id: (since, until)} as shown, for every wording of each value of a subject's claims `rows` (`_values`).
 
     `since` is the earliest of the value's start and the dates the owner restated it to (`restated`, on any
-    wording, through the owner's edits both ways) that no other value reaches: none that starts before the
-    value, or sorts before it, starts at or after that date. `until` is its `valid_to`, or the shown since of
+    wording, through the owner's edits both ways) after the start of every value that sorts before it. A value
+    the owner forgot keeps its own date, as does one that sorts before a value dated earlier (a correction
+    dated before what it names placed it there). `until` is its `valid_to`, or the shown since of
     the next value dated at or after it (the one `_settle` ends it at) when that is earlier. Read, never stored."""
     values, _ = _values(rows)
     family = {r["id"]: {r["id"]} for r in rows}
@@ -583,9 +584,11 @@ def _spans(conn, rows) -> dict[int, tuple[str, str | None]]:
                                          f" AND claim_id IN ({','.join('?' * len(family))})", list(family)):
         restated.setdefault(claim_id, []).append(json.loads(detail)["valid_from"])
     since = []
-    for n, (start, first, _) in enumerate(values):
-        floor = max((s for m, (s, _, _) in enumerate(values) if m < n or m != n and s < start), default="")
-        since.append(min((d for i in family[first] for d in restated.get(i, ()) if floor < d < start), default=start))
+    for n, (start, first, row) in enumerate(values):
+        floor = max((s for s, _, _ in values[:n]), default="")
+        held = row["forgotten"] or any(s < start for s, _, _ in values[n + 1:])  # forgotten, or placed by a correction
+        since.append(start if held else min(
+            (d for i in family[first] for d in restated.get(i, ()) if floor < d < start), default=start))
     out = {}
     for n, (start, first, row) in enumerate(values):
         until, newer = row["valid_to"], next((m for m in range(n + 1, len(values)) if values[m][0] >= start), None)

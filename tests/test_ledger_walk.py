@@ -208,14 +208,15 @@ class Walk:
                 day = rnd.choice(DAYS + [at[:10], at[:10] + "T05:00:00.000Z", at])
                 self.propose(rows, None, day, self.key.get(target), next(r for r in rows if r["id"] == target)["text"],
                              rnd.choice(ORIGINS))
-        elif op == "rerun":  # the job re-runs a source day: a proposal whose claim, or the claim it repeated,
-            # stands and is current or of that day adds nothing and changes no shown date
+        elif op == "rerun":  # the job re-runs a source day: a proposal whose claim, or the claim it repeated, stands
+            # and is current or of that day stores nothing; run once more, it changes nothing, a shown date neither
             redo = [p for p in self.proposals if self.repeats(rows, p)]
             if redo:
                 text, origin, loc, day, key, sup = rnd.choice(redo)
-                shown = core.spans(conn, [r["id"] for r in rows])
                 assert self.propose(rows, sup, day, key, text, origin, loc) is None, "a re-run stored a claim"
-                assert core.spans(conn, [r["id"] for r in rows]) == shown, "a re-run changed a shown date"
+                rows, shown = _rows(conn), core.spans(conn, [r["id"] for r in rows])
+                assert self.propose(rows, sup, day, key, text, origin, loc) is None, "a re-run stored a claim"
+                assert core.spans(conn, [r["id"] for r in rows]) == shown, "a second re-run changed a shown date"
         elif op == "accept":
             ids = [r["id"] for r in rows if r["review_status"] == "pending" and _cur(r)]
             ids += [r["id"] for r in rows if r["review_status"] == "accepted" and r["auto_accepted"]
@@ -344,12 +345,13 @@ class Walk:
         when it starts at or after that date and sorts before the value: dated before it, or of its instant and filed
         under it. Exact where the model fixes the order (no value placed beside a replacer dated before it, and every
         value of its instant filed against it); elsewhere one of those dates. A past value ends at its stored end or
-        where the next value is shown to start; the spans of values the owner did not forget never overlap."""
+        where the next value is shown to start; the spans of values the owner did not forget never overlap. A
+        forgotten value is shown nowhere: its restatements count for nothing, and it may sit in two subjects."""
         shown = core.spans(self.conn, values)
         assert set(shown) == set(values), ("a value has no shown span", values, shown)
         replacers = {v: self.replacers(values, v) for v in values}
         exact = all(self.anchor(replacers, v) == v for v in values)
-        for v in values:
+        for v in (v for v in values if v not in self.forgotten):  # shown nowhere, and keeps its own date
             start, me = self.date[v], self.root(v)
             mates = [self.root(w) for w in values if w != v and self.date[w] == start]
             floor = start if any(self.beats(me, m) for m in mates) else max(

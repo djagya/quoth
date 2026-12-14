@@ -7,11 +7,13 @@ the `v*` tags.
 
 ### Memory
 
-- **An earlier restatement moves a memory's start.** The same words proposed with a date before an
-  accepted memory's start (unreviewed ones too) move its start there, with one `moved_earlier`
-  event naming the new evidence; nothing is copied and review status is unchanged, and the value
-  before it now ends at the new date. When another value of the subject starts between the two dates
-  nothing moves (`crosses_value`). The propose reply says which (`restated`).
+- **An earlier restatement is shown, never moved.** The owner's verified words repeating a memory
+  with an earlier date (a backfilled morning page) record one `restated` event with that date and
+  source; the propose reply carries `restated`. Nothing is copied and no stored date, review status
+  or current value changes. Recall, the review card, the unreviewed digest, past values and the
+  control panel show the value since the earliest restated date that no other value of its subject
+  reaches (`ledger.spans`, read each time). A restatement counts as a re-proposal in health and
+  the proposal audit.
 
 ## 0.20.0 — dated memories, auto-add from the owner's words, a Telegram review card; hybrid retrieval reweighted (still opt-in)
 
