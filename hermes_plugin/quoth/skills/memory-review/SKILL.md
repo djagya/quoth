@@ -1,7 +1,7 @@
 ---
 name: memory-review
 description: "Use when the owner asks to review memory, or answers a memory-review nudge: presort the Quoth queue yourself, then walk the owner through it topic by topic in short numbered rounds and apply exactly what they answer."
-version: 3.8.0
+version: 3.9.0
 author: quoth
 ---
 
@@ -142,6 +142,28 @@ A dropped memory takes its confirmed copies with it: each reject result
 carries `family` (`ids` = its confirmed copies). When `family.ids` is not
 empty, say so: "Dropped #X and its N confirmed copies." Then send the next
 round.
+
+## 4b. Memories added without review
+
+Memories quoted from the owner's own words may have been added at once
+(`auto`); they are recalled already but enter the core only once reviewed.
+When `digest` shows `unreviewed` N > 0, offer them after the topic rounds
+(or when the owner asks): "N memories were added without review. Go through
+them? (ok / skip)". Then page `action=digest bucket=unreviewed limit=20`:
+items come in the order they became true, each as one line:
+
+    3. Lives in Quendorf. (since 2026-03-01)
+
+A past value (it has `until`) reads "(2025-01-01 to 2026-03-01, earlier
+value)". End with "ok / ok, drop 3 5 / 3: new text / stop". Same grammar:
+
+| The owner says | You do (`approval_quote` = their whole reply, verbatim) |
+|---|---|
+| "ok" | `action=accept ids=[ids of every item shown]`: kept and reviewed |
+| "ok, drop 3 5" | `action=accept` for the rest, then `action=reject ids=[ids of 3 and 5]`: dropped (when current, the value it replaced comes back) |
+| "3: new text" | `action=edit id=<id of 3> text=<new text>` (current items only; a past value can be kept or dropped) |
+
+Report "Done: 18 kept, 2 dropped. 40 left." and send the next page.
 
 ## 5. After the review
 

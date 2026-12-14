@@ -3,7 +3,30 @@
 Notable changes, newest first. Versions follow `version` in `pyproject.toml`; releases are
 the `v*` tags.
 
-## Unreleased — hybrid retrieval reweighted (still opt-in)
+## Unreleased — dated memories, auto-add from the owner's words; hybrid retrieval reweighted (still opt-in)
+
+The ledger upgrade is one-way: back up `ledger.db` before the first start (0.19 does not read
+the upgraded ledger). Reinstall the plugin and reload the gateway; restart the sidecar.
+
+### Memory
+
+- **Memories are dated.** `propose` takes `valid_from`, when the fact became true (default: the
+  cited message's time or the cited note's date). Recall shows "(since …)" and past values as
+  "previously (from … until …)". A value dated earlier that arrives later is kept as history;
+  a correction that names the claim it replaces (`supersedes`) ends it whatever the dates.
+- **Auto-add.** With `auto=true`, a memory backed by the owner's verified words (a chat message
+  or a note in the serving snapshot) is added at once, unreviewed: recall serves it, the core
+  takes it only after the owner's review. It waits for review instead (`auto_refused`) for
+  consent, words or a source with a history, a second value of one subject from one source, a
+  value at the same instant as the current one (or a date-only one of that day), a correction
+  dated before what it names, and private notes.
+- **Bulk review** lists unreviewed memories in batches with the existing grammar.
+- **`owner_messages`** (plugin tool) lists the owner's own messages for a date range with
+  verifiable locators, credentials redacted.
+- **Upgrade.** Ledger migration 0005 adds the stored order of same-instant values; on first
+  open, claims 0.19 dated by their acceptance are dated by when they were said and each
+  subject is settled once. `/v1/health` reports `unreviewed`. The CLI `propose` dates an owner
+  statement by the message it cites.
 
 ### Serving
 

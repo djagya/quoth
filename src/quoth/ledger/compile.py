@@ -29,8 +29,10 @@ def compile_core(conn, budget_chars: int = 4000, headroom: float = 0.2) -> dict:
     if budget_chars <= 0 or not 0 <= headroom < 1:
         raise ValueError("invalid core budget")
     limit = int(budget_chars * (1 - headroom))
+    # Auto-added claims enter the core once the owner has reviewed them (`reviewed_at`).
     rows = conn.execute(
         f"SELECT * FROM claims WHERE review_status = 'accepted' AND {_CURRENT}"
+        " AND NOT (auto_accepted = 1 AND reviewed_at IS NULL)"
         f" AND kind IN ({','.join('?' * len(CORE_KINDS))})", CORE_KINDS).fetchall()
     order = {kind: i for i, kind in enumerate(CORE_KINDS)}
     # Within a section: most used first, then oldest first (stable, deterministic).

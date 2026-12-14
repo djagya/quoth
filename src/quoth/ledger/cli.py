@@ -13,7 +13,7 @@ from pathlib import Path
 
 from .. import paths
 from . import core
-from .authored import StateDbVerifier
+from .authored import StateDbVerifier, message_time
 from .compile import compile_core, publish_core
 
 EXIT_REFUSED = 3
@@ -76,6 +76,9 @@ def main(argv=None) -> int:
     pp.add_argument("--confidence", type=float)
     pp.add_argument("--subject-key")
     pp.add_argument("--supersedes", type=int)
+    pp.add_argument("--valid-from", help="when the fact became true (YYYY-MM-DD or an ISO time)")
+    pp.add_argument("--auto", action="store_true",
+                    help="add at once, unreviewed: only an owner_statement whose quote is in state.db")
     pp.add_argument("--state-db", type=Path, default=None,
                     help="Hermes state.db that verifies an owner_statement quote"
                          " (default $HERMES_HOME/state.db)")
@@ -122,12 +125,15 @@ def main(argv=None) -> int:
     conn = core.open_ledger(ledger_path)
     try:
         if a.cmd == "propose":
-            verifier = (StateDbVerifier(a.state_db or paths.hermes_state_db())
-                        if a.origin == "owner_statement" else None)
+            state_db = a.state_db or paths.hermes_state_db()
+            verifier = StateDbVerifier(state_db) if a.origin == "owner_statement" else None
+            # As the sidecar does: no date given means when the cited message was written.
+            valid_from = a.valid_from or (message_time(state_db, a.locator) if a.locator else None)
             _print(core.propose(conn, text=a.text, kind=a.kind, origin=a.origin, proposer=a.proposer,
                                 reason=a.reason, evidence_quote=a.quote, evidence_locator=a.locator,
                                 confidence=a.confidence, subject_key=a.subject_key,
-                                supersedes=a.supersedes, verifier=verifier))
+                                supersedes=a.supersedes, verifier=verifier,
+                                valid_from=valid_from, auto=a.auto))
         elif a.cmd == "accept":
             _print(core.accept(conn, a.id, note=a.note))
         elif a.cmd == "reject":

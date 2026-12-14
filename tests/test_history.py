@@ -176,7 +176,7 @@ def test_past_turn_injects_past_values_under_their_claim(app):
     text = out["text"]
     assert sidecar.CLAIMS_HEADER_PAST in text
     lines = text.splitlines()
-    i = lines.index(f"- #{new} identity: Platypus lives in Zanzibar. [inferred]")
+    i = lines.index(f"- #{new} identity (since 2026-05-01): Platypus lives in Zanzibar. [inferred]")
     assert lines[i + 1] == (f"  - #{mid} previously (from 2026-03-01 until 2026-05-01; replaced by #{new},"
                             f" not current): Platypus lives in Brask. [inferred]")
     assert lines[i + 2].startswith(f"  - #{old} previously (from 2026-01-01 until 2026-03-01; replaced by #{mid}")

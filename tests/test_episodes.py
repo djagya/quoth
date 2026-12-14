@@ -257,7 +257,7 @@ def test_prefetch_adds_assistant_section_above_threshold_only(app_eps):
 def test_prefetch_episodes_inside_existing_recall_block(app_eps):
     app_eps.propose({"text": "Ari grows tomatoes on the balcony.", "kind": "environment",
                      "reason": "r", "quote": "how often should I water the tomatoes",
-                     "confidence": 0.95, "session_id": "tg1"})
+                     "auto": True, "session_id": "tg1"})
     text = app_eps.prefetch({"query": "balcony tomatoes water"})["text"]
     assert text.count("<quoth-recall>") == 1
     assert text.index("Accepted memory") < text.index(sidecar.EPISODES_HEADER)

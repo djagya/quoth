@@ -51,9 +51,10 @@ def state_db(tmp_path):
     return path
 
 
-def _owner(conn, verifier, text="Ari lives in Quendorf.", kind="identity", confidence=0.95, **kw):
+def _owner(conn, verifier, text="Ari lives in Quendorf.", kind="identity", confidence=0.95,
+           locator="hermes:tg1:1", **kw):
     return core.propose(conn, text=text, kind=kind, origin="owner_statement", proposer="foreground",
-                        evidence_quote="moved to Quendorf", evidence_locator="hermes:tg1:1",
+                        evidence_quote="moved to Quendorf", evidence_locator=locator,
                         confidence=confidence, verifier=verifier, **kw)
 
 
@@ -121,27 +122,26 @@ def test_owner_statement_requires_verified_quote(ledger, state_db):
 
 # ------------------------------------------------------------------ type gate
 
-def test_auto_accept_only_verified_owner_facts(ledger, state_db):
+def test_auto_add_only_for_owners_verified_words(ledger, state_db):
     verify = StateDbVerifier(state_db)
-    fact = _owner(ledger, verify)
+    # Without auto, even the owner's verified words wait for review, whatever the kind.
+    assert _owner(ledger, verify, confidence=1.0)["claim"]["review_status"] == "pending"
+    fact = _owner(ledger, verify, text="Ari prefers living in Quendorf.", kind="preference", auto=True)
     assert fact["auto_accepted"] and fact["claim"]["review_status"] == "accepted"
-    assert fact["claim"]["authority"] == "owner"
-    pref = _owner(ledger, verify, text="Ari prefers living in Quendorf.", kind="preference")
-    assert not pref["auto_accepted"] and pref["claim"]["review_status"] == "pending"
-    low = _owner(ledger, verify, text="Ari may live in Quendorf.", confidence=0.6)
-    assert low["claim"]["review_status"] == "pending"
-    inferred = core.propose(ledger, text="Ari likes small towns.", kind="identity",
-                            origin="assistant_proposal", proposer="background_review", confidence=1.0)
-    assert inferred["claim"]["review_status"] == "pending"
-    assert inferred["claim"]["authority"] == "assistant"
+    assert fact["claim"]["authority"] == "owner" and fact["claim"]["reviewed_at"] is None
+    with pytest.raises(core.LedgerRejected, match="auto_needs_owner_words"):
+        core.propose(ledger, text="Ari likes small towns.", kind="identity", origin="assistant_proposal",
+                     proposer="background_review", confidence=1.0, auto=True)
+    with pytest.raises(core.LedgerRejected, match="quote_not_verified"):
+        _owner(ledger, verify, text="Ari lives in Brask.", auto=True, locator="hermes:cron1:3")
 
 
 def test_undo_auto_accept_restores_superseded(ledger, state_db):
     verify = StateDbVerifier(state_db)
     old = core.propose(ledger, text="Ari lives in Berlin.", kind="identity", origin="assistant_proposal",
-                       proposer="fg", subject_key="owner.city")["claim"]
-    core.accept(ledger, old["id"])
-    new = _owner(ledger, verify, subject_key="owner.city")
+                       proposer="fg", subject_key="owner.city", valid_from="2026-01-01")["claim"]
+    core.accept(ledger, old["id"])  # an earlier day than the owner's message: a value on the same day would be a tie
+    new = _owner(ledger, verify, subject_key="owner.city", auto=True)
     assert new["decision"] == "supersede_proposed" and new["auto_accepted"]
     assert core.get(ledger, old["id"])["valid_to"] is not None
     undone = core.undo_auto_accept(ledger, new["claim"]["id"])
@@ -183,7 +183,7 @@ def test_accepting_supersession_retires_old_value(ledger):
     core.accept(ledger, old["id"])
     new = core.propose(ledger, text="The build host is forge.", kind="environment",
                        origin="assistant_proposal", proposer="bg", subject_key="host")
-    assert new["decision"] == "supersede_proposed" and new["claim"]["supersedes"] == old["id"]
+    assert new["decision"] == "supersede_proposed" and new["claim"]["supersedes"] is None  # the key links them
     # Until reviewed, recall still serves the old accepted value, never the pending one.
     assert [h["id"] for h in core.recall(ledger, "build host")] == [old["id"]]
     core.accept(ledger, new["claim"]["id"])
@@ -290,6 +290,49 @@ def test_cli_round_trip(tmp_path, capsys):
     assert json.loads(capsys.readouterr().err) == {"error": "not_pending"}
 
 
+def test_cli_propose_takes_valid_from_and_auto(tmp_path, state_db, capsys):
+    from quoth.ledger.cli import main
+    db = str(tmp_path / "l.db")
+    base = ["--ledger", db, "propose", "--kind", "identity", "--origin", "owner_statement",
+            "--quote", "moved to Quendorf last spring", "--locator", "hermes:tg1:1",
+            "--state-db", str(state_db), "--subject-key", "city"]
+    assert main([*base, "--text", "Lives in Quendorf.", "--valid-from", "2026-03-01", "--auto"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["auto_accepted"] is True and out["claim"]["valid_from"] == "2026-03-01T00:00:00.000Z"
+    assert out["claim"]["review_status"] == "accepted" and out["claim"]["reviewed_at"] is None
+    # An earlier date arriving later is history; without --auto the claim waits.
+    assert main([*base, "--text", "Lived in Brask.", "--valid-from", "2025-01-01", "--auto"]) == 0
+    late = json.loads(capsys.readouterr().out)["claim"]
+    assert late["review_status"] == "accepted" and late["current"] is False and late["superseded_by"] == 1
+    assert main([*base, "--text", "Lives in Ostrava.", "--valid-from", "2026-05-01"]) == 0
+    assert json.loads(capsys.readouterr().out)["claim"]["review_status"] == "pending"
+    # --auto without the owner's verified words is refused, and a bad date too.
+    assert main(["--ledger", db, "propose", "--text", "x is y", "--kind", "taste",
+                 "--origin", "assistant_proposal", "--auto"]) == 3
+    assert json.loads(capsys.readouterr().err) == {"error": "auto_needs_owner_words"}
+    assert main([*base, "--text", "Has a boat.", "--valid-from", "last spring"]) == 3
+    assert json.loads(capsys.readouterr().err) == {"error": "valid_from_invalid"}
+
+
+def test_cli_propose_dates_a_citing_owner_statement_by_its_message(tmp_path, state_db, capsys):
+    # As the sidecar does: no --valid-from means when the cited message was written, so a statement
+    # from last year arriving after a newer value is history, never a replacement of it.
+    from quoth.ledger.cli import main
+    db = sqlite3.connect(state_db)
+    db.execute("INSERT INTO messages(id, session_id, role, active, timestamp, content, compacted)"
+               " VALUES (9, 'tg1', 'user', 1, 1765000000.0, '[Ari] I lived in Brask before.', 0)")
+    db.commit()
+    db.close()
+    base = ["--ledger", str(tmp_path / "l.db"), "propose", "--kind", "identity", "--origin", "owner_statement",
+            "--state-db", str(state_db), "--subject-key", "city", "--auto"]
+    assert main([*base, "--text", "Lives in Quendorf.", "--valid-from", "2026-03-01",
+                 "--quote", "moved to Quendorf last spring", "--locator", "hermes:tg1:1"]) == 0
+    capsys.readouterr()
+    assert main([*base, "--text", "Lived in Brask.", "--quote", "lived in Brask before", "--locator", "hermes:tg1:9"]) == 0
+    late = json.loads(capsys.readouterr().out)["claim"]
+    assert late["valid_from"] == "2025-12-06T05:46:40.000Z" and late["current"] is False and late["superseded_by"] == 1
+
+
 def test_cli_expire_dry_run_changes_nothing_and_defaults_to_quoth_home(tmp_path, monkeypatch, capsys):
     from quoth.ledger.cli import main
     monkeypatch.setenv("QUOTH_HOME", str(tmp_path / "home"))
@@ -352,7 +395,7 @@ def test_0004_migrates_stored_identity_values_in_place(tmp_path):
     path = tmp_path / "ledger.db"
     _old_ledger(path)
     conn = core.open_ledger(path)
-    assert [r[0] for r in conn.execute("SELECT version FROM ledger_migrations ORDER BY version")] == [1, 2, 3, 4]
+    assert [r[0] for r in conn.execute("SELECT version FROM ledger_migrations ORDER BY version")] == [1, 2, 3, 4, 5]
     rows = conn.execute("SELECT id, origin, proposer, supersedes, superseded_by FROM claims ORDER BY id").fetchall()
     assert [tuple(r) for r in rows] == [
         (1, "owner_statement", "foreground", None, 2), (2, "owner_statement", "owner", 1, None),
@@ -394,9 +437,19 @@ def test_0004_migrates_stored_identity_values_in_place(tmp_path):
     assert core.claim_events(conn, 3)[-1]["actor"] == "owner"
     conn.close()
     conn = core.open_ledger(path)  # reopening applies nothing again
-    assert conn.execute("SELECT count(*) FROM ledger_migrations").fetchone()[0] == 4
+    assert conn.execute("SELECT count(*) FROM ledger_migrations").fetchone()[0] == 5
     conn.close()
 
 
 def _by_id(conn):
     return lambda claim_id: core.get(conn, claim_id)
+
+
+def test_cli_records_an_owner_note_with_a_quote_as_pending(tmp_path, capsys):
+    # The CLI has no note snapshot to verify against: a quoted note proposal waits unverified, as before.
+    from quoth.ledger.cli import main
+    db = str(tmp_path / "l.db")
+    assert main(["--ledger", db, "propose", "--origin", "owner_note", "--kind", "taste", "--text", "Ari likes rain.",
+                 "--locator", "ME/Diary.md", "--quote", "I like rain"]) == 0
+    claim = json.loads(capsys.readouterr().out)["claim"]
+    assert claim["review_status"] == "pending"

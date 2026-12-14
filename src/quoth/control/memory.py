@@ -295,27 +295,14 @@ class MemoryViews:
 
     @staticmethod
     def _chain(conn, c: dict) -> list[dict]:
-        """Every claim linked by supersedes/superseded_by, oldest first (bounded, cycle-safe)."""
-        def brief(row):
-            return {"id": row["id"], "text": row["text"][:160], "kind": row["kind"],
-                    "review_status": row["review_status"], "current": row["current"]}
-        back, seen, step = [], {c["id"]}, c
-        while step.get("supersedes") and step["supersedes"] not in seen and len(back) < CHAIN_MAX:
-            step = ledger.get(conn, step["supersedes"])
-            if step is None:
-                break
-            seen.add(step["id"])
-            back.append(brief(step))
-        forward, step = [], c
-        while step.get("superseded_by") and step["superseded_by"] not in seen and len(forward) < CHAIN_MAX:
-            step = ledger.get(conn, step["superseded_by"])
-            if step is None:
-                break
-            seen.add(step["id"])
-            forward.append(brief(step))
-        if not back and not forward:
+        """The claims of its subject (`ledger.subject`) in date order, up to CHAIN_MAX each side."""
+        rows = ledger.subject(conn, c["id"])
+        if len(rows) < 2:
             return []
-        return [*reversed(back), {**brief(c), "self": True}, *forward]
+        at = next(i for i, row in enumerate(rows) if row["id"] == c["id"])
+        return [{"id": row["id"], "text": row["text"][:160], "kind": row["kind"], "review_status": row["review_status"],
+                 "current": row["current"], **({"self": True} if row["id"] == c["id"] else {})}
+                for row in rows[max(0, at - CHAIN_MAX):at + CHAIN_MAX + 1]]
 
     def queue(self) -> dict:
         if self._remote():
