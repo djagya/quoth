@@ -1,0 +1,399 @@
+"""The review card: unreviewed memories on one Telegram message, decided by button taps.
+
+Telegram is faked (no network): a PTB-shaped Application, bot, callback query and keyboard
+classes. The sidecar is real, over its Unix socket.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+from pathlib import Path
+import re
+import shutil
+import sys
+import tempfile
+import threading
+import types
+from types import SimpleNamespace
+
+import pytest
+
+from quoth import sidecar
+from quoth.ledger import core
+from test_sidecar import REPO, _load_plugin
+
+NOW = "2026-12-14T09:00:00.000Z"
+OWNER, STRANGER, CHAT = 42, 7, 555
+# Hermes core callback prefixes (plugins/platforms/telegram/adapter.py `_handle_callback_query`).
+CORE_PREFIXES = ("mp:", "mpg:", "mpv:", "mm:", "mc:", "mb", "mx", "mg:", "cp:", "gt:", "ea:", "pa:", "sc:",
+                 "cl:", "update_prompt:")
+
+
+# ------------------------------------------------------------------ fake Telegram
+
+class Button:
+    def __init__(self, text, callback_data):
+        self.text, self.callback_data = text, callback_data
+
+
+class Markup:
+    def __init__(self, inline_keyboard):
+        self.inline_keyboard = inline_keyboard
+
+
+class CallbackQueryHandler:
+    def __init__(self, callback, pattern=None):
+        self.callback, self.pattern = callback, pattern
+
+
+class Bot:
+    def __init__(self):
+        self.sent = []
+
+    async def send_message(self, *, chat_id, text, parse_mode, reply_markup):
+        self.sent.append(SimpleNamespace(chat_id=chat_id, text=text, parse_mode=parse_mode, markup=reply_markup))
+        return SimpleNamespace(message_id=100 + len(self.sent))
+
+
+class Application:
+    def __init__(self):
+        self.bot, self.handlers = Bot(), []
+
+    def add_handler(self, handler, group=0):
+        self.handlers.append((group, handler))
+
+
+class Query:
+    def __init__(self, data, user, message_id, chat=CHAT):
+        self.data, self.from_user = data, SimpleNamespace(id=user)
+        self.message = SimpleNamespace(chat_id=chat, message_id=message_id)
+        self.answers, self.edits = [], []
+
+    async def answer(self, text=None):
+        self.answers.append(text)
+
+    async def edit_message_text(self, *, text, parse_mode, reply_markup):
+        self.edits.append(SimpleNamespace(text=text, parse_mode=parse_mode, markup=reply_markup))
+
+
+def _fake_telegram(monkeypatch):
+    tg = types.ModuleType("telegram")
+    tg.InlineKeyboardButton, tg.InlineKeyboardMarkup = Button, Markup
+    ext = types.ModuleType("telegram.ext")
+    ext.CallbackQueryHandler = CallbackQueryHandler
+    tg.ext = ext
+    monkeypatch.setitem(sys.modules, "telegram", tg)
+    monkeypatch.setitem(sys.modules, "telegram.ext", ext)
+
+
+# ------------------------------------------------------------------ fixtures
+
+@pytest.fixture
+def app(tmp_path):
+    a = sidecar.Quoth(ledger_path=tmp_path / "ledger.db")
+    yield a
+    a.close()
+
+
+@pytest.fixture
+def socket_path(app):
+    short = Path(tempfile.mkdtemp(prefix="rc"))  # AF_UNIX paths are short on macOS
+    server = sidecar.SidecarServer(short / "s.sock", app)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    yield str(short / "s.sock")
+    server.shutdown()
+    server.server_close()
+    shutil.rmtree(short, ignore_errors=True)
+
+
+@pytest.fixture
+def loop():
+    lp = asyncio.new_event_loop()
+    thread = threading.Thread(target=lp.run_forever, daemon=True)
+    thread.start()
+    yield lp
+    lp.call_soon_threadsafe(lp.stop)
+    thread.join(5)
+    lp.close()
+
+
+class Ctx:
+    def __init__(self, with_telegram=True):
+        self.commands, self.factories = {}, []
+        if with_telegram:
+            self.register_telegram_handler = self.factories.append
+
+    def register_memory_provider(self, p):
+        pass
+
+    def register_command(self, name, handler, description, args_hint):
+        self.commands[name] = handler
+
+
+@pytest.fixture
+def wired(monkeypatch, socket_path, loop):
+    """The plugin registered on a Hermes with `register_telegram_handler`, its factory run by the
+    'adapter' on the gateway loop: (plugin, ctx, Application)."""
+    _fake_telegram(monkeypatch)
+    monkeypatch.setenv("QUOTH_SOCKET", socket_path)
+    plugin = _load_plugin(monkeypatch, REPO / "hermes_plugin" / "quoth")
+    ctx = Ctx()
+    plugin.register(ctx)
+    native = Application()
+
+    async def connect():  # the adapter calls factory(native, adapter) from connect(), on its loop
+        for factory in ctx.factories:
+            factory(native, SimpleNamespace(name="telegram"))
+    asyncio.run_coroutine_threadsafe(connect(), loop).result(5)
+    return plugin, ctx, native
+
+
+def _rc(plugin):
+    return sys.modules[plugin.__name__ + ".review_card"]
+
+
+def _source(user=OWNER, chat_type="dm"):
+    return SimpleNamespace(platform=SimpleNamespace(value="telegram"), chat_id=str(CHAT), user_id=str(user),
+                           chat_type=chat_type)
+
+
+def _memory(app, text, since, *, kind="identity", note=None):
+    """An auto-added (unreviewed) memory: from chat, or from a note when `note` is its path."""
+    with app.lock:
+        out = core.propose(app.conn, text=text, kind=kind, origin="owner_note" if note else "owner_statement",
+                           proposer="job", evidence_quote=f"my words: {text}", evidence_locator=note or "hermes:tg1:1",
+                           verifier=lambda loc, q: True, valid_from=since, auto=True, now=NOW)
+    assert out["auto_accepted"]
+    return out["claim"]["id"]
+
+
+def _open(ctx, user=OWNER, chat_type="dm"):
+    return ctx.commands["quoth"]("review", source=_source(user, chat_type))
+
+
+def _tap(loop, native, data, user=OWNER, message_id=None, chat=CHAT):
+    (_, handler), = native.handlers
+    query = Query(data, user, message_id if message_id is not None else 100 + len(native.bot.sent), chat)
+    asyncio.run_coroutine_threadsafe(handler.callback(SimpleNamespace(callback_query=query), None), loop).result(10)
+    assert len(query.answers) == 1  # every callback query is answered
+    return query
+
+
+def _buttons(markup):
+    return {b.text: b.callback_data for row in markup.inline_keyboard for b in row} if markup else {}
+
+
+def _events(app, cid):
+    with app.lock:
+        return core.claim_events(app.conn, cid, detail=True)
+
+
+def _state(app, cid):
+    with app.lock:
+        c = core.get(app.conn, cid)
+    return c["review_status"], c["reviewed_at"] is not None
+
+
+# ------------------------------------------------------------------ the owner's taps
+
+def test_owner_taps_keep_drop_skip_through_to_the_summary(app, wired, loop):
+    _, ctx, native = wired
+    a = _memory(app, "Lives in Quendorf.", "2026-03-01")
+    b = _memory(app, "Plays the cello.", "2026-11-02", kind="taste", note="ME/morning pages/2026-11-02.md")
+    c = _memory(app, "Drinks green tea.", "2026-12-10", kind="preference")
+    assert _open(ctx) is None  # posted: no text reply
+    (card,) = native.bot.sent
+    assert card.chat_id == str(CHAT) and card.parse_mode == "HTML"
+    head = card.text.splitlines()
+    assert head[0] == "<b>Memory review</b> · 3 of 3 left · 0 kept · 0 dropped"
+    assert head[1] == "Kinds: identity 1 · taste 1 · preference 1"
+    assert head[2] == "Sources: chat 2 · morning pages 1"
+    assert head[3] == "Dates: 2026-03-01 → 2026-12-10"
+    assert "<b>Lives in Quendorf.</b>" in card.text and "identity · since 2026-03-01" in card.text
+    assert "<i>“my words: Lives in Quendorf.”</i> (chat)" in card.text
+    keys = _buttons(card.markup)
+    assert list(keys) == ["Keep", "Drop", "Skip"]  # no Undo before the first tap
+
+    q = _tap(loop, native, keys["Keep"])
+    assert q.answers == [None] and len(q.edits) == 1
+    assert _state(app, a) == ("accepted", True)
+    kept = [e for e in _events(app, a) if e["action"] == "reviewed"]
+    assert len(kept) == 1 and re.fullmatch(r"tap:[0-9a-f]{12}:1", kept[0]["detail"]["batch"])
+    view = q.edits[0]
+    assert view.text.startswith("<b>Memory review</b> · 2 of 3 left · 1 kept · 0 dropped")
+    assert "<b>Plays the cello.</b>" in view.text and "(ME/morning pages/2026-11-02.md)" in view.text
+
+    q = _tap(loop, native, _buttons(view.markup)["Drop"])
+    assert _state(app, b) == ("rejected", True)
+    assert any(e["action"] == "rejected" and e["detail"].get("was_auto") for e in _events(app, b))
+    view = q.edits[0]
+    assert "<b>Drinks green tea.</b>" in view.text and list(_buttons(view.markup)) == ["Keep", "Drop", "Skip", "Undo"]
+
+    q = _tap(loop, native, _buttons(view.markup)["Skip"])  # the last memory
+    assert _state(app, c) == ("accepted", False)  # still unreviewed
+    summary = q.edits[0]
+    assert summary.text == ("<b>Memory review done</b>\n1 kept · 1 dropped · 1 skipped\n"
+                            "1 still unreviewed. /quoth review shows them again.")
+    assert list(_buttons(summary.markup)) == ["Undo"]
+    assert len(native.bot.sent) == 1  # one message, edited in place
+
+
+def test_nothing_to_review_posts_no_card(app, wired):
+    _, ctx, native = wired
+    assert _open(ctx).startswith("Nothing to review") and native.bot.sent == []
+
+
+# ------------------------------------------------------------------ refusals change nothing
+
+def test_a_tap_from_anyone_else_changes_nothing(app, wired, loop):
+    _, ctx, native = wired
+    a = _memory(app, "Lives in Quendorf.", "2026-03-01")
+    _open(ctx)
+    keep = _buttons(native.bot.sent[0].markup)["Keep"]
+    q = _tap(loop, native, keep, user=STRANGER)
+    assert q.answers == ["Only the person who opened this review can use it."] and q.edits == []
+    assert _state(app, a) == ("accepted", False)
+    assert _tap(loop, native, keep).edits  # the owner's own tap still works
+
+
+def test_a_tap_on_a_closed_card_changes_nothing(app, wired, loop):
+    _, ctx, native = wired
+    a = _memory(app, "Lives in Quendorf.", "2026-03-01")
+    _open(ctx)
+    old = _buttons(native.bot.sent[0].markup)["Keep"]
+    _open(ctx)  # a newer card closes the older one
+    q = _tap(loop, native, old, message_id=101)
+    assert q.answers == ["This card is closed. Send /quoth review for a new one."] and q.edits == []
+    forged = old.replace(old.split(":")[1], "0" * 12)
+    assert _tap(loop, native, forged, message_id=102).answers[0].startswith("This card is closed")
+    new = _buttons(native.bot.sent[1].markup)["Keep"]
+    assert _tap(loop, native, new, message_id=101).answers[0].startswith("This card is closed")  # wrong message
+    assert _state(app, a) == ("accepted", False)
+
+
+def test_a_double_tap_decides_once(app, wired, loop):
+    _, ctx, native = wired
+    a = _memory(app, "Lives in Quendorf.", "2026-03-01")
+    b = _memory(app, "Plays the cello.", "2026-11-02")
+    _open(ctx)
+    drop = _buttons(native.bot.sent[0].markup)["Drop"]
+    assert _tap(loop, native, drop).edits
+    q = _tap(loop, native, drop)
+    assert q.answers == ["Already done."] and q.edits == []
+    assert _state(app, a) == ("rejected", True) and _state(app, b) == ("accepted", False)
+    assert sum(e["action"] == "rejected" for e in _events(app, a)) == 1
+
+
+def test_undo_reverses_the_last_tap(app, wired, loop):
+    _, ctx, native = wired
+    a = _memory(app, "Lives in Quendorf.", "2026-03-01")
+    b = _memory(app, "Plays the cello.", "2026-11-02")
+    _open(ctx)
+    view = _tap(loop, native, _buttons(native.bot.sent[0].markup)["Keep"]).edits[0]
+    view = _tap(loop, native, _buttons(view.markup)["Skip"]).edits[0]
+    assert view.text.startswith("<b>Memory review done</b>")
+    view = _tap(loop, native, _buttons(view.markup)["Undo"]).edits[0]  # the skip: b is back
+    assert "<b>Plays the cello.</b>" in view.text
+    view = _tap(loop, native, _buttons(view.markup)["Undo"]).edits[0]  # the keep: a is unreviewed again
+    assert "<b>Lives in Quendorf.</b>" in view.text
+    assert view.text.startswith("<b>Memory review</b> · 2 of 2 left · 0 kept · 0 dropped")
+    assert _state(app, a) == ("accepted", False) and _state(app, b) == ("accepted", False)
+    undone = [e for e in _events(app, a) if e["action"] == "review_undone"]
+    assert len(undone) == 1 and undone[0]["detail"]["undo_of"].endswith(":1")
+    assert undone[0]["detail"]["via"].startswith("tap:")
+    assert list(_buttons(view.markup)) == ["Keep", "Drop", "Skip"]
+
+
+# ------------------------------------------------------------------ the sidecar's tap approval
+
+def _review(app, **body):
+    return app.review({"context": "primary", **body})
+
+
+def test_a_tap_approves_one_unreviewed_memory_once(app):
+    auto = _memory(app, "Lives in Quendorf.", "2026-03-01")
+    with app.lock:
+        pending = core.propose(app.conn, text="Ari likes rain.", kind="taste", origin="assistant_proposal",
+                               proposer="assistant", now=NOW)["claim"]["id"]
+    tap = "tap:0123456789ab:1"
+    for body, code in (({"action": "accept", "ids": [auto], "tap": "tap:XYZ:1"}, "invalid_tap"),
+                       ({"action": "edit", "ids": [auto], "tap": tap, "text": "x"}, "tap_not_for_action"),
+                       ({"action": "accept", "ids": [auto, pending], "tap": tap}, "tap_not_for_action"),
+                       ({"action": "undo", "tap": tap, "undo_of": "tap:ba9876543210:1"}, "invalid_undo_of"),
+                       ({"action": "undo", "tap": tap, "undo_of": "hermes:tg1:5"}, "invalid_undo_of")):
+        with pytest.raises(sidecar.SidecarError) as err:
+            _review(app, **body)
+        assert err.value.code == code
+    out = _review(app, action="accept", ids=[pending], tap=tap)  # a tap never accepts a pending claim
+    assert out["results"] == [] and out["errors"] == [{"id": pending, "error": "not_unreviewed"}]
+    assert _state(app, pending) == ("pending", False)
+    out = _review(app, action="accept", ids=[auto], tap="tap:0123456789ab:2")
+    assert [r["id"] for r in out["results"]] == [auto] and out["approval_locator"] == "tap:0123456789ab:2"
+    with app.lock:
+        assert core.get(app.conn, auto)["review_note"] == "approved via tap:0123456789ab:2"
+    with pytest.raises(sidecar.SidecarError) as err:
+        _review(app, action="reject", ids=[auto], tap="tap:0123456789ab:2")
+    assert err.value.code == "tap_spent"
+
+
+def test_model_tools_cannot_send_a_tap(app, socket_path, monkeypatch):
+    plugin = _load_plugin(monkeypatch, REPO / "hermes_plugin" / "quoth")
+    provider = plugin.QuothMemoryProvider(socket_path)
+    provider._client = plugin.SidecarClient(socket_path)
+    a = _memory(app, "Lives in Quendorf.", "2026-03-01")
+    out = json.loads(provider.handle_tool_call("review_claims", {
+        "action": "accept", "ids": [a], "tap": "tap:0123456789ab:1"}))
+    assert out == {"ok": False, "error": "approval_quote_required"}
+    assert _state(app, a) == ("accepted", False)
+
+
+# ------------------------------------------------------------------ Hermes contract
+
+def test_register_telegram_handler_contract(app, wired):
+    """Hermes fork: `ctx.register_telegram_handler(factory)`; the adapter calls `factory(native,
+    adapter)` at connect, and PTB runs the first matching handler, so ours is scoped by pattern."""
+    plugin, ctx, native = wired
+    assert ctx.factories == [plugin.REVIEW_CARDS.factory]
+    ((group, handler),) = native.handlers
+    assert group == 0 and isinstance(handler, CallbackQueryHandler) and handler.pattern
+    for prefix in CORE_PREFIXES:
+        assert not re.match(handler.pattern, prefix + "x")  # core button flows stay untouched
+    _memory(app, "x" * 600, "2026-03-01")
+    _open(ctx)
+    for data in _buttons(native.bot.sent[0].markup).values():
+        assert re.match(handler.pattern, data) and len(data.encode()) <= 64
+
+
+def test_the_plugin_loads_without_the_telegram_api(app, socket_path, monkeypatch):
+    monkeypatch.delitem(sys.modules, "telegram", raising=False)
+    monkeypatch.setenv("QUOTH_SOCKET", socket_path)
+    plugin = _load_plugin(monkeypatch, REPO / "hermes_plugin" / "quoth")
+    ctx = Ctx(with_telegram=False)
+    plugin.register(ctx)
+    _memory(app, "Lives in Quendorf.", "2026-03-01")
+    review = ctx.commands["quoth"]
+    assert review("review", source=_source()) == _rc(plugin).IN_TEXT  # no card: review in text
+    assert review("review") == _rc(plugin).IN_TEXT  # an older Hermes passes no source
+    assert "/quoth review" in review("")  # the other views work as before
+    assert "telegram" not in sys.modules
+
+
+def test_no_card_outside_a_private_chat(app, wired):
+    plugin, ctx, native = wired
+    _memory(app, "Lives in Quendorf.", "2026-03-01")
+    assert _open(ctx, chat_type="group") == _rc(plugin).IN_TEXT and native.bot.sent == []
+
+
+def test_the_card_fits_one_telegram_message_and_escapes_html(app, wired):
+    plugin, ctx, native = wired
+    cards = plugin.REVIEW_CARDS
+    card = _rc(plugin).Card("0123456789ab", str(CHAT), str(OWNER))
+    data = {"unreviewed": 9999, "by_kind": {k: 999 for k in plugin.KINDS},
+            "by_source": {f"folder {'x' * 200} {n}": 9 for n in range(40)},
+            "dates": ["2026-01-01", "2026-12-31"],
+            "item": {"id": 123456789, "text": "<b>&" + "y" * 600, "kind": "identity", "since": "2026-01-01",
+                     "until": "2026-06-01", "replaced_by": 987654321, "quote": "<i>" + "q" * 500,
+                     "source": "notes", "locator": "N/" + "z" * 500 + ".md"}}
+    text, _ = cards._render(card, data)
+    assert len(text) <= 4096 and "&lt;b&gt;&amp;" in text and "&lt;i&gt;" in text and "other 315" in text
