@@ -68,10 +68,11 @@ rewritten from it after every change (accept, drop, edit, undo):
   kept by each of its wordings (the pending one an edit reworded too): last (the newest of the
   day) when it names one of them in `supersedes`, its first wording states no date (the clock
   dates it, so it is the newest) or the day's last value was forgotten; otherwise first, under
-  the value that stands. Nothing later re-decides it: dropping or undoing a later value,
+  the value that stands. The day's values it is filed against include ones an undo returned to
+  review (they hold their place). Nothing later re-decides it: dropping or undoing a later value,
   forgetting the one that stood, or accepting a value again after an undo never lets arrival
   order pick between two values of one day. Opening a ledger also files accepted rows a
-  rolled-back release wrote without a place (the current value last).
+  rolled-back release wrote without a place (one nothing replaced, the current or a forgotten one, last).
 
 So for facts with their own dates, the order in which they arrive, are accepted, dropped or
 undone does not matter: a backfill of old notes after today's chat leaves today's value current

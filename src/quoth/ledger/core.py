@@ -465,15 +465,16 @@ def _place(conn, claim_id) -> None:
             row = by_id.get(row["supersedes"]) if row["proposer"] == "review_edit" else None
 
     day = _day(me["valid_from"])
-    mine = {w["id"] for w in wordings(me)}
-    by_place = {row["day_place"] or 0: row for start, first, row in values if first != claim_id and _day(start) == day}
-    for row in sorted(rows, key=lambda r: r["id"]):  # a value an undo returned to review holds its place too
-        if (row["review_status"] == "pending" and row["day_place"] is not None and _day(row["valid_from"]) == day
-                and row["id"] not in mine and row["day_place"] not in by_place):
-            by_place[row["day_place"]] = row
-    mates = [by_place[place] for place in sorted(by_place)]
-    named = {w["supersedes"] for w in wordings(me)}
     *_, said = wordings(me)  # no date stated is judged on the first wording: an edit stamps a new recorded_at
+    mates = {first: row for start, first, row in values if first != claim_id and _day(start) == day}
+    held = {first for _, first, _ in values}
+    for row in sorted(rows, key=lambda r: r["id"]):  # a value an undo returned to review holds its place: a mate too
+        *_, root = wordings(row)
+        if (row["review_status"] == "pending" and row["day_place"] is not None and _day(row["valid_from"]) == day
+                and root["id"] not in held):
+            mates[root["id"]] = row  # the newest wording
+    mates = [row for _, row in sorted(mates.items(), key=lambda m: (m[1]["day_place"] or 0, m[0]))]
+    named = {w["supersedes"] for w in wordings(me)}
     last = (said["valid_from"] in (None, said["recorded_at"]) or not mates or mates[-1]["forgotten"]
             or any(w["id"] in named for m in mates for w in wordings(m)))
     places = [r["day_place"] for r in rows if r["id"] != claim_id and r["day_place"] is not None

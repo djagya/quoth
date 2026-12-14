@@ -66,7 +66,7 @@ class Walk:
         # date, what the owner forgot, and the owner's filing of a day's values: `over` holds (a, b) when
         # value a was filed over value b of its day (`file`, once, when its first wording was accepted).
         self.sup, self.edit_of, self.date, self.undated, self.forgotten = {}, {}, {}, set(), set()
-        self.over, self.filed = set(), set()
+        self.over, self.filed = set(), {}  # filed: value -> the order the owner filed them in
 
     def now(self):
         self.clock += timedelta(hours=1)
@@ -116,7 +116,7 @@ class Walk:
                 for hi in stood[i + 1:]:
                     if self.date[lo][:10] == self.date[hi][:10]:
                         self.over.add((self.root(hi), self.root(lo)))
-                self.filed.add(self.root(lo))
+                self.filed.setdefault(self.root(lo), len(self.filed))
 
     # ------------------------------------------------------------ the job
     def propose(self, rows, sup, day=False, key=False):
@@ -254,10 +254,15 @@ class Walk:
     def check_order(self, by_id, values, current):
         """The newest day's value that no other value of its day was filed over is current (unless the owner
         forgot it), and the past ones are listed newest first: by day, and no value before one it was filed
-        over. Judged from the owner's filing (`over`), never from arrival or from how the ledger numbers it."""
+        over. Two values never filed against each other (subjects joined later): the undated newest stands.
+        Judged from the owner's filing (`over`), never from arrival or from how the ledger numbers it."""
         day = max(self.date[c][:10] for c in values)
         top = [c for c in values if self.date[c][:10] == day]
         tops = [c for c in top if not any(self.beats(o, self.root(c)) for o in map(self.root, top))]
+        if len(tops) > 1:  # never filed against each other (values of subjects the owner's links joined later):
+            tops.sort(key=lambda c: self.filed[self.root(c)])  # the owner's actions imply the undated newest;
+            undated = [c for c in tops if any(w in self.undated for w in self.wordings(c))]  # else any may stand
+            tops = undated[-1:] or tops
         want = [c for c in tops if c not in self.forgotten]
         assert set(current) <= set(want) and (len(tops) > 1 or len(current) == len(want)), \
             ("the newest value of a subject is not the current one", values, tops, current)
@@ -290,19 +295,21 @@ class Walk:
         return list(self.wordings(cid))[-1]
 
     def file(self, cid):
-        """The owner's (or auto's) accept of `cid` files its value once among its day's values: over all of
-        them when it was proposed with no date (any wording), names one of them (`replaces`, through any
-        wording), or the day's top value was forgotten; else under all of them. Never filed again."""
+        """The owner's (or auto's) accept of `cid` files its value once among its day's values, the ones
+        accepted and the ones an undo returned to review (they were filed): over all of them when it was
+        proposed with no date (any wording), names one of them (`replaces`, through any wording), or the
+        day's top value was forgotten; else under all of them. Never filed again."""
         by_id = {r["id"]: r for r in _rows(self.conn)}
         reworded = {old for e, old in self.edit_of.items() if by_id[e]["review_status"] == "accepted"}
         members = next(m for m in self.subjects(by_id, reworded) if cid in m)
         value = self.root(cid)
         if by_id[cid]["review_status"] != "accepted" or value in self.filed:
             return
-        self.filed.add(value)
+        self.filed[value] = len(self.filed)
         day = self.date[cid][:10]
-        mates = [c for c in members if by_id[c]["review_status"] == "accepted" and c not in reworded
-                 and self.date[c][:10] == day and self.root(c) != value]
+        mates = [c for c in members if self.date[c][:10] == day and self.root(c) != value
+                 and (by_id[c]["review_status"] == "accepted" and c not in reworded
+                      or by_id[c]["review_status"] == "pending" and self.root(c) in self.filed)]
         named = set(self.replaces(cid))
         mate_roots = {self.root(m) for m in mates}
         above = (any(w in self.undated for w in self.wordings(cid)) or not mates
