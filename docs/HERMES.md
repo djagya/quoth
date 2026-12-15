@@ -201,7 +201,8 @@ id, and `offset` counts the range's rows, copies included. A quote copied from a
 message's text with its `locator` passes `propose_claim`'s check. With `locator` alone
 (`hermes:<session>:<message>`) it returns that one owner's message whole, never cut:
 `{messages: [{locator, timestamp, text, truncated: false, cited_by}]}`, redacted as the list is
-(`404 message_not_found` when the locator is not an owner's message the list would show); a long
+(`404 message_not_found` when the locator is not an owner's message the list would show, nor a
+copy of one: a copy's locator reads the same message); a long
 message (a voice-note transcript) is read in full this way. Each message, listed or read whole, has
 `cited_by`: the memories already taken from it, those claims that cite its locator, or any copy's, as their evidence
 and still stand: pending, or accepted as the current value or a past one (`{id, text, kind,

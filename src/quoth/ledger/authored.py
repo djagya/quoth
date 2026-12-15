@@ -378,6 +378,11 @@ def _content(db: sqlite3.Connection, message_id: int) -> str | None:
     return db.execute("SELECT content FROM messages WHERE id = ?", (message_id,)).fetchone()[0]
 
 
+def _listable(locator: str, content: str | None, source: str) -> str | None:
+    """The authored text `owner_messages` lists for this row, or None when the row is not listed."""
+    return _authored(content, source) if LOCATOR_RE.fullmatch(locator) else None
+
+
 def owner_messages(state_db: str | Path, since: float, until: float, *, limit: int, offset: int = 0) -> dict:
     """The owner's messages written in [since, until) (epoch seconds), oldest first, a page at a time.
 
@@ -404,9 +409,11 @@ def owner_messages(state_db: str | Path, since: float, until: float, *, limit: i
                     break
                 first_group, group_ts, group = group_ts is None, ts, {}
                 if offset and first_group:  # the page starts inside a timestamp: earlier rows of it may be first copies
-                    for earlier, _, _, earlier_source in _user_rows(db, "m.timestamp = ? AND m.id < ?", (ts, message_id)):
+                    for earlier, earlier_session, _, earlier_source in _user_rows(
+                            db, "m.timestamp = ? AND m.id < ?", (ts, message_id)):
                         earlier_content = _content(db, earlier)
-                        if earlier_content not in group and _authored(earlier_content, str(earlier_source)) is not None:
+                        if earlier_content not in group and _listable(
+                                f"hermes:{earlier_session}:{earlier}", earlier_content, str(earlier_source)) is not None:
                             group[earlier_content] = None
             locator, content = f"hermes:{session_id}:{message_id}", _content(db, message_id)
             if content in group:
@@ -414,8 +421,8 @@ def owner_messages(state_db: str | Path, since: float, until: float, *, limit: i
                     group[content]["copies"].append(locator)
                 position += 1
                 continue
-            text = _authored(content, str(source))
-            if text is None or not LOCATOR_RE.fullmatch(locator):
+            text = _listable(locator, content, str(source))
+            if text is None:
                 position += 1
                 continue
             if next_offset is not None:

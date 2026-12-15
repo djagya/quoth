@@ -1539,6 +1539,16 @@ def test_a_page_starting_inside_a_group_of_one_timestamp_skips_copies_of_an_earl
     assert [m["locator"] for m in page["messages"]] == expected and page["next_offset"] is None
 
 
+def test_an_unlisted_earlier_row_does_not_hide_the_first_listed_copy(app):
+    # An earlier row with alpha's words in a session whose id no locator can name is never listed: the
+    # tg3 row after it is the first listed copy, on any page (Opus r1, Low 1).
+    _add_rows(app, [(201, "bad sess", DAY0 + 10, ALPHA), (202, "tg3", DAY0 + 10, ALPHA), (203, "tg3", DAY0 + 20, GAMMA)],
+              sessions=("bad sess", "tg3"))
+    assert _pages(app, 1) == [["hermes:tg3:202"], ["hermes:tg3:203"]]
+    assert [m["locator"] for m in app.owner_messages({**DAY, "offset": 1})["messages"]] == [
+        "hermes:tg3:202", "hermes:tg3:203"]
+
+
 def test_a_claim_on_the_newest_copy_is_cited_by_the_listed_copy_and_the_whole_read(copies):
     newest = _propose(copies, text="Ari keeps bees on the north terrace.", quote="keep bees on the north terrace",
                       locator="hermes:tg4:105", auto=True)["claim"]["id"]
