@@ -3,7 +3,7 @@
 Notable changes, newest first. Versions follow `version` in `pyproject.toml`; releases are
 the `v*` tags.
 
-## Unreleased
+## 0.20.3 — owner_messages lists each message once and stops sorting message text
 
 No ledger migration and no index-contract file changed. Restart the sidecar.
 
