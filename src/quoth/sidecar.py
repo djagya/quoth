@@ -1481,7 +1481,7 @@ class Quoth:
         times, UTC; `until` defaults to a day after `since`), oldest first, a page at a time, read
         from state.db with the quote check's rules (`authored.owner_messages`): each locator with
         a quote from its text passes `propose_claim`'s quote check. With `locator`, that one message, whole.
-        Each message lists the claims already taken from it that still stand (`cited_by`)."""
+        Each message lists the claims already taken from it, or from any copy of it, that still stand (`cited_by`)."""
         if self.state_db is None:
             raise SidecarError("state_db_unconfigured", 503)
         if locator := _opt_str(body, "locator"):  # an empty one is no locator: the date range
@@ -1499,10 +1499,14 @@ class Quoth:
                 **result, "messages": self._cited(result["messages"])}
 
     def _cited(self, messages: list[dict]) -> list[dict]:
-        """Each message with `cited_by`: the claims taken from it that still stand: pending, or accepted current or past (one ledger query for the page)."""
+        """Each message with `cited_by`: the claims taken from it or from any copy of it (`copies`, dropped here) that
+        still stand: pending, or accepted current or past (one ledger query for the page), oldest first."""
         with self.lock:
-            cited = ledger.cited_by(self.conn, [m["locator"] for m in messages])
-        return [m | {"cited_by": cited[m["locator"]]} for m in messages]
+            cited = ledger.cited_by(self.conn, [loc for m in messages for loc in m["copies"]])
+        return [{k: v for k, v in m.items() if k != "copies"}
+                | {"cited_by": sorted({c["id"]: c for loc in m["copies"] for c in cited[loc]}.values(),
+                                      key=lambda c: c["id"])}
+                for m in messages]
 
     def _submit_lanes(self, query: str, session_id: str, k_candidates: int = 0) -> list:
         return [(lane, lane.submit(query, session_id, k_candidates)) for lane in self._lanes()]
