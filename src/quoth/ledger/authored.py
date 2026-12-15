@@ -290,18 +290,23 @@ def injected_sql(db: sqlite3.Connection, alias: str = "m") -> str | None:
     return f" AND COALESCE({alias}.display_kind, '') IN ({kinds})"
 
 
+def _user_message(db: sqlite3.Connection, session_id: str, message_id: int):
+    """(content, timestamp, source) of one primary user message, or None if not eligible."""
+    return db.execute(
+        "SELECT m.content, m.timestamp, s.source FROM messages m JOIN sessions s ON s.id = m.session_id"
+        " WHERE m.id = ? AND m.session_id = ? AND m.role = 'user'"
+        " AND (m.active = 1 OR m.compacted = 1)" + not_injected_sql(db),
+        (message_id, session_id)).fetchone()
+
+
 def authored_text(state_db: str | Path, session_id: str, message_id: int) -> str | None:
     """owner-authored payload of one primary user message, or None if not eligible."""
     db = sqlite3.connect(f"file:{Path(state_db).resolve()}?mode=ro", uri=True)
     try:
-        row = db.execute(
-            "SELECT m.content, s.source FROM messages m JOIN sessions s ON s.id = m.session_id"
-            " WHERE m.id = ? AND m.session_id = ? AND m.role = 'user'"
-            " AND (m.active = 1 OR m.compacted = 1)" + not_injected_sql(db),
-            (message_id, session_id)).fetchone()
+        row = _user_message(db, session_id, message_id)
     finally:
         db.close()
-    return None if row is None else _authored(row[0], str(row[1]))
+    return None if row is None else _authored(row[0], str(row[2]))
 
 
 def _authored(content: str | None, source: str) -> str | None:
@@ -360,38 +365,77 @@ def _utc(ts: float) -> str:
 MAX_LISTED_CHARS = 4000  # text per listed message
 
 
+def _user_rows(db: sqlite3.Connection, bounds: str, params: tuple, tail: str = "", tail_params: tuple = ()):
+    """(id, session_id, timestamp, source) of the user rows within `bounds`, by (timestamp, id), without their text:
+    sessions first, so SQLite reaches messages through a (session_id, timestamp) index and sorts only these columns."""
+    return db.execute(
+        "SELECT m.id, m.session_id, m.timestamp, s.source FROM sessions s CROSS JOIN messages m ON m.session_id = s.id"
+        " WHERE m.role = 'user' AND (m.active = 1 OR m.compacted = 1) AND " + bounds + not_injected_sql(db)
+        + " ORDER BY m.timestamp, m.id" + tail, params + tail_params)
+
+
+def _content(db: sqlite3.Connection, message_id: int) -> str | None:
+    return db.execute("SELECT content FROM messages WHERE id = ?", (message_id,)).fetchone()[0]
+
+
+def _listable(locator: str, content: str | None, source: str) -> str | None:
+    """The authored text `owner_messages` lists for this row, or None when the row is not listed."""
+    return _authored(content, source) if LOCATOR_RE.fullmatch(locator) else None
+
+
 def owner_messages(state_db: str | Path, since: float, until: float, *, limit: int, offset: int = 0) -> dict:
     """The owner's messages written in [since, until) (epoch seconds), oldest first, a page at a time.
 
-    {messages: [{locator, timestamp, text}], next_offset}: what `authored_text` accepts (a user
+    {messages: [{locator, timestamp, text, copies}], next_offset}: what `authored_text` accepts (a user
     turn of a primary chat, never injected, synthetic or runtime text), each with its authored
-    payload, so a locator with a quote from its text verifies. Short and repeated messages count.
-    Credentials are redacted as `episode_search` does (a quote copied from redacted text does not verify).
-    Text over MAX_LISTED_CHARS is cut (`truncated`; `owner_message` reads it whole). `offset` is a position in the day's user
-    rows, not a count of messages: pass `next_offset` back for the next page. SQLite skips to
-    it and the page stops at `limit` messages; `next_offset` is None when no more remain.
+    payload, so a locator with a quote from its text verifies. Short messages count; rows with one
+    timestamp and one content (copies a compaction kept) are one message: the lowest id is listed and
+    `copies` holds every copy's locator, the listed one first. Credentials are redacted as
+    `episode_search` does (a quote copied from redacted text does not verify).
+    Text over MAX_LISTED_CHARS is cut (`truncated`; `owner_message` reads it whole). `offset` is a position in the
+    range's user rows, copies included, not a count of messages: pass `next_offset` back for the next page.
+    The rows are listed without their text, which is read only for the rows a page walks; the page stops at
+    `limit` messages; `next_offset` is None when no more remain.
     """
     from ..episodes import _redact  # the one redaction list; episodes imports this module
     db = sqlite3.connect(f"file:{Path(state_db).resolve()}?mode=ro", uri=True)
     try:
-        rows = db.execute(
-            "SELECT m.id, m.session_id, m.timestamp, m.content, s.source FROM messages m"
-            " JOIN sessions s ON s.id = m.session_id WHERE m.role = 'user' AND (m.active = 1 OR m.compacted = 1)"
-            " AND m.timestamp >= ? AND m.timestamp < ?" + not_injected_sql(db)
-            + " ORDER BY m.timestamp, m.id LIMIT -1 OFFSET ?", (since, until, offset))
+        rows = _user_rows(db, "m.timestamp >= ? AND m.timestamp < ?", (since, until), " LIMIT -1 OFFSET ?", (offset,))
         listed, position, next_offset = [], offset, None
-        for message_id, session_id, ts, content, source in rows:
-            locator, text = f"hermes:{session_id}:{message_id}", _authored(content, str(source))
-            if text is None or not LOCATOR_RE.fullmatch(locator):
+        group_ts, group = None, {}  # one timestamp's messages seen: content -> its listed item (None: listed earlier)
+        for message_id, session_id, ts, source in rows:
+            if ts != group_ts:
+                if next_offset is not None:  # past the page; only the last message's copies of its timestamp are left
+                    break
+                first_group, group_ts, group = group_ts is None, ts, {}
+                if offset and first_group:  # the page starts inside a timestamp: earlier rows of it may be first copies
+                    for earlier, earlier_session, _, earlier_source in _user_rows(
+                            db, "m.timestamp = ? AND m.id < ?", (ts, message_id)):
+                        earlier_content = _content(db, earlier)
+                        if earlier_content not in group and _listable(
+                                f"hermes:{earlier_session}:{earlier}", earlier_content, str(earlier_source)) is not None:
+                            group[earlier_content] = None
+            locator, content = f"hermes:{session_id}:{message_id}", _content(db, message_id)
+            if content in group:
+                if group[content] is not None:
+                    group[content]["copies"].append(locator)
                 position += 1
+                continue
+            text = _listable(locator, content, str(source))
+            if text is None:
+                position += 1
+                continue
+            if next_offset is not None:
                 continue
             if len(listed) == limit:  # one more message exists past this page
                 next_offset = position
-                break
+                continue
             position += 1
             text = _redact(text)[0]
             item = {"locator": locator, "timestamp": _utc(ts), "text": text[:MAX_LISTED_CHARS]}
-            listed.append(item | ({"truncated": True} if len(text) > MAX_LISTED_CHARS else {}))
+            item |= {"truncated": True} if len(text) > MAX_LISTED_CHARS else {}
+            listed.append(item | {"copies": [locator]})
+            group[content] = listed[-1]
     finally:
         db.close()
     return {"messages": listed, "next_offset": next_offset}
@@ -399,14 +443,24 @@ def owner_messages(state_db: str | Path, since: float, until: float, *, limit: i
 
 def owner_message(state_db: str | Path, locator: str) -> dict | None:
     """The owner's message at `locator` as `owner_messages` lists it, but whole (never cut), or None when it is
-    not one: a long message (a voice-note transcript) is read in full this way."""
+    not one: a long message (a voice-note transcript) is read in full this way. `copies` holds the locators of
+    every row with its timestamp and content, `locator` first."""
     from ..episodes import _redact
     match = LOCATOR_RE.fullmatch(locator or "")
-    text = match and authored_text(state_db, match["session"], int(match["message"]))
-    if not text:
+    if match is None:
         return None
-    return {"locator": locator, "timestamp": message_time(state_db, locator), "text": _redact(text)[0],
-            "truncated": False}
+    db = sqlite3.connect(f"file:{Path(state_db).resolve()}?mode=ro", uri=True)
+    try:
+        row = _user_message(db, match["session"], int(match["message"]))
+        text = row and _authored(row[0], str(row[2]))
+        if not text:
+            return None
+        copies = [f"hermes:{sid}:{mid}" for mid, sid, _, _ in _user_rows(db, "m.timestamp = ?", (row[1],))
+                  if f"hermes:{sid}:{mid}" != locator and _content(db, mid) == row[0]]
+    finally:
+        db.close()
+    return {"locator": locator, "timestamp": _utc(row[1]), "text": _redact(text)[0], "truncated": False,
+            "copies": [locator, *copies]}
 
 
 def find_authored(state_db: str | Path, session_id: str, quote: str, scan: int = 200) -> str | None:
