@@ -15,13 +15,14 @@ import pytest
 
 from quoth import episodes as ep
 from quoth import relevance, scopes, sidecar
+from quoth.ledger import authored as ep_authored
 from quoth.db import open_db
 from quoth.embed.backends import get_embedder
 from quoth.embed.store import embed_chunks
 from quoth.evidence_service import ReadOnlyEvidence
 from quoth.ingest import ingest_vault
 from quoth.ledger import core
-from quoth.ledger.authored import StateDbVerifier, message_time
+from quoth.ledger.authored import StateDbVerifier, _authored, message_time, not_injected_sql
 from quoth.ledger.compile import compile_core
 from quoth.control.memory import MemoryViews
 from quoth.refresh import sha
@@ -1475,6 +1476,152 @@ def test_an_empty_locator_is_no_locator_for_owner_messages(app):
     assert app.owner_messages({"locator": "", **day}) == app.owner_messages(day)
     with pytest.raises(sidecar.SidecarError, match="since_required"):
         app.owner_messages({"locator": ""})
+
+
+# ------------------------------------------------------------------ one message once: copies a compaction kept
+
+DAY0 = 1_766_188_800.0  # 2025-12-20T00:00Z
+DAY = {"since": "2025-12-20", "until": "2025-12-21"}
+ALPHA, BETA, GAMMA = ("[Ari] I keep bees on the north terrace.", "[Ari] I keep bees on the south terrace.",
+                      "[Ari] I repaired the garden gate yesterday.")
+COPY_ROWS = [  # alpha: 3 copies in tg3 + 1 in tg4, with beta (same timestamp, other words) between them
+    (101, "tg3", DAY0 + 10, ALPHA), (102, "tg3", DAY0 + 10, BETA), (103, "tg3", DAY0 + 10, ALPHA),
+    (104, "tg3", DAY0 + 10, ALPHA), (105, "tg4", DAY0 + 10, ALPHA), (106, "tg3", DAY0 + 20, GAMMA)]
+
+
+def _add_rows(app, rows, sessions=("tg3", "tg4")):
+    db = sqlite3.connect(app.state_db)
+    db.executemany("INSERT INTO sessions(id, source) VALUES (?, 'telegram')", [(s,) for s in sessions])
+    db.executemany("INSERT INTO messages(id, session_id, role, active, compacted, timestamp, content)"
+                   " VALUES (?,?,'user',1,0,?,?)", [(i, sid, ts, text) for i, sid, ts, text in rows])
+    db.commit()
+    db.close()
+
+
+@pytest.fixture
+def copies(app):
+    _add_rows(app, COPY_ROWS)
+    return app
+
+
+def _pages(app, limit, **day):
+    pages, offset = [], 0
+    while offset is not None:
+        page = app.owner_messages({**(day or DAY), "limit": limit, "offset": offset})
+        pages.append([m["locator"] for m in page["messages"]])
+        offset = page["next_offset"]
+    return pages
+
+
+def test_copies_of_one_message_are_listed_once_by_the_lowest_id(copies):
+    listed = copies.owner_messages(DAY)["messages"]
+    assert [(m["locator"], m["text"]) for m in listed] == [
+        ("hermes:tg3:101", "I keep bees on the north terrace."), ("hermes:tg3:102", "I keep bees on the south terrace."),
+        ("hermes:tg3:106", "I repaired the garden gate yesterday.")]  # beta shares alpha's timestamp: two messages
+    assert all(set(m) == {"locator", "timestamp", "text", "cited_by"} for m in listed)  # no `copies` on the wire
+
+
+@pytest.mark.parametrize("limit,expected", [
+    (1, [["hermes:tg3:101"], ["hermes:tg3:102"], ["hermes:tg3:106"]]),
+    (2, [["hermes:tg3:101", "hermes:tg3:102"], ["hermes:tg3:106"]]),
+    (3, [["hermes:tg3:101", "hermes:tg3:102", "hermes:tg3:106"]])])
+def test_paging_between_copies_neither_drops_nor_repeats_a_message(copies, limit, expected):
+    assert _pages(copies, limit) == expected
+
+
+@pytest.mark.parametrize("offset,expected", [
+    (0, ["hermes:tg3:101", "hermes:tg3:102", "hermes:tg3:106"]), (1, ["hermes:tg3:102", "hermes:tg3:106"]),
+    (2, ["hermes:tg3:106"]), (3, ["hermes:tg3:106"]), (4, ["hermes:tg3:106"]), (5, ["hermes:tg3:106"]),
+    (6, [])])
+def test_a_page_starting_inside_a_group_of_one_timestamp_skips_copies_of_an_earlier_page(copies, offset, expected):
+    # Offsets 2-4 start on copies of alpha (103, 104, 105): their first copy, 101, is before the page.
+    page = copies.owner_messages({**DAY, "offset": offset})
+    assert [m["locator"] for m in page["messages"]] == expected and page["next_offset"] is None
+
+
+def test_a_claim_on_the_newest_copy_is_cited_by_the_listed_copy_and_the_whole_read(copies):
+    newest = _propose(copies, text="Ari keeps bees on the north terrace.", quote="keep bees on the north terrace",
+                      locator="hermes:tg4:105", auto=True)["claim"]["id"]
+    oldest = _propose(copies, text="Ari keeps bees.", kind="preference", quote="I keep bees",
+                      locator="hermes:tg3:101")["claim"]["id"]
+    middle = _propose(copies, text="Ari has a terrace.", kind="environment", quote="north terrace",
+                      locator="hermes:tg3:104", auto=True)["claim"]["id"]
+    other = _propose(copies, text="Ari fixed the gate.", kind="project_state", quote="repaired the garden gate",
+                     locator="hermes:tg3:106", auto=True)["claim"]["id"]
+    for limit in (1, 3):  # copy 105 lies past the last row of a page of one message
+        first = copies.owner_messages({**DAY, "limit": limit})["messages"][0]
+        assert first["locator"] == "hermes:tg3:101"
+        assert [c["id"] for c in first["cited_by"]] == [newest, oldest, middle]  # by id, once each
+    assert [c["id"] for c in copies.owner_messages(DAY)["messages"][2]["cited_by"]] == [other]
+    for locator in ("hermes:tg3:101", "hermes:tg3:103", "hermes:tg4:105"):  # the read answers with the locator asked
+        whole = copies.owner_messages({"locator": locator})["messages"]
+        assert [m["locator"] for m in whole] == [locator] and set(whole[0]) == {
+            "locator", "timestamp", "text", "truncated", "cited_by"}
+        assert [c["id"] for c in whole[0]["cited_by"]] == [newest, oldest, middle]
+    beta = copies.owner_messages({"locator": "hermes:tg3:102"})["messages"][0]
+    assert beta["cited_by"] == []  # same timestamp, other words: another message
+
+
+def test_copies_of_a_message_in_another_range_are_not_the_message(copies):
+    # A later day holds the same words: the same words at another time are another message.
+    _add_rows(copies, [(110, "tg3", DAY0 + 90_000, ALPHA)], sessions=())
+    claim = _propose(copies, text="Ari keeps bees on the north terrace.", quote="keep bees on the north terrace",
+                     locator="hermes:tg3:110", auto=True)["claim"]["id"]
+    assert copies.owner_messages(DAY)["messages"][0]["cited_by"] == []
+    assert [c["id"] for c in copies.owner_messages({"locator": "hermes:tg3:110"})["messages"][0]["cited_by"]] == [claim]
+
+
+def _todays_locators(state_db, since, until):
+    """The listing before this change: one wide query sorting content, every row kept."""
+    db = sqlite3.connect(state_db)
+    rows = db.execute(
+        "SELECT m.id, m.session_id, m.timestamp, m.content, s.source FROM messages m"
+        " JOIN sessions s ON s.id = m.session_id WHERE m.role = 'user' AND (m.active = 1 OR m.compacted = 1)"
+        " AND m.timestamp >= ? AND m.timestamp < ?" + not_injected_sql(db)
+        + " ORDER BY m.timestamp, m.id LIMIT -1 OFFSET ?", (since, until, 0)).fetchall()
+    db.close()
+    return [f"hermes:{sid}:{mid}" for mid, sid, _, content, source in rows if _authored(content, str(source)) is not None]
+
+
+def test_a_copy_free_range_lists_the_same_locators_in_the_same_order_as_before(app):
+    rows = [(120 + i, ("tg3", "tg4", "tg1")[i % 3], DAY0 + (i // 2) * 7, f"[Ari] Distinct thought number {i}.")
+            for i in range(12)]  # pairs share a timestamp across sessions; all different words
+    _add_rows(app, rows)
+    db = sqlite3.connect(app.state_db)
+    db.execute("CREATE INDEX idx_messages_session ON messages(session_id, timestamp)")
+    db.commit()
+    db.close()
+    for since, until in ((1_765_000_000.0, DAY0 + 10_000), (DAY0, DAY0 + 40)):
+        expected = _todays_locators(app.state_db, since, until)
+        assert len(expected) >= 7
+        for limit in (1, 2, 5, 50):
+            got, offset = [], 0
+            while offset is not None:
+                page = ep_authored.owner_messages(app.state_db, since, until, limit=limit, offset=offset)
+                got += [m["locator"] for m in page["messages"]]
+                offset = page["next_offset"]
+            assert got == expected
+
+
+def test_a_page_reads_no_content_to_sort_and_reaches_messages_through_the_session_index(app, monkeypatch):
+    _add_rows(app, COPY_ROWS)
+    db = sqlite3.connect(app.state_db)
+    db.execute("CREATE INDEX idx_messages_session ON messages(session_id, timestamp)")
+    db.commit()
+    db.close()
+    seen = []
+    real = sqlite3.connect
+
+    def spy(*a, **kw):
+        c = real(*a, **kw)
+        c.set_trace_callback(seen.append)
+        return c
+    monkeypatch.setattr("quoth.ledger.authored.sqlite3.connect", spy)
+    app.owner_messages(DAY)
+    ranged = [q for q in seen if "ORDER BY" in q]
+    assert len(ranged) == 1 and "m.content" not in ranged[0] and "CROSS JOIN" in ranged[0]
+    plan = " ".join(r[3] for r in real(app.state_db).execute("EXPLAIN QUERY PLAN " + ranged[0]))
+    assert "SEARCH m USING INDEX idx_messages_session" in plan
 
 
 def test_message_time_of_a_missing_state_db_is_none(tmp_path):
