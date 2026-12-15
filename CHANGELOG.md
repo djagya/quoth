@@ -3,6 +3,19 @@
 Notable changes, newest first. Versions follow `version` in `pyproject.toml`; releases are
 the `v*` tags.
 
+## Unreleased
+
+No ledger migration and no index-contract file changed. Restart the sidecar.
+
+### Memory
+
+- **`owner_messages` is fast and lists each message once.** A page no longer sorts message text (9-10 s a page on
+  the owner's state.db): it finds the range sessions-first through the `(session_id, timestamp)` index and reads
+  text only for the rows a page walks. Rows with one timestamp and one content (copies a compaction kept) are one
+  message, listed by its lowest id; a claim citing any copy shows in that message's `cited_by`, and in the
+  `{locator}` read. `offset` is still a position in the range's rows and `next_offset` still passes back. Fields
+  are unchanged.
+
 ## 0.20.2 — owner_messages lists the memories already taken from each message and reads one whole
 
 No ledger migration and no index-contract file changed. Reinstall the plugin and reload the gateway;
