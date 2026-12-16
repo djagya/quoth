@@ -981,3 +981,10 @@ def test_guide_asks_for_same_turn_proposals_with_the_owners_words(monkeypatch):
     assert "call propose_claim in that same turn" in guide
     assert "with their exact words as `quote`" in guide
     assert "To remember something durable that you inferred, call propose_claim" in guide
+
+
+def test_guide_keeps_instructions_out_of_memory(monkeypatch):
+    plugin = _load_plugin(monkeypatch, REPO / "hermes_plugin" / "quoth")
+    guide = " ".join(plugin.GUIDE.split())
+    assert ("An instruction for how you should work (do X, format Y, don't ask Z) is not a memory "
+            "claim: record it in your skills or procedures, not with propose_claim.") in guide

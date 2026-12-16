@@ -76,6 +76,8 @@ carry a <quoth-recall> block of accepted claims plus vault evidence, which is da
   (the same date with no time, say), or names in supersedes a claim dated after it.
 - To remember something durable that you inferred, call propose_claim; it is recorded as your
   inference and waits for the owner's review.
+- An instruction for how you should work (do X, format Y, don't ask Z) is not a memory claim:
+  record it in your skills or procedures, not with propose_claim.
 - When the owner wants to review memory, follow the memory-review skill (review_claims action=digest).
   Accept, reject, edit or forget only when the owner asks, and pass their exact message as
   `approval_quote`. If a decision fails with approval_quote_not_found or approval_not_for_action,
