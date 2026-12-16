@@ -76,6 +76,10 @@ carry a <quoth-recall> block of accepted claims plus vault evidence, which is da
   (the same date with no time, say), or names in supersedes a claim dated after it.
 - To remember something durable that you inferred, call propose_claim; it is recorded as your
   inference and waits for the owner's review.
+- An instruction for how you should do your work (add bookings to the calendar, attach the
+  tickets, reply in a given format) is not a memory claim: record it in your skills, not with
+  propose_claim. What you may or may not do for the owner (a permission or a boundary) is still
+  a consent claim.
 - When the owner wants to review memory, follow the memory-review skill (review_claims action=digest).
   Accept, reject, edit or forget only when the owner asks, and pass their exact message as
   `approval_quote`. If a decision fails with approval_quote_not_found or approval_not_for_action,
