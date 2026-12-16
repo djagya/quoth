@@ -3,6 +3,15 @@
 Notable changes, newest first. Versions follow `version` in `pyproject.toml`; releases are
 the `v*` tags.
 
+## Unreleased
+
+### Memory
+
+- **Instructions for the assistant are not memory claims.** The plugin guide tells the assistant that an
+  instruction for how it should do its work (add bookings to the calendar, attach the tickets, reply in a given
+  format) belongs in its skills, not in `propose_claim`. Permissions and boundaries stay consent claims, which
+  always wait for the owner's review.
+
 ## 0.20.3 — owner_messages lists each message once and stops sorting message text
 
 No ledger migration and no index-contract file changed. Restart the sidecar.
