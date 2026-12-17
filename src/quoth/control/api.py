@@ -1,7 +1,9 @@
-"""Token-v1 loopback API; trusted browser-origin checks belong to WebUI proxy.
+"""The memory page and its read-only API, behind Cloudflare Access or on loopback.
 
-No forwarded identity is consumed. Only a fixed route table is dispatched. Every
-private response is no-store, including errors. No request body is logged.
+With an AccessVerifier every request except ``GET /health`` must carry a valid Access token;
+without one the server binds loopback only (development). Only a fixed route table is
+dispatched, and the page is three fixed files. Every response carries the same strict headers
+(no-store, CSP self only, no framing, no referrer), errors included. No request body is logged.
 """
 from __future__ import annotations
 
@@ -19,9 +21,11 @@ from pathlib import Path
 from socketserver import ThreadingMixIn
 from wsgiref.simple_server import WSGIRequestHandler, WSGIServer, make_server
 
+from ..assets import memory_page_dir
 from ..db import connect_read_only, validate_evidence_db
 from ..pipeline import catalogue, production, run, spec_hash, validate
 from ..embed.backends import MODELS, EmbedderUnavailable, get_embedder
+from .access import AccessDenied, AccessVerifier
 from .memory import MemoryViewError, MemoryViews
 from .observations import NAMES, Receipts
 from .lab import SUITES, ASSETS, GATE_NAMES, evaluate, persist, _digest
@@ -34,6 +38,13 @@ CORE_VERSION_PATH = re.compile(r"^/memory/core/versions/([1-9][0-9]{0,11})$")
 MEMORY_FILTERS = frozenset(("status", "kind", "authority", "q", "offset", "limit"))
 MAX_BODY = 65536
 MAX_HTTP_REQUESTS = 8
+PAGES = {"/": "index.html", "/boot.js": "boot.js", "/control.css": "control.css"}
+CONTENT_TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
+                 ".css": "text/css; charset=utf-8"}
+HEADERS = [("Cache-Control", "no-store"), ("X-Content-Type-Options", "nosniff"),
+           ("Content-Security-Policy",
+            "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"),
+           ("Referrer-Policy", "no-referrer")]
 
 
 class APIError(Exception):
@@ -44,15 +55,15 @@ class APIError(Exception):
 class ControlApp:
     """Inject immutable snapshot identity; never compute an identity from a filename."""
 
-    def __init__(self, db_path: Path | None, snapshot_id: str | None, digest: str | None, token_file: Path,
-                 *, embedder=None, model="bge-m3", model_cache=None, receipts=None,
+    def __init__(self, db_path: Path | None, snapshot_id: str | None, digest: str | None,
+                 *, access: AccessVerifier | None = None, embedder=None, model="bge-m3", model_cache=None, receipts=None,
                  lab_state: Path | None = None, code_commit: str | None = None, clock=time.monotonic,
                  memory: MemoryViews | None = None):
         # Memory-only (no lab snapshot): the memory views run, every lab route is 503.
         self.memory_only = db_path is None
         self.db_path = Path(db_path) if db_path is not None else None
         self.snapshot_id, self.digest = snapshot_id, digest
-        self.token_file = Path(token_file)
+        self.access = access
         self.embedder, self.clock = embedder, clock
         self.model_cache = model_cache
         self.lab_state = Path(lab_state) if lab_state else None
@@ -104,21 +115,6 @@ class ControlApp:
                 self.ready = True
         except (OSError, RuntimeError, sqlite3.DatabaseError):
             pass
-
-    def _read_token(self) -> str:
-        try:
-            token = self.token_file.read_text(encoding="ascii").strip()
-        except (OSError, UnicodeError):
-            raise APIError(503, "token_unavailable") from None
-        if not 1 <= len(token) <= 512 or any(character.isspace() or not character.isprintable()
-                                                  for character in token):
-            raise APIError(503, "token_unavailable")
-        return token
-
-    def _token(self, supplied: str | None) -> None:
-        token = self._read_token()
-        if not supplied or not hmac.compare_digest(token, supplied):
-            raise APIError(401, "unauthorized")
 
     def _snapshot_available(self) -> bool:
         """Cheaply bind every admission to the fully verified startup inode."""
@@ -193,16 +189,18 @@ class ControlApp:
 
     def _dispatch(self, method: str, path: str, env: dict):
         if path == "/health" and method == "GET":
-            try:
-                self._read_token()
-                available = self.memory_only or self._snapshot_available()
-            except APIError:
-                available = False
+            available = self.memory_only or self._snapshot_available()
             out = {"status": "ready" if available else "unavailable"}
             if self.memory_only:
                 out["lab"] = "disabled"
             return (200 if available else 503), out
-        self._token(env.get("HTTP_X_HERMES_SIDECAR_TOKEN"))
+        if self.access is not None:
+            try:
+                self.access.verify(env.get("HTTP_CF_ACCESS_JWT_ASSERTION"))
+            except AccessDenied as exc:
+                raise APIError(exc.status, exc.code) from None
+        if path in PAGES and method == "GET":
+            return 200, (memory_page_dir() / PAGES[path]).read_bytes()
         if not path.startswith(PREFIX) or env.get("QUERY_STRING"):
             raise APIError(404, "not_found")
         route = path[len(PREFIX):]
@@ -234,7 +232,7 @@ class ControlApp:
         if route == "/lab/pipelines/validate" and method == "POST":
             return 200, validate(self._body(env, {"schema", "name", "parent", "snapshot", "registry", "nodes", "output", "budget"}, {"meta"}), self.snapshot_id, self.digest)
         if route.startswith("/memory/"):
-            # Memory views do not depend on the frozen lab snapshot; same token check above.
+            # Memory views do not depend on the frozen lab snapshot; same access check above.
             try:
                 return self._memory(method, route, env)
             except MemoryViewError as exc:
@@ -476,18 +474,21 @@ class ControlApp:
 
     def __call__(self, env, start_response):
         path, method = env.get("PATH_INFO", ""), env.get("REQUEST_METHOD", "")
+        content_type = "application/json; charset=utf-8"
         try:
             status, value = self._dispatch(method, path, env)
+            if isinstance(value, bytes):
+                content_type = CONTENT_TYPES[Path(PAGES[path]).suffix]
         except APIError as exc:
             status, value = exc.status, {"error": {"code": exc.code, "retryable": status_retryable(exc.status)}}
         except (ValueError, TypeError, KeyError, TimeoutError):
             status, value = 400, {"error": {"code": "invalid_request", "retryable": False}}
         except Exception:
             status, value = 500, {"error": {"code": "internal_error", "retryable": False}}
-        payload = b"" if value is None else json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode()
-        start_response(f"{status} {HTTPStatus(status).phrase}", [("Content-Type", "application/json; charset=utf-8"),
-                       ("Cache-Control", "no-store"), ("Content-Length", str(len(payload))),
-                       ("X-Content-Type-Options", "nosniff")])
+        payload = value if isinstance(value, bytes) else b"" if value is None else json.dumps(
+            value, ensure_ascii=False, separators=(",", ":")).encode()
+        start_response(f"{status} {HTTPStatus(status).phrase}", [
+            ("Content-Type", content_type), ("Content-Length", str(len(payload))), *HEADERS])
         return [payload]
 
 
@@ -527,9 +528,8 @@ class BoundedThreadingWSGIServer(ThreadingMixIn, WSGIServer):
         if not self._request_slots.acquire(blocking=False):
             payload = b'{"error":{"code":"server_busy","retryable":true}}'
             response = (b"HTTP/1.1 503 Service Unavailable\r\n"
-                        b"Content-Type: application/json; charset=utf-8\r\n"
-                        b"Cache-Control: no-store\r\n"
-                        b"X-Content-Type-Options: nosniff\r\n"
+                        b"Content-Type: application/json; charset=utf-8\r\n" +
+                        b"".join(f"{name}: {value}\r\n".encode() for name, value in HEADERS) +
                         b"Connection: close\r\nContent-Length: " + str(len(payload)).encode() +
                         b"\r\n\r\n" + payload)
             try:
@@ -550,7 +550,7 @@ class BoundedThreadingWSGIServer(ThreadingMixIn, WSGIServer):
             self._request_slots.release()
 
 
-def serve(app: ControlApp, port: int = 17889):
-    with make_server("127.0.0.1", port, app, server_class=BoundedThreadingWSGIServer,
+def serve(app: ControlApp, host: str = "127.0.0.1", port: int = 17889):
+    with make_server(host, port, app, server_class=BoundedThreadingWSGIServer,
                      handler_class=QuietHandler) as server:
         server.serve_forever()

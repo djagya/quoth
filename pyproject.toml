@@ -23,7 +23,7 @@ packages = ["src/quoth"]
 [tool.hatch.build.targets.wheel.force-include]
 "eval" = "quoth/_eval"
 "hermes_plugin/quoth" = "quoth/_hermes_plugin/quoth"
-"web/control-surface" = "quoth/_webui_extension"
+"web/memory-page" = "quoth/_memory_page"
 
 [dependency-groups]
 dev = ["pytest>=9.2.0"]
