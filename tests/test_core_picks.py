@@ -7,8 +7,8 @@ import math
 import pytest
 
 from quoth.ledger import core
-from quoth.ledger.compile import (HEADER, PICKED, compile_core, core_input, pick, picks,
-                                  picks_health)
+from quoth.ledger.compile import (HEADER, PICKED, compile_core, core_input, memory_stamp, pick,
+                                  picks, picks_health)
 from test_guided_review import T0, ledger, state_db  # noqa: F401 (fixtures)
 from test_sidecar import _call, provider, served, snapshot_db  # noqa: F401 (fixtures)
 
@@ -29,6 +29,11 @@ def _auto(conn, text, kind="taste", key=None, valid_from="2026-09-01"):
                        verifier=lambda loc, q: True, subject_key=key, valid_from=valid_from, auto=True, now=T0)
     assert out["auto_accepted"]
     return out["claim"]["id"]
+
+
+def _pick(conn, ids, **kw):
+    """What the nightly job does when nothing changes while it runs: it sends back the stamp it read."""
+    return pick(conn, ids, memory_stamp(conn), actor="assistant:cron", **kw)
 
 
 def _lines(text):
@@ -59,7 +64,7 @@ def test_picks_follow_consent_and_corrections_in_pick_order_as_stored(ledger):
     cello = _auto(ledger, "Plays the cello.")
     city = _reviewed(ledger, "Lives in Quendorf.", "identity")
     walk = _reviewed(ledger, "Walks every morning.", "preference")
-    pick(ledger, [walk, cello, city], actor="assistant:cron")
+    _pick(ledger, [walk, cello, city])
     out = compile_core(ledger)
     # Ids in block order (grouped by kind); within a kind, the pick's order.
     assert out["claim_ids"] == [consent, fix, city, walk, cello] and unpicked not in out["claim_ids"]
@@ -83,7 +88,7 @@ def test_the_budget_cuts_picks_from_the_end_and_never_cuts_consent(ledger):
 def test_a_picked_claim_leaves_the_core_once_it_is_no_longer_current(ledger, change):
     kept = _reviewed(ledger, "Likes green tea.")
     gone = _auto(ledger, "Lives in Quendorf.", "identity", key="city")
-    pick(ledger, [gone, kept], actor="assistant:cron")
+    _pick(ledger, [gone, kept])
     assert gone in compile_core(ledger)["claim_ids"]
     if change == "forget":
         core.forget(ledger, gone, "no longer true")
@@ -97,7 +102,7 @@ def test_a_picked_claim_leaves_the_core_once_it_is_no_longer_current(ledger, cha
 def test_an_edited_picked_claim_stays_in_the_core_as_its_edit(ledger):
     kept = _reviewed(ledger, "Likes green tea.")
     old = _auto(ledger, "Lives in Quendorf.", "identity", key="city")
-    pick(ledger, [old, kept], actor="assistant:cron")
+    _pick(ledger, [old, kept])
     edit = core.edit(ledger, old, text="Lives in Quendorf, near the lake.")["id"]
     out = compile_core(ledger)
     assert out["claim_ids"] == [edit, kept] and old not in out["claim_ids"]
@@ -106,16 +111,25 @@ def test_an_edited_picked_claim_stays_in_the_core_as_its_edit(ledger):
     assert compile_core(ledger)["claim_ids"] == [kept]
 
 
-def test_a_replaced_picked_claim_stays_in_the_core_as_its_new_value(ledger):
+def test_an_unreviewed_replacement_of_a_pick_waits_for_the_next_pick(ledger):
     kept = _reviewed(ledger, "Likes green tea.")
     old = _auto(ledger, "Lives in Quendorf.", "identity", key="city")
-    pick(ledger, [old, kept], actor="assistant:cron")
+    _pick(ledger, [old, kept])
     new = _auto(ledger, "Lives in Brask.", "identity", key="city", valid_from="2026-09-15")
+    assert compile_core(ledger)["claim_ids"] == [kept]  # nobody picked the replacement: the old value leaves
+    _pick(ledger, [old, new, kept])  # the next nightly pick takes it: the value goes in once
     out = compile_core(ledger)
-    assert out["claim_ids"] == [new, kept] and old not in out["claim_ids"]
+    assert out["claim_ids"] == [new, kept]
     assert "- Lives in Brask. (since 2026-09-15) [unreviewed]" in _lines(out["text"])
-    pick(ledger, [old, new, kept], actor="assistant:cron")  # picked twice over: the value goes in once
-    assert compile_core(ledger)["claim_ids"] == [new, kept]
+
+
+def test_a_reviewed_replacement_of_a_pick_takes_its_place(ledger):
+    old = _auto(ledger, "Lives in Quendorf.", "identity", key="city")
+    _pick(ledger, [old])
+    new = core.propose(ledger, text="Lives in Brask.", kind="identity", origin="assistant_proposal",
+                       proposer="t", subject_key="city", valid_from="2026-09-15", now=T0)["claim"]["id"]
+    core.accept(ledger, new, now=T0)  # the owner reviewed this value: it takes the old pick's place
+    assert compile_core(ledger)["claim_ids"] == [new]
 
 
 # ------------------------------------------------------------------ the pick and its input
@@ -128,14 +142,19 @@ def test_pick_refuses_bad_ids_one_by_one_and_stores_the_rest(ledger):
                            proposer="t")["claim"]["id"]
     good = _reviewed(ledger, "Likes green tea.")
     unreviewed_fix = _auto(ledger, "Does not drink coffee.", "correction")  # not in by itself: pickable
-    out = pick(ledger, [good, 999, consent, fix, episode, pending, good, unreviewed_fix], actor="assistant:cron")
+    out = _pick(ledger, [good, 999, consent, fix, episode, pending, good, unreviewed_fix])
     assert out["picked"] == [good, unreviewed_fix]
     assert out["refused"] == [{"id": 999, "error": "not_found"}, {"id": consent, "error": "always_in"},
                               {"id": fix, "error": "always_in"}, {"id": episode, "error": "not_core_kind"},
                               {"id": pending, "error": "not_current"}]
-    assert picks(ledger) | {"at": None} == {"at": None, "ids": [good, unreviewed_fix], "refused": 5}
-    assert pick(ledger, [999, consent], actor="assistant:cron")["picked"] == []
+    assert picks(ledger) | {"at": None} == {"at": None, "ids": [good, unreviewed_fix], "seen": memory_stamp(ledger),
+                                            "refused": 5}
+    assert _pick(ledger, [999, consent])["picked"] == []
     assert picks(ledger)["ids"] == [good, unreviewed_fix]  # every id refused: nothing stored
+    for stamp, code in ((None, "stamp_required"), ("", "stamp_required"), ("last night", "invalid_stamp")):
+        with pytest.raises(core.LedgerRejected) as err:
+            pick(ledger, [good], stamp, actor="assistant:cron")
+        assert err.value.code == code
 
 
 def test_core_input_pages_the_pickable_claims_with_a_total_and_the_stamp(ledger):
@@ -155,16 +174,16 @@ def test_core_input_pages_the_pickable_claims_with_a_total_and_the_stamp(ledger)
     stamp = first["stamp"]
     assert stamp == ledger.execute("SELECT max(at) FROM ledger_events").fetchone()[0]
     core.propose(ledger, text="Owns a kayak.", kind="environment", origin="assistant_proposal", proposer="t")
-    pick(ledger, [cello], actor="assistant:cron")
+    _pick(ledger, [cello])
     later = core_input(ledger, limit=1)
     assert later["stamp"] == stamp and later["picked"]["ids"] == [cello]
-    assert later["picked"]["at"] > later["stamp"]  # the job's skip test: nothing changed since the pick
+    assert later["picked"]["seen"] == later["stamp"]  # the job's skip test: nothing changed since its read
 
 
 def test_health_goes_red_when_memory_changes_after_the_pick_and_waits_two_days(ledger):
     a = _reviewed(ledger, "Likes green tea.")
     assert picks_health(ledger)["status"] == "green"  # before the first pick: the reviewed core, no job
-    pick(ledger, [a], actor="assistant:cron", now="2026-10-02T03:00:00.000Z")
+    _pick(ledger, [a], now="2026-10-02T03:00:00.000Z")
     later = "2026-10-05T09:00:00.000Z"
     fresh = picks_health(ledger, later)
     assert fresh == {"status": "green", "picked_at": "2026-10-02T03:00:00.000Z", "age_days": 3.25,
@@ -178,15 +197,42 @@ def test_health_goes_red_when_memory_changes_after_the_pick_and_waits_two_days(l
     assert behind["status"] == "red" and behind["behind_days"] == pytest.approx(2.04, abs=0.01)
     health = core.health(ledger, now="2026-10-05T10:00:00.000Z")
     assert health["status"] == "red" and health["reasons"] == ["core_picks_behind"]
-    pick(ledger, [a, b], actor="assistant:cron", now="2026-10-05T11:00:00.000Z")
+    _pick(ledger, [a, b], now="2026-10-05T11:00:00.000Z")
     assert core.health(ledger, now="2026-10-05T12:00:00.000Z")["core_picks"]["status"] == "green"
     assert ledger.execute("SELECT count(*) FROM ledger_events WHERE action = ? AND claim_id IS NULL",
                           (PICKED,)).fetchone()[0] == 2
 
 
+def test_a_change_while_the_job_runs_is_offered_next_night_and_health_counts_it(ledger):
+    a = _reviewed(ledger, "Likes green tea.")
+    read = core_input(ledger)["stamp"]  # the job reads its input here, at S
+    b = core.propose(ledger, text="Reads at night.", kind="taste", origin="assistant_proposal", proposer="t",
+                     now="2026-10-03T09:00:00.000Z")["claim"]["id"]
+    core.accept(ledger, b, now="2026-10-03T09:00:00.000Z")  # a change at T, while the job thinks
+    pick(ledger, [a], read, actor="assistant:cron", now="2026-10-03T10:00:00.000Z")  # picks at P, after T
+    night = core_input(ledger)
+    assert night["picked"]["seen"] == read and night["stamp"] > night["picked"]["seen"]  # the job does not skip
+    assert picks_health(ledger, "2026-10-05T08:00:00.000Z")["status"] == "green"  # waited 1.96 days
+    behind = picks_health(ledger, "2026-10-05T10:00:00.000Z")  # no pick followed: red after 2 days
+    assert behind["status"] == "red" and behind["behind_days"] == pytest.approx(2.04, abs=0.01)
+    pick(ledger, [a, b], night["stamp"], actor="assistant:cron", now="2026-10-05T11:00:00.000Z")
+    assert picks_health(ledger, "2026-10-05T12:00:00.000Z")["status"] == "green"
+
+
+def test_a_future_stamp_is_clamped_to_the_newest_change(ledger):
+    a = _reviewed(ledger, "Likes green tea.")
+    pick(ledger, [a], "2099-01-01T00:00:00.000Z", actor="assistant:cron", now="2026-10-02T03:00:00.000Z")
+    assert picks(ledger)["seen"] == memory_stamp(ledger)  # not the made-up day
+    core.propose(ledger, text="Reads at night.", kind="taste", origin="assistant_proposal", proposer="t",
+                 now="2026-10-03T09:00:00.000Z")
+    b = ledger.execute("SELECT max(id) FROM claims").fetchone()[0]
+    core.accept(ledger, b, now="2026-10-03T09:00:00.000Z")
+    assert picks_health(ledger, "2026-10-05T10:00:00.000Z")["status"] == "red"  # the change is not hidden
+
+
 def test_health_stays_green_when_the_pick_came_after_the_change(ledger):
     a = _reviewed(ledger, "Likes green tea.")  # accepted at T0, long before the pick
-    pick(ledger, [a], actor="assistant:cron", now="2026-10-02T03:00:00.000Z")
+    _pick(ledger, [a], now="2026-10-02T03:00:00.000Z")
     month = picks_health(ledger, "2026-11-02T03:00:00.000Z")  # a month on: old, but nothing is waiting
     assert month["status"] == "green" and month["behind_days"] == 0.0 and month["age_days"] == 31.0
 
@@ -201,13 +247,17 @@ def test_only_a_scheduled_job_picks_the_core_and_the_pick_publishes_it(provider,
         cello = _auto(app.conn, "Plays the cello.")
     page = _call(provider, "review_claims", action="core_input")  # reading: any context
     assert page["total"] == 2 and [i["id"] for i in page["items"]] == [tea, cello]
-    args = {"action": "core_pick", "ids": [cello, 999]}
+    stamp = page["stamp"]
+    args = {"action": "core_pick", "ids": [cello, 999], "stamp": stamp}
     assert _call(provider, "review_claims", **args) == {"ok": False, "error": "core_pick_requires_scheduled_job"}
     provider._context = "kanban"
     assert _call(provider, "review_claims", **args)["error"] == "core_pick_requires_scheduled_job"
     provider._context = "cron"  # Hermes' scheduler: agent_context "cron"
-    assert _call(provider, "review_claims", action="core_pick", ids=[])["error"] == "ids_required"
-    assert _call(provider, "review_claims", action="core_pick", ids=list(range(1, 202)))["error"] == "too_many_ids"
+    assert _call(provider, "review_claims", action="core_pick", ids=[], stamp=stamp)["error"] == "ids_required"
+    assert _call(provider, "review_claims", action="core_pick", ids=list(range(1, 202)),
+                 stamp=stamp)["error"] == "too_many_ids"
+    assert _call(provider, "review_claims", action="core_pick", ids=[cello])["error"] == "stamp_required"
+    assert _call(provider, "review_claims", action="core_pick", ids=[cello], stamp="soon")["error"] == "invalid_stamp"
     out = _call(provider, "review_claims", **args)
     assert out["picked"] == [cello] and out["refused"] == [{"id": 999, "error": "not_found"}]
     assert out["core"]["claims"] == 1 and "Plays the cello." in (app.core_dir / "core.md").read_text()

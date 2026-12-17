@@ -170,7 +170,7 @@ REVIEW_SCHEMA = {
         "(ids), edit (one id; text and/or kind), forget (one accepted id, reason), undo_auto "
         "(one id), undo (reverts what the owner's message before the undo decided). Scheduled job "
         "only: core_input (pages of the memories that may fill the core, with total, room, stamp and the last pick), "
-        "core_pick (up to 200 ids, best first; refused in chats)."),
+        "core_pick (up to 200 ids, best first, with the stamp of the first core_input page; refused in chats)."),
     "parameters": {
         "type": "object",
         "properties": {
@@ -204,6 +204,8 @@ REVIEW_SCHEMA = {
             "reason": {"type": "string", "description": "Why it is forgotten (forget only)."},
             "approval_quote": {"type": "string", "minLength": 1,
                                "description": "The owner's whole reply in this turn, verbatim."},
+            "stamp": {"type": "string", "maxLength": 32,
+                      "description": "core_pick: the stamp the first core_input page returned."},
             "limit": {"type": "integer", "minimum": 1, "maximum": MAX_APPLY_IDS,
                       "description": f"Page size: at most 50, or {MAX_APPLY_IDS} for core_input."},
         },
@@ -453,7 +455,7 @@ class QuothMemoryProvider(MemoryProvider):
             body = {k: args.get(k) for k in ("action", "id", "ids", "suggestion", "duplicate_of", "topic",
                                              "evidence_locator", "bucket", "bucket_stamp", "suggested",
                                              "offset", "text", "kind", "note", "reason", "approval_quote",
-                                             "limit")
+                                             "stamp", "limit")
                     if args.get(k) is not None}
             body.update(session_id=self._session_id, context=self._context, proposer=self._proposer())
             route = "/v1/review"

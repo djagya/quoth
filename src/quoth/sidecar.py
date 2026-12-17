@@ -1220,7 +1220,8 @@ class Quoth:
             if len(ids) > MAX_CORE_INPUT_PAGE:
                 raise SidecarError("too_many_ids")
             with self.lock:
-                out = core_compile.pick(self.conn, ids, actor=_opt_str(body, "proposer") or "assistant")
+                out = core_compile.pick(self.conn, ids, _opt_str(body, "stamp"),
+                                        actor=_opt_str(body, "proposer") or "assistant")
             return self._with_core({"action": action, **out}, bool(out["picked"]))
         if action == "suggest":
             # Presort is non-binding, so the assistant (any context) may record it without approval.
