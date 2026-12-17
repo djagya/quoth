@@ -45,7 +45,7 @@ class AccessVerifier:
         self._lock = threading.Lock()
         self._keys: dict = {}
         self._fetched_at = self._attempted_at = None
-        self._fetched = threading.Event()  # set when the latest fetch has answered or failed
+        self._fetched = None  # an Event per fetch: set once that fetch has answered or failed
 
     def verify(self, token: str | None) -> dict:
         """The token's claims, or AccessDenied: 401 without a token, 403 for a bad one, 503 without keys."""
@@ -75,7 +75,10 @@ class AccessVerifier:
             now = self.clock()
             if self._usable(now) and kid in self._keys:
                 return self._keys[kid]
-            start = self._attempted_at is None or now - self._attempted_at >= REFETCH_INTERVAL
+            # One fetch worker at a time: a worker still hung past its deadline is never joined by another,
+            # so a misbehaving endpoint cannot pile up threads; requests then get the answer they get without keys.
+            idle = self._fetched is None or self._fetched.is_set()
+            start = idle and (self._attempted_at is None or now - self._attempted_at >= REFETCH_INTERVAL)
             if start:
                 self._attempted_at, self._fetched = now, threading.Event()
             fetched, left = self._fetched, self._attempted_at + self.timeout - now

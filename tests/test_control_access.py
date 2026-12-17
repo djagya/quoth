@@ -245,6 +245,51 @@ def test_a_hung_key_fetch_frees_the_request_at_its_deadline():
     assert denied(verifier, AccessTeam.token()) == (503, "access_keys_unavailable")
 
 
+@pytest.mark.parametrize("warm, failed", [(False, 503), (True, 403)])
+def test_a_hung_fetch_worker_is_not_joined_by_another(monkeypatch, warm, failed):
+    """A fetch hung past its deadline keeps its worker alive. Later eligible refreshes (one per interval) must
+    not start more workers; they answer at once as they would without keys. When the hung fetch finally
+    returns, its late answer is dropped and the next eligible request starts a fresh fetch."""
+    started = []
+
+    class Counting(threading.Thread):
+        def start(self):
+            started.append(self)
+            super().start()
+    monkeypatch.setattr(access_mod.threading, "Thread", Counting)
+    clock, release = Clock(), threading.Event()
+    answers = {"hang": True, "kids": ("k1",)}
+
+    def fetch(url, timeout):
+        if answers["hang"]:
+            assert release.wait(5)
+        return AccessTeam.certs(*answers["kids"])
+    verifier = AccessTeam.verifier(fetch, clock=clock, timeout=0.0)  # zero deadline: off real time
+    if warm:  # keys in hand, then an unknown kid starts the fetch that hangs
+        answers["hang"] = False
+        assert verifier.verify(AccessTeam.token("k1"))
+        started[-1].join(5)
+        answers["hang"] = True
+        clock.now += access_mod.REFETCH_INTERVAL
+    token, before = AccessTeam.token("k2"), len(started)
+    for _ in range(4):  # the first starts the hung worker; the others come one refetch interval apart
+        assert denied(verifier, token)[0] == failed
+        clock.now += access_mod.REFETCH_INTERVAL + 1
+    assert len(started) == before + 1
+    clock.now += 1
+    release.set()  # the hung fetch returns late: dropped
+    started[-1].join(5)
+    assert not started[-1].is_alive() and verifier._fetched.is_set()
+    answers.update(hang=False, kids=("k1", "k2"))
+    try:  # this request starts a fresh fetch (deadline zero: it does not wait for it)
+        verifier.verify(token)
+    except AccessDenied as err:
+        assert err.status == failed
+    assert len(started) == before + 2
+    started[-1].join(5)
+    assert verifier.verify(token)  # the fresh answer is kept
+
+
 def test_a_trickling_key_endpoint_is_503_at_the_total_deadline():
     """About real time: a loopback endpoint that sends a byte every 50 ms never trips the per-read socket
     timeout; the fetch's one total deadline must still end the request."""
