@@ -18,6 +18,12 @@ the `v*` tags.
   that cannot be fetched 503. Without the flags the page binds loopback only; a non-loopback `--host` without
   them refuses to start.
 - **Strict headers on every response**: a self-only Content-Security-Policy, no framing, no referrer, no-store.
+- **Sign-in checks hold up under load.** Requests that arrive while the team keys are being fetched (the hourly
+  refresh, or a rotated key) wait for that fetch instead of failing with 503 or 403; the fetch has one 5-second
+  deadline in total (DNS, connect and a slow body), after which the request gets 503 and its thread is free. A
+  token past `exp` is refused with no grace (30 seconds of clock skew stay allowed on `iat` and `nbf`). A
+  client silent for 30 seconds is disconnected. The server's own error pages (400, 414, 431, 505) carry the
+  strict headers too. Without the Access flags `--host` accepts only `127.0.0.1` or `localhost`.
 
 ### Removed
 
