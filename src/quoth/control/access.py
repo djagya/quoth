@@ -83,7 +83,11 @@ class AccessVerifier:
                 self._attempted_at, self._fetched = now, threading.Event()
             fetched, left = self._fetched, self._attempted_at + self.timeout - now
         if start:  # a worker thread, so the deadline holds even when the fetch itself hangs
-            threading.Thread(target=self._refresh, args=(now, fetched), daemon=True).start()
+            try:
+                threading.Thread(target=self._refresh, args=(now, fetched), daemon=True).start()
+            except RuntimeError:  # no thread to be had: no fetch in flight, so the next interval tries again
+                fetched.set()
+                raise AccessDenied(503, "access_keys_unavailable") from None
         # Every request that needs the keys, the one that started the fetch included, waits for the
         # fetch in flight until its deadline, then looks again.
         fetched.wait(max(left, 0.0))
@@ -97,13 +101,15 @@ class AccessVerifier:
     def _refresh(self, started: float, fetched: threading.Event) -> None:
         # Never hold the lock across the network: fetch, then re-lock and store.
         try:
-            keys = {k.key_id: k.key for k in jwt.PyJWKSet.from_dict(
-                json.loads(self.fetch(self.certs_url, self.timeout))).keys
-                if k.key_type == "RSA" and k.key_id}
-        except Exception:  # error, timeout, or an answer that is not a key set: no keys
-            keys = None
-        with self._lock:
-            # The deadline bounds the whole answer: a late one is dropped.
-            if keys and self.clock() - started <= self.timeout:
-                self._keys, self._fetched_at = keys, self.clock()
-        fetched.set()
+            try:
+                keys = {k.key_id: k.key for k in jwt.PyJWKSet.from_dict(
+                    json.loads(self.fetch(self.certs_url, self.timeout))).keys
+                    if k.key_type == "RSA" and k.key_id}
+            except Exception:  # error, timeout, or an answer that is not a key set: no keys
+                keys = None
+            with self._lock:
+                # The deadline bounds the whole answer: a late one is dropped.
+                if keys and self.clock() - started <= self.timeout:
+                    self._keys, self._fetched_at = keys, self.clock()
+        finally:  # set even if storing fails, so a finished worker never blocks the next fetch
+            fetched.set()

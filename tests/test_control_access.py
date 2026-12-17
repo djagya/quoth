@@ -267,8 +267,12 @@ def test_a_hung_fetch_worker_is_not_joined_by_another(monkeypatch, warm, failed)
     verifier = AccessTeam.verifier(fetch, clock=clock, timeout=0.0)  # zero deadline: off real time
     if warm:  # keys in hand, then an unknown kid starts the fetch that hangs
         answers["hang"] = False
-        assert verifier.verify(AccessTeam.token("k1"))
+        try:  # deadline zero: this request may not wait for the fetch it starts
+            verifier.verify(AccessTeam.token("k1"))
+        except AccessDenied:
+            pass
         started[-1].join(5)
+        assert verifier.verify(AccessTeam.token("k1"))
         answers["hang"] = True
         clock.now += access_mod.REFETCH_INTERVAL
     token, before = AccessTeam.token("k2"), len(started)
@@ -553,3 +557,22 @@ def test_cli_serves_localhost_without_access(served):
     main(["--host", "localhost"])
     assert seen["host"] == "localhost" and seen["app"].access is None
 
+
+
+def test_a_failed_worker_start_does_not_block_later_fetches(monkeypatch):
+    """No thread to be had (RuntimeError on start): that request gets 503, and once the refetch interval passes
+    the next request fetches again instead of waiting forever on a fetch that never started."""
+    real_start, calls = threading.Thread.start, []
+
+    def start(self):
+        calls.append(self)
+        if len(calls) == 1:
+            raise RuntimeError("can't start new thread")
+        real_start(self)
+    monkeypatch.setattr(access_mod.threading.Thread, "start", start)
+    clock = Clock()
+    verifier = AccessTeam.verifier(lambda url, timeout: AccessTeam.certs("k1"), clock=clock)
+    assert denied(verifier, AccessTeam.token("k1")) == (503, "access_keys_unavailable")
+    clock.now += access_mod.REFETCH_INTERVAL
+    assert verifier.verify(AccessTeam.token("k1"))
+    assert len(calls) == 2
