@@ -41,21 +41,24 @@ def test_sidecar_template_keeps_its_host_flags():
     assert (DEPLOY / "s6" / "quoth-sidecar" / "timeout-finish").read_text().strip() == "35000"
 
 
-def test_control_compose_is_socket_mode_in_the_webui_namespace():
+def test_control_compose_is_socket_mode_behind_access():
     text = (DEPLOY / "compose" / "quoth-control.yaml").read_text()
-    assert "network_mode: service:hermes-webui" in text
+    assert "network_mode" not in text and "ports:" not in text  # the Compose network only, no host port
+    assert "hermes-webui" not in text and "--token-file" not in text and "sidecar-auth" not in text
     assert "read_only: true" in text and "${HERMES_IMAGE_VOLUME:?}:size=1m" in text
     assert '"-m", "quoth.control"' in text
     assert "--quoth-socket" in text and "--ledger" not in text.split("command:", 1)[1].split("volumes:")[0]
     assert "--snapshot" not in text  # memory views only
-    assert "HERMES_WEBUI_EXTENSION_DIR: ${QUOTH_PREFIX:?}/quoth-current/" in text
+    command = text.split("command:", 1)[1].split("volumes:")[0]
+    assert "- --access-team-domain\n      - ${QUOTH_ACCESS_TEAM_DOMAIN:?}" in command
+    assert "- --access-aud\n      - ${QUOTH_ACCESS_AUD:?}" in command
 
 
 def test_control_compose_mounts_the_install_at_its_own_path():
     """The venv's interpreter links are absolute: the install and the state are mounted at the
     same path inside the containers as where they were built, never at a fixed container path."""
     text = (DEPLOY / "compose" / "quoth-control.yaml").read_text()
-    assert text.count("- ${QUOTH_PREFIX_SOURCE:-${QUOTH_PREFIX:?}}:${QUOTH_PREFIX:?}:ro") == 2  # webui + control
+    assert text.count("- ${QUOTH_PREFIX_SOURCE:-${QUOTH_PREFIX:?}}:${QUOTH_PREFIX:?}:ro") == 1
     assert "- ${QUOTH_HOME_SOURCE:-${QUOTH_HOME:?}}:${QUOTH_HOME:?}:ro" in text
     assert 'entrypoint: ["${QUOTH_PREFIX:?}/quoth-current/bin/python"' in text
     assert "QUOTH_HOME: ${QUOTH_HOME:?}" in text and "${QUOTH_HOME:?}/quoth.sock" in text

@@ -10,9 +10,11 @@ import shutil
 import sqlite3
 import tempfile
 import threading
+import time
 
 import pytest
 
+from conftest import AccessTeam
 from quoth import sidecar
 from quoth.control.api import PREFIX, ControlApp
 from quoth.control.memory import MemoryViews, connect_ro
@@ -23,7 +25,7 @@ from quoth.ledger.compile import publish_core
 SENTINEL = "PRIVATE_SENTINEL_NOTE_TEXT"
 
 
-def call(app, path, method="GET", body=None, token="synthetic-token"):
+def call(app, path, method="GET", body=None, token=None):
     data = b"" if body is None else json.dumps(body).encode()
     headers = {}
 
@@ -33,8 +35,8 @@ def call(app, path, method="GET", body=None, token="synthetic-token"):
     env = {"PATH_INFO": path, "REQUEST_METHOD": method, "QUERY_STRING": "",
            "CONTENT_TYPE": "application/json", "CONTENT_LENGTH": str(len(data)),
            "wsgi.input": io.BytesIO(data)}
-    if token is not None:
-        env["HTTP_X_HERMES_SIDECAR_TOKEN"] = token
+    if app.access is not None:
+        env["HTTP_CF_ACCESS_JWT_ASSERTION"] = AccessTeam.token() if token is None else token
     result = app(env, respond)
     return headers, json.loads(b"".join(result) or b"null")
 
@@ -91,17 +93,15 @@ def ledger_db(tmp_path):
 @pytest.fixture
 def control(tmp_path, ledger_db):
     path, conn, ids = ledger_db
-    token = tmp_path / "quoth.token"
-    token.write_text("synthetic-token")
     core_dir = tmp_path / "core"
     publish_core(conn, core_dir)
     receipts = tmp_path / "nightly" / "receipts"
     receipts.mkdir(parents=True)
     memory = MemoryViews(ledger_path=path, core_dir=core_dir, nightly_receipts=receipts)
     # The lab snapshot is missing on purpose: memory views must not depend on it.
-    app = ControlApp(tmp_path / "missing.db", "missing", "0" * 64, token, memory=memory)
+    app = ControlApp(tmp_path / "missing.db", "missing", "0" * 64, access=AccessTeam.verifier(), memory=memory)
     assert not app.ready
-    return app, token, ids, receipts
+    return app, ids, receipts
 
 
 ROUTES = [("POST", "/memory/claims", {}), ("GET", "/memory/claims/1", None), ("GET", "/memory/queue", None),
@@ -110,18 +110,20 @@ ROUTES = [("POST", "/memory/claims", {}), ("GET", "/memory/claims/1", None), ("G
           ("GET", "/memory/sidecar", None), ("GET", "/memory/refresh", None), ("GET", "/memory/sources", None)]
 
 
-def test_every_memory_route_requires_the_token(control):
-    app, token, _, _ = control
+def test_every_memory_route_requires_access(control):
+    app, _, _ = control
+    expired = AccessTeam.token(iat=int(time.time()) - 7200, nbf=None, exp=int(time.time()) - 3600)
     for method, route, body in ROUTES:
-        for supplied in (None, "forged", ""):
+        for supplied, status in (("", 401), ("forged", 403), (expired, 403),
+                                 (AccessTeam.token(aud=["another-app"]), 403)):
             headers, out = call(app, PREFIX + route, method, body, token=supplied)
-            assert headers["status"] == 401, route
-            assert headers["Cache-Control"] == "no-store"
-            assert out == {"error": {"code": "unauthorized", "retryable": False}}
-    token.unlink()
+            assert headers["status"] == status, route
+            assert headers["Cache-Control"] == "no-store" and "kayak" not in json.dumps(out)
+            assert out["error"]["code"].startswith("access_")
+    down = ControlApp(None, None, None, access=AccessTeam.verifier(lambda url, timeout: b"down"), memory=app.memory)
     for method, route, body in ROUTES:
-        assert call(app, PREFIX + route, method, body)[0]["status"] == 503
-    token.write_text("synthetic-token")
+        headers, out = call(down, PREFIX + route, method, body)
+        assert headers["status"] == 503 and out["error"]["code"] == "access_keys_unavailable", route
     # Fixed route table: wrong method, unknown route, traversal and query strings are 404.
     for method, route in (("GET", "/memory/claims"), ("POST", "/memory/queue"), ("DELETE", "/memory/claims/1"),
                           ("POST", "/memory/claims/1"), ("GET", "/memory/claims/0"), ("GET", "/memory/../status"),
@@ -132,7 +134,7 @@ def test_every_memory_route_requires_the_token(control):
 
 
 def test_no_write_routes_exist(control):
-    app, _, ids, _ = control
+    app, ids, _ = control
     for action in ("accept", "reject", "edit", "forget", "apply", "suggest", "undo_auto", "review"):
         for method in ("POST", "DELETE", "PUT"):
             for route in (f"/memory/{action}", f"/memory/claims/{ids['tea']}/{action}"):
@@ -140,7 +142,7 @@ def test_no_write_routes_exist(control):
 
 
 def test_claims_table_filters_search_and_paging(control):
-    app, _, ids, _ = control
+    app, ids, _ = control
     _, out = call(app, PREFIX + "/memory/claims", "POST", {})
     assert out["total"] == 6 and [c["id"] for c in out["items"]] == sorted(ids.values(), reverse=True)
     assert out["ledger_totals"] == {"accepted": 2, "pending": 3, "rejected": 1}
@@ -164,7 +166,7 @@ def test_claims_table_filters_search_and_paging(control):
 
 
 def test_claim_detail_has_chain_suggestion_and_full_history(control):
-    app, _, ids, _ = control
+    app, ids, _ = control
     headers, out = call(app, PREFIX + f"/memory/claims/{ids['first']}")
     assert headers["status"] == 200
     c = out["claim"]
@@ -182,7 +184,7 @@ def test_claim_detail_has_chain_suggestion_and_full_history(control):
 
 
 def test_queue_grouped_by_presort_with_counts(control):
-    app, _, ids, _ = control
+    app, ids, _ = control
     _, out = call(app, PREFIX + "/memory/queue")
     assert out["pending"] == 3
     assert out["counts"] == {"accept": 1, "duplicate": 1, "covered": 0, "reject": 0, "stale": 0, "keep": 0,
@@ -204,7 +206,7 @@ def test_queue_grouped_by_presort_with_counts(control):
 
 
 def test_queue_positions_match_the_digest_round(control, ledger_db):
-    app, _, _, _ = control
+    app, _, _ = control
     _, conn, _ = ledger_db
     _, out = call(app, PREFIX + "/memory/queue")
     group = ledger.digest(conn, topic="Other", limit=50)["group"]["items"]
@@ -213,7 +215,7 @@ def test_queue_positions_match_the_digest_round(control, ledger_db):
 
 
 def test_core_published_live_and_versions(control, ledger_db):
-    app, _, ids, _ = control
+    app, ids, _ = control
     _, out = call(app, PREFIX + "/memory/core")
     assert out["source"] == "published" and out["file"].startswith("core-")
     assert "green shed" in out["text"] and out["live_differs"] is False
@@ -232,7 +234,7 @@ def test_core_published_live_and_versions(control, ledger_db):
 
 
 def test_ledger_is_opened_read_only_and_never_blocks_the_writer(control, ledger_db):
-    app, _, ids, _ = control
+    app, ids, _ = control
     path, conn, _ = ledger_db
     reader = connect_ro(path)
     try:
@@ -268,9 +270,7 @@ def test_ledger_is_opened_read_only_and_never_blocks_the_writer(control, ledger_
 
 
 def test_unconfigured_sources_say_so(tmp_path):
-    token = tmp_path / "t"
-    token.write_text("synthetic-token")
-    app = ControlApp(tmp_path / "missing.db", "missing", "0" * 64, token)
+    app = ControlApp(tmp_path / "missing.db", "missing", "0" * 64)
     expected = {"/memory/claims": "ledger_unconfigured", "/memory/queue": "ledger_unconfigured",
                 "/memory/core": "core_unconfigured", "/memory/recall": "sidecar_unconfigured",
                 "/memory/episodes": "sidecar_unconfigured", "/memory/refresh": "receipts_unconfigured"}
@@ -308,7 +308,7 @@ def quoth_socket(tmp_path, ledger_db, state_db):
 
 
 def test_recall_is_the_sidecars_own_dry_run(control, quoth_socket, ledger_db):
-    app, _, ids, _ = control
+    app, ids, _ = control
     mn, socket_path = quoth_socket
     _, conn, _ = ledger_db
     app.memory.sidecar_socket = socket_path
@@ -333,7 +333,7 @@ def test_recall_is_the_sidecars_own_dry_run(control, quoth_socket, ledger_db):
 
 
 def test_recall_marks_cosine_matches(control, quoth_socket):
-    app, _, ids, _ = control
+    app, ids, _ = control
     mn, socket_path = quoth_socket
     app.memory.sidecar_socket = socket_path
 
@@ -351,7 +351,7 @@ def test_recall_marks_cosine_matches(control, quoth_socket):
 
 
 def test_sidecar_calls_are_single_flight(control, quoth_socket):
-    app, _, _, _ = control
+    app, _, _ = control
     _, socket_path = quoth_socket
     app.memory.sidecar_socket = socket_path
     assert app.memory.sidecar_slot.acquire(blocking=False)
@@ -363,7 +363,7 @@ def test_sidecar_calls_are_single_flight(control, quoth_socket):
 
 
 def test_refresh_history_is_an_allowlist(control):
-    app, _, _, receipts = control
+    app, _, receipts = control
     good = {"schema": "quoth-nightly/v1", "receipt_id": "20261026T020000Z-aaaaaaaaaaaa", "outcome": "SWITCH",
             "gate_mode": "content", "reasons": [], "seconds": {"build": 120.5, "eval": 30.25, "self_check": 2},
             "gold_drift": {"renamed": 2, "stale": 1, "ids": ["q-1"]},
@@ -411,14 +411,14 @@ def test_refresh_history_is_an_allowlist(control):
 @pytest.fixture
 def socket_mode(tmp_path, control, ledger_db, state_db):
     """Control process with no ledger file: the sidecar serves the ledger and core views."""
-    app, token, ids, receipts = control
+    app, ids, receipts = control
     path, _, _ = ledger_db
     mn = sidecar.Quoth(ledger_path=path, state_db=state_db, model="hash-ngram",
                            core_dir=tmp_path / "core")
     short = Path(tempfile.mkdtemp(prefix="mn"))
     server = sidecar.SidecarServer(short / "s.sock", mn)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    remote = ControlApp(None, None, None, token, memory=MemoryViews(
+    remote = ControlApp(None, None, None, memory=MemoryViews(
         sidecar_socket=server.socket_path, nightly_receipts=receipts))
     yield app, remote, ids
     server.shutdown()
@@ -469,20 +469,16 @@ def test_sidecar_ledger_view_route_refuses_anything_else(socket_mode):
         assert err.value.status == 400
 
 
-def test_memory_only_control_is_healthy_and_lab_is_off(tmp_path):
-    token = tmp_path / "t"
-    token.write_text("synthetic-token")
-    app = ControlApp(None, None, None, token, memory=MemoryViews())
-    headers, out = call(app, "/health", token=None)
+def test_memory_only_control_is_healthy_and_lab_is_off():
+    app = ControlApp(None, None, None, memory=MemoryViews())
+    headers, out = call(app, "/health")
     assert headers["status"] == 200 and out == {"status": "ready", "lab": "disabled"}
     for route in ("/status", "/lab/operators", "/lab/pipelines/production"):
         headers, out = call(app, PREFIX + route)
         assert headers["status"] == 503 and out["error"]["code"] == "snapshot_unavailable"
-    token.unlink()
-    assert call(app, "/health", token=None)[0]["status"] == 503
 
 
 def test_control_cli_lab_flags_go_together(tmp_path):
     from quoth.control.__main__ import main
     with pytest.raises(SystemExit):
-        main(["--token-file", str(tmp_path / "t"), "--snapshot", str(tmp_path / "x.db")])
+        main(["--snapshot", str(tmp_path / "x.db")])

@@ -8,7 +8,7 @@ import re
 import pytest
 
 from quoth import hermes_install
-from quoth.assets import hermes_plugin_dir, webui_extension_dir
+from quoth.assets import hermes_plugin_dir, memory_page_dir
 
 ROOT = Path(__file__).resolve().parents[1]
 SKILLS = ROOT / "hermes_plugin" / "quoth" / "skills"
@@ -82,12 +82,10 @@ def test_install_ships_skills_and_marker(tmp_path):
 def test_path_command(capsys):
     assert hermes_install.main(["path", "--skills"]) == 0
     assert Path(capsys.readouterr().out.strip()) == hermes_plugin_dir() / "skills"
-    assert hermes_install.main(["path", "--webui-extension"]) == 0
-    ext = Path(capsys.readouterr().out.strip())
-    assert ext == webui_extension_dir() and (ext / "extensions.json").is_file()
 
 
-def test_wheel_packages_skills_and_webui_extension():
+def test_wheel_packages_skills_and_the_memory_page():
     pyproject = (ROOT / "pyproject.toml").read_text()
     assert '"hermes_plugin/quoth" = "quoth/_hermes_plugin/quoth"' in pyproject
-    assert '"web/control-surface" = "quoth/_webui_extension"' in pyproject
+    assert '"web/memory-page" = "quoth/_memory_page"' in pyproject
+    assert (memory_page_dir() / "index.html").is_file()

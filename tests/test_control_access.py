@@ -1,0 +1,299 @@
+"""Cloudflare Access at the origin: the token check at its connector, and the routes it gates."""
+import base64
+import io
+import json
+import socket
+import time
+
+import jwt
+import pytest
+
+from conftest import AccessTeam
+from quoth.control import access as access_mod
+from quoth.control.access import AccessDenied, AccessVerifier, fetch_certs
+from quoth.control.api import PREFIX, ControlApp
+from quoth.control.memory import MemoryViews
+
+CSP = "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+
+
+def denied(verifier, token):
+    with pytest.raises(AccessDenied) as err:
+        verifier.verify(token)
+    return err.value.status, err.value.code
+
+
+class Clock:
+    def __init__(self):
+        self.now = 1000.0
+
+    def __call__(self):
+        return self.now
+
+
+class Fetch:
+    """A stubbed key endpoint: counts calls; answers with `kids`' key set, or runs `effect`."""
+
+    def __init__(self, *kids, effect=None):
+        self.kids, self.effect, self.calls = list(kids), effect, 0
+
+    def __call__(self, url, timeout):
+        self.calls += 1
+        assert url == "https://synthetic.cloudflareaccess.com/cdn-cgi/access/certs" and timeout == 5.0
+        if self.effect:
+            return self.effect()
+        return AccessTeam.certs(*self.kids)
+
+
+# ------------------------------------------------------------------ the token check
+
+
+def test_valid_token_passes():
+    claims = AccessTeam.verifier().verify(AccessTeam.token())
+    assert claims["email"] == "owner@example.com" and claims["aud"] == [AccessTeam.AUD]
+
+
+@pytest.mark.parametrize("token", [None, ""])
+def test_missing_token_is_401(token):
+    assert denied(AccessTeam.verifier(), token) == (401, "access_required")
+
+
+def _hs256():
+    return jwt.encode({"aud": AccessTeam.AUD, "iss": "https://" + AccessTeam.DOMAIN, "iat": int(time.time()),
+                       "exp": int(time.time()) + 600}, "s" * 32, algorithm="HS256", headers={"kid": "k1"})
+
+
+def _alg_none():
+    def part(value):
+        return base64.urlsafe_b64encode(json.dumps(value).encode()).rstrip(b"=").decode()
+    now = int(time.time())
+    return part({"alg": "none", "kid": "k1", "typ": "JWT"}) + "." + part(
+        {"aud": [AccessTeam.AUD], "iss": "https://" + AccessTeam.DOMAIN, "iat": now, "exp": now + 600}) + "."
+
+
+def _tampered():
+    header, payload, signature = AccessTeam.token().split(".")
+    claims = json.loads(base64.urlsafe_b64decode(payload + "=="))
+    claims["email"] = "someone@example.com"
+    forged = base64.urlsafe_b64encode(json.dumps(claims).encode()).rstrip(b"=").decode()
+    return ".".join((header, forged, signature))
+
+
+BAD_TOKENS = {
+    "wrong_aud": lambda: AccessTeam.token(aud=["another-app"]),
+    "wrong_iss": lambda: AccessTeam.token(iss="https://other.cloudflareaccess.com"),
+    "expired": lambda: AccessTeam.token(iat=int(time.time()) - 7200, nbf=int(time.time()) - 7200,
+                                        exp=int(time.time()) - 3600),
+    "not_yet_valid": lambda: AccessTeam.token(nbf=int(time.time()) + 3600),
+    "issued_in_future": lambda: AccessTeam.token(iat=int(time.time()) + 3600, nbf=None),
+    "no_exp": lambda: AccessTeam.token(exp=None),
+    "hs256": _hs256,
+    "alg_none": _alg_none,
+    "signed_by_another_key_same_kid": lambda: AccessTeam.token(kid="k1", signer="other"),
+    "tampered_signature": _tampered,
+    "not_a_jwt": lambda: "not.a.jwt",
+    "unknown_kid": lambda: AccessTeam.token(kid="k-unknown"),
+}
+
+
+@pytest.mark.parametrize("case", sorted(BAD_TOKENS))
+def test_bad_token_is_403(case):
+    status, _ = denied(AccessTeam.verifier(), BAD_TOKENS[case]())
+    assert status == 403
+
+
+def test_key_fetch_error_is_503():
+    def fail():
+        raise OSError("connection refused")
+    assert denied(AccessTeam.verifier(Fetch(effect=fail)), AccessTeam.token()) == (503, "access_keys_unavailable")
+
+
+@pytest.mark.parametrize("answer", [b"<html>login</html>", b'{"keys": []}', b'{"keys": [{"kty": "oct", "k": "x"}]}'])
+def test_an_answer_without_rsa_keys_is_503(answer):
+    assert denied(AccessTeam.verifier(Fetch(effect=lambda: answer)), AccessTeam.token())[0] == 503
+
+
+def test_slow_answer_past_the_timeout_is_503_and_not_cached():
+    clock = Clock()
+
+    def slow():
+        clock.now += 6  # the answer arrives after the 5-second budget
+        return AccessTeam.certs("k1")
+    fetch = Fetch("k1", effect=slow)
+    verifier = AccessTeam.verifier(fetch, clock=clock)
+    assert denied(verifier, AccessTeam.token())[0] == 503
+    # No retry storm: within the refetch interval nothing is fetched again.
+    assert denied(verifier, AccessTeam.token())[0] == 503 and fetch.calls == 1
+    clock.now += access_mod.REFETCH_INTERVAL
+    fetch.effect = None
+    assert verifier.verify(AccessTeam.token()) and fetch.calls == 2
+
+
+def test_hung_key_endpoint_is_503_within_the_timeout():
+    """About real time: a loopback socket that accepts and never answers; the fetch must give up."""
+    server = socket.socket()
+    server.bind(("127.0.0.1", 0))
+    server.listen(1)
+    url = "http://127.0.0.1:%d/cdn-cgi/access/certs" % server.getsockname()[1]
+    try:
+        begin = time.monotonic()
+        with pytest.raises(OSError):
+            fetch_certs(url, 0.2)
+        verifier = AccessTeam.verifier(lambda _url, timeout: fetch_certs(url, timeout), timeout=0.2)
+        assert denied(verifier, AccessTeam.token())[0] == 503
+        assert time.monotonic() - begin < 3
+    finally:
+        server.close()
+
+
+def test_new_kid_is_fetched_once_per_interval():
+    clock = Clock()
+    fetch = Fetch("k1")
+    verifier = AccessTeam.verifier(fetch, clock=clock)
+    assert verifier.verify(AccessTeam.token("k1")) and fetch.calls == 1
+    assert verifier.verify(AccessTeam.token("k1")) and fetch.calls == 1  # cached
+    clock.now += access_mod.REFETCH_INTERVAL
+    fetch.kids = ["k1", "k2"]  # the team rotated its key
+    assert verifier.verify(AccessTeam.token("k2")) and fetch.calls == 2
+    assert denied(verifier, AccessTeam.token("k3")) == (403, "access_unknown_key")
+    assert denied(verifier, AccessTeam.token("k3"))[0] == 403 and fetch.calls == 2  # one refetch per interval
+    assert verifier.verify(AccessTeam.token("k1")) and fetch.calls == 2
+
+
+def test_keys_expire_and_are_fetched_again():
+    clock = Clock()
+    fetch = Fetch("k1")
+    verifier = AccessTeam.verifier(fetch, clock=clock)
+    verifier.verify(AccessTeam.token())
+    clock.now += access_mod.KEYS_MAX_AGE
+    fetch.kids = ["k2"]  # k1 withdrawn: the old cached key no longer admits
+    assert denied(verifier, AccessTeam.token("k1"))[0] == 403 and fetch.calls == 2
+
+
+def test_the_lock_is_never_held_across_the_fetch():
+    holder = {}
+
+    def check():
+        assert not holder["verifier"]._lock.locked()
+        return AccessTeam.certs("k1")
+    holder["verifier"] = AccessTeam.verifier(Fetch(effect=check))
+    assert holder["verifier"].verify(AccessTeam.token())
+
+
+@pytest.mark.parametrize("domain", ["evil.example.com", "https://synthetic.cloudflareaccess.com",
+                                    "synthetic.cloudflareaccess.com/x", "a.cloudflareaccess.com.evil.com"])
+def test_team_domain_must_be_a_cloudflare_access_domain(domain):
+    with pytest.raises(ValueError):
+        AccessVerifier(domain, AccessTeam.AUD)
+
+
+# ------------------------------------------------------------------ the gated routes
+
+
+def call(app, path, method="GET", token=None):
+    headers = {}
+
+    def respond(status, fields):
+        headers["status"] = int(status[:3])
+        headers.update(dict(fields))
+    env = {"PATH_INFO": path, "REQUEST_METHOD": method, "QUERY_STRING": "", "wsgi.input": io.BytesIO(b"")}
+    if token is not None:
+        env["HTTP_CF_ACCESS_JWT_ASSERTION"] = token
+    return headers, b"".join(app(env, respond))
+
+
+GATED = ["/", "/boot.js", "/control.css", PREFIX + "/memory/sources", PREFIX + "/memory/queue", "/favicon.ico"]
+
+
+def test_health_is_open_and_shows_no_memory():
+    app = ControlApp(None, None, None, access=AccessTeam.verifier(), memory=MemoryViews())
+    headers, body = call(app, "/health")
+    assert headers["status"] == 200 and json.loads(body) == {"status": "ready", "lab": "disabled"}
+    assert call(app, "/health", "POST")[0]["status"] == 401  # only GET /health is open
+
+
+@pytest.mark.parametrize("path", GATED)
+def test_every_route_but_health_is_gated(path):
+    fail = Fetch(effect=lambda: (_ for _ in ()).throw(OSError("down")))
+    for verifier, token, status in [(AccessTeam.verifier(), None, 401),
+                                    (AccessTeam.verifier(), BAD_TOKENS["wrong_aud"](), 403),
+                                    (AccessTeam.verifier(fail), AccessTeam.token(), 503)]:
+        app = ControlApp(None, None, None, access=verifier, memory=MemoryViews())
+        headers, body = call(app, path, token=token)
+        assert headers["status"] == status, path
+        assert headers["Content-Type"].startswith("application/json")
+        assert json.loads(body)["error"]["code"].startswith("access_")  # an error, never a page or memory byte
+
+
+def test_the_page_is_served_with_a_valid_token():
+    app = ControlApp(None, None, None, access=AccessTeam.verifier(), memory=MemoryViews())
+    token = AccessTeam.token()
+    for path, kind, marker in [("/", "text/html", b'src="/boot.js"'), ("/boot.js", "text/javascript", b"'/api/memory/v1'"),
+                               ("/control.css", "text/css", b".quoth-page")]:
+        headers, body = call(app, path, token=token)
+        assert headers["status"] == 200 and headers["Content-Type"].startswith(kind) and marker in body, path
+    headers, body = call(app, PREFIX + "/memory/sources", token=token)
+    assert headers["status"] == 200 and json.loads(body)["ledger"] is False
+
+
+def test_loopback_development_serves_without_access():
+    app = ControlApp(None, None, None, memory=MemoryViews())
+    assert call(app, "/")[0]["status"] == 200
+
+
+@pytest.mark.parametrize("path, token", [("/", True), ("/boot.js", True), ("/control.css", True),
+                                         (PREFIX + "/memory/sources", True), ("/health", False), ("/", False),
+                                         (PREFIX + "/nope", True)])
+def test_every_response_carries_the_strict_headers(path, token):
+    app = ControlApp(None, None, None, access=AccessTeam.verifier(), memory=MemoryViews())
+    headers, _ = call(app, path, token=AccessTeam.token() if token else None)
+    assert headers["Content-Security-Policy"] == CSP
+    assert headers["Cache-Control"] == "no-store" and headers["X-Content-Type-Options"] == "nosniff"
+    assert headers["Referrer-Policy"] == "no-referrer"
+
+
+def test_the_page_keeps_to_its_own_origin():
+    """CSP self only: no inline script or style element, no outside URL in the page files."""
+    from quoth.assets import memory_page_dir
+    page = memory_page_dir()
+    html = (page / "index.html").read_text()
+    assert "<style" not in html and html.count("<script") == 1 and 'src="/boot.js"' in html
+    for name in ("index.html", "boot.js", "control.css"):
+        text = (page / name).read_text()
+        assert "http://" not in text.replace("http://www.w3.org/2000/svg", "") and "https://" not in text, name
+
+
+# ------------------------------------------------------------------ the command line
+
+
+@pytest.fixture
+def served(monkeypatch):
+    from quoth.control import __main__ as cli
+    seen = {}
+    monkeypatch.setattr(cli, "serve", lambda app, host, port: seen.update(app=app, host=host, port=port))
+    return cli.main, seen
+
+
+@pytest.mark.parametrize("argv", [["--host", "0.0.0.0"], ["--host", "quoth-control"], ["--token-file", "t"],
+                                  ["--access-team-domain", AccessTeam.DOMAIN],
+                                  ["--access-aud", AccessTeam.AUD],
+                                  ["--access-team-domain", "evil.example.com", "--access-aud", AccessTeam.AUD]])
+def test_cli_refuses_an_open_or_half_configured_page(served, argv):
+    main, seen = served
+    with pytest.raises(SystemExit):
+        main(argv)
+    assert not seen
+
+
+def test_cli_serves_behind_access_on_any_host(served):
+    main, seen = served
+    main(["--host", "0.0.0.0", "--access-team-domain", AccessTeam.DOMAIN, "--access-aud", AccessTeam.AUD])
+    assert seen["host"] == "0.0.0.0" and isinstance(seen["app"].access, AccessVerifier)
+    assert seen["app"].access.aud == AccessTeam.AUD
+
+
+def test_cli_defaults_to_loopback_without_access(served):
+    main, seen = served
+    main([])
+    assert seen["host"] == "127.0.0.1" and seen["app"].access is None
+

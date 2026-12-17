@@ -1,4 +1,4 @@
-"""Isolated control tests: no WebUI, vault or production service."""
+"""Isolated control tests: no vault or production service."""
 import io
 import json
 import http.client
@@ -27,21 +27,19 @@ def app(conn, vault, db_path, tmp_path):
     conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
     import hashlib
     digest = hashlib.sha256(db_path.read_bytes()).hexdigest()
-    token = tmp_path / "quoth.token"
-    token.write_text("synthetic-token")
-    service = ControlApp(db_path, "synthetic", digest, token, embedder=embedder, model="hash-ngram")
+    service = ControlApp(db_path, "synthetic", digest, embedder=embedder, model="hash-ngram")
     assert service.ready
-    return service, token, tmp_path
+    return service, tmp_path
 
 
-def call(app, path, method="GET", body=None, token: str | None = "synthetic-token", **env):
+def call(app, path, method="GET", body=None, **env):
     data = b"" if body is None else json.dumps(body).encode()
     headers = {}
     def respond(status, fields):
         headers["status"] = int(status[:3]); headers.update(dict(fields))
     result = app({"PATH_INFO": path, "REQUEST_METHOD": method, "QUERY_STRING": "",
                   "CONTENT_TYPE": "application/json", "CONTENT_LENGTH": str(len(data)),
-                  "wsgi.input": io.BytesIO(data), "HTTP_X_HERMES_SIDECAR_TOKEN": token, **env}, respond)
+                  "wsgi.input": io.BytesIO(data), **env}, respond)
     return headers, json.loads(b"".join(result) or b"null")
 
 
@@ -50,31 +48,22 @@ def trace_request(app, query="PRIVATE_SENTINEL", k=10):
             "query_class": "unknown", "reason_code": "unknown"}
 
 
-def test_auth_rotation_path_and_private_errors(app):
-    service, token, _ = app
-    assert call(service, "/health", token=None)[1] == {"status": "ready"}
-    for value, status in [(None, 401), ("forged", 401)]:
-        hdr, body = call(service, PREFIX + "/status", token=value)
-        assert hdr["status"] == status and hdr["Cache-Control"] == "no-store"
-        assert "snapshot" not in str(body)
-    token.write_text("rotated")
-    assert call(service, PREFIX + "/status")[0]["status"] == 401
-    assert call(service, PREFIX + "/status", token="rotated")[0]["status"] == 200
-    snapshots = call(service, PREFIX + "/snapshots", token="rotated")[1]
+def test_status_receipts_and_path_errors(app):
+    service, _ = app
+    assert call(service, "/health")[1] == {"status": "ready"}
+    assert call(service, PREFIX + "/status")[0]["status"] == 200
+    snapshots = call(service, PREFIX + "/snapshots")[1]
     assert snapshots["snapshots"][0]["live"] == "unknown"
     for route in ("freshness", "runtime", "quality"):
-        _, receipt = call(service, PREFIX + "/" + route, token="rotated")
+        _, receipt = call(service, PREFIX + "/" + route)
         assert receipt["state"] == "unavailable" and receipt["data"] is None
-    token.unlink()
-    assert call(service, PREFIX + "/lab/operators", token="rotated")[0]["status"] == 503
-    token.write_text("synthetic-token")
     for path in (PREFIX + "/../status", PREFIX + "/status?query=private", "/status"):
         assert call(service, path)[0]["status"] == 404
     assert call(service, PREFIX + "/status", QUERY_STRING="private")[0]["status"] == 404
 
 
 def test_trace_reveal_expiry_and_non_persistence(app):
-    service, token, directory = app
+    service, directory = app
     sent = "PRIVATE_SENTINEL"
     hdr, result = call(service, PREFIX + "/lab/runs/trace", "POST", trace_request(service, sent))
     assert hdr["status"] == 200 and hdr["Cache-Control"] == "no-store"
@@ -97,32 +86,32 @@ def test_trace_reveal_expiry_and_non_persistence(app):
 
 
 def test_invalid_snapshot_and_registry(app, tmp_path):
-    service, token, directory = app
+    service, directory = app
     assert call(service, PREFIX + "/lab/runs/trace", "POST", {**trace_request(service), "extra": 1})[0]["status"] == 400
     assert call(service, PREFIX + "/lab/runs/trace", "POST", {**trace_request(service), "pipeline_hash": "sha256:wrong"})[0]["status"] == 409
     spec = deepcopy(service.spec)
     spec["nodes"][1]["op"] = "rerank_cross_encoder"
     assert call(service, PREFIX + "/lab/pipelines/validate", "POST", spec)[1]["status"] == "invalid"
-    broken = ControlApp(tmp_path / "missing.db", "missing", "digest", token)
+    broken = ControlApp(tmp_path / "missing.db", "missing", "digest")
     assert not broken.ready
     assert call(broken, PREFIX + "/status")[1]["state"] == "invalid"
     assert call(broken, PREFIX + "/lab/runs/trace", "POST", trace_request(service))[0]["status"] == 503
 
 
 def test_snapshot_changed_after_readiness_denies_trace(app):
-    service, _, _ = app
+    service, _ = app
     with service.db_path.open("ab") as db:
         db.write(b"synthetic_corruption")
     headers, body = call(service, PREFIX + "/lab/runs/trace", "POST", trace_request(service))
     assert headers["status"] == 503 and body["error"]["code"] == "snapshot_unavailable"
     assert not service.ready
-    assert call(service, "/health", token=None)[0]["status"] == 503
+    assert call(service, "/health")[0]["status"] == 503
     assert call(service, PREFIX + "/status")[0]["status"] == 503
 
 
 @pytest.mark.parametrize("change", ["remove", "replace", "in_place"])
 def test_snapshot_admission_detects_path_and_inode_changes(app, change):
-    service, _, directory = app
+    service, directory = app
     original = service.db_path.read_bytes()
     if change == "remove":
         service.db_path.unlink()
@@ -134,26 +123,21 @@ def test_snapshot_admission_detects_path_and_inode_changes(app, change):
         with service.db_path.open("r+b") as database:
             database.seek(100)
             database.write(bytes([original[100] ^ 1]))
-    assert call(service, "/health", token=None)[0]["status"] == 503
+    assert call(service, "/health")[0]["status"] == 503
     headers, body = call(service, PREFIX + "/status")
     assert headers["status"] == 503 and body["state"] == "invalid"
     assert call(service, PREFIX + "/lab/runs/trace", "POST", trace_request(service))[0]["status"] == 503
 
 
-def test_startup_digest_mismatch_and_malformed_token_fail_closed(app):
-    service, token, _ = app
-    wrong = ControlApp(service.db_path, "synthetic", "0" * 64, token,
-                       embedder=service.embedder, model="hash-ngram")
+def test_startup_digest_mismatch_fails_closed(app):
+    service, _ = app
+    wrong = ControlApp(service.db_path, "synthetic", "0" * 64, embedder=service.embedder, model="hash-ngram")
     assert not wrong.ready
-    assert call(wrong, "/health", token=None)[0]["status"] == 503
-    token.write_text("bad token")
-    assert call(service, "/health", token=None)[0]["status"] == 503
-    headers, body = call(service, PREFIX + "/status", token="bad token")
-    assert headers["status"] == 503 and body["error"]["code"] == "token_unavailable"
+    assert call(wrong, "/health")[0]["status"] == 503
 
 
 def test_intact_requests_do_not_repeat_full_snapshot_digest(app):
-    service, _, _ = app
+    service, _ = app
     compare = {"query": "safe", "pipeline_hash": spec_hash(service.spec),
                "snapshot_id": "synthetic", "k_a": 2, "k_b": 1}
     with patch("quoth.control.api.file_digest", side_effect=AssertionError("digest reread")):
@@ -163,7 +147,7 @@ def test_intact_requests_do_not_repeat_full_snapshot_digest(app):
 
 
 def test_compare_is_real_and_query_private(app):
-    service, _, directory = app
+    service, directory = app
     request = {"query": "PRIVATE_SENTINEL", "pipeline_hash": spec_hash(service.spec),
                "snapshot_id": "synthetic", "k_a": 10, "k_b": 1}
     headers, result = call(service, PREFIX + "/lab/runs/compare", "POST", request)
@@ -176,7 +160,7 @@ def test_compare_is_real_and_query_private(app):
     assert b"PRIVATE_SENTINEL" not in b"".join(p.read_bytes() for p in directory.iterdir() if p.is_file())
 
 def test_inline_dag_trace_and_general_compare(app):
-    service, _, directory = app
+    service, directory = app
     draft = deepcopy(service.spec)
     draft["parent"] = spec_hash(service.spec)
     draft["name"] = "synthetic-filtered"
@@ -197,7 +181,7 @@ def test_inline_dag_trace_and_general_compare(app):
     assert b"PRIVATE_SENTINEL" not in b"".join(p.read_bytes() for p in directory.iterdir() if p.is_file())
 
 def test_fixed_eval_poll_and_protected_export_denial(app):
-    service, _, directory = app
+    service, directory = app
     service.lab_state = directory / "lab"
     service.code_commit = "a" * 40
     fake = {"schema": "quoth-lab-eval/v1", "spec_hash": spec_hash(service.spec),
@@ -258,7 +242,7 @@ def test_fixed_eval_poll_and_protected_export_denial(app):
 def test_eval_budget_rate_and_cancellation_fail_closed(app):
     import threading
     import time
-    service, _, directory = app
+    service, directory = app
     service.lab_state = directory / "lab"
     now = [100.0]
     service.clock = lambda: now[0]
@@ -326,7 +310,7 @@ def test_eval_budget_rate_and_cancellation_fail_closed(app):
 
 
 def test_unexpected_eval_failure_is_terminal_private_and_releases_slot(app):
-    service, _, directory = app
+    service, directory = app
     service.lab_state = directory / "lab"
     request = {"spec": service.spec,
                "suites": ["ordinary", "protected_facets", "e1_temporal", "abstention"]}
@@ -356,7 +340,7 @@ def test_unexpected_eval_failure_is_terminal_private_and_releases_slot(app):
 
 
 def test_unexpected_request_failure_is_bounded_json(app):
-    service, _, _ = app
+    service, _ = app
     with patch.object(service.receipts, "read", side_effect=RuntimeError("PRIVATE_SENTINEL")):
         headers, body = call(service, PREFIX + "/status")
     assert headers["status"] == 500
@@ -367,7 +351,7 @@ def test_unexpected_request_failure_is_bounded_json(app):
 
 
 def test_loopback_server_stays_responsive_while_expensive_work_is_blocked(app):
-    service, _, _ = app
+    service, _ = app
     entered = threading.Event()
     release = threading.Event()
     count = 0
@@ -388,13 +372,10 @@ def test_loopback_server_stays_responsive_while_expensive_work_is_blocked(app):
     server_thread.start()
     port = server.server_port
 
-    def request(path, method="GET", body=None, token=True):
+    def request(path, method="GET", body=None):
         connection = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
         payload = None if body is None else json.dumps(body)
-        headers = {"Content-Type": "application/json"}
-        if token:
-            headers["X-Hermes-Sidecar-Token"] = "synthetic-token"
-        connection.request(method, path, body=payload, headers=headers)
+        connection.request(method, path, body=payload, headers={"Content-Type": "application/json"})
         response = connection.getresponse()
         result = response.status, dict(response.getheaders()), json.loads(response.read() or b"null")
         connection.close()
@@ -410,7 +391,7 @@ def test_loopback_server_stays_responsive_while_expensive_work_is_blocked(app):
                 workers.append(worker)
                 worker.start()
             assert entered.wait(1)
-            assert request("/health", token=False)[0] == 200
+            assert request("/health")[0] == 200
             status, headers, value = request(PREFIX + "/status")
             assert status == 200 and value["state"] == "ok" and headers["Cache-Control"] == "no-store"
             busy = request(PREFIX + "/lab/runs/trace", "POST",

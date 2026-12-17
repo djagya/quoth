@@ -1,53 +1,39 @@
-# TEMPLATE: the Quoth WebUI memory views as one slim Compose service.
+# TEMPLATE: the Quoth memory page as one slim Compose service, behind Cloudflare Access.
 #
-# Why Compose and not an s6 service: the control process must listen on
-# 127.0.0.1:17889 inside the WebUI's network namespace (the WebUI proxies the
-# extension to that loopback origin), and the Hermes container is on another
-# Docker network. It cannot run inside the WebUI container either: the venv's
-# interpreter is the Hermes image's python, so this service runs the pinned
-# Hermes image with the install mounted read-only. No image is built.
+# The page (python -m quoth.control) listens on the Compose network, never on a
+# published host port. A Cloudflare tunnel connector on the same network routes the
+# page's hostname to http://quoth-control:17889, and an Access application on that
+# hostname admits only you. The page checks the Access token on every request
+# itself (--access-team-domain, --access-aud), so a request that reaches it any
+# other way gets 401/403 and no memory. It runs the pinned Hermes image with the
+# install mounted read-only (the venv's interpreter is the Hermes image's python).
+# No image is built.
 #
 # Host variables (all required, fail closed; put them in the stack's .env):
-#   QUOTH_IMAGE          the pinned Hermes image, by digest (same as the hermes service)
-#   QUOTH_PREFIX         absolute directory holding quoth-X.Y.Z/ and quoth-current, as
-#                        install-release.sh saw it (its --prefix)
-#   QUOTH_HOME           absolute directory of quoth's state (socket, refresh/), as the
-#                        sidecar sees it
-#   QUOTH_PYTHON         interpreter dir name inside the venv, e.g. python3.13
-#   WEBUI_STATE_VOLUME   the WebUI's named state volume (holds sidecar-auth/)
-#   HERMES_IMAGE_VOLUME  the data VOLUME the Hermes image declares; masked here
+#   QUOTH_IMAGE              the pinned Hermes image, by digest (same as the hermes service)
+#   QUOTH_PREFIX             absolute directory holding quoth-X.Y.Z/ and quoth-current, as
+#                            install-release.sh saw it (its --prefix)
+#   QUOTH_HOME               absolute directory of quoth's state (socket, refresh/), as the
+#                            sidecar sees it
+#   QUOTH_ACCESS_TEAM_DOMAIN your Access team domain, <team>.cloudflareaccess.com
+#   QUOTH_ACCESS_AUD         the Access application's AUD tag (Access > Applications > Overview)
+#   HERMES_IMAGE_VOLUME      the data VOLUME the Hermes image declares; masked here
 # Optional: QUOTH_PREFIX_SOURCE / QUOTH_HOME_SOURCE, the host directories behind
 # those paths when they differ (e.g. the install ran inside the Hermes container,
 # which sees a host directory at another path; default: the same path),
-# HERMES_UID / HERMES_GID (default 1000), QUOTH_TOKEN_NAME (default quoth: the
-# token the WebUI mints for the extension id "quoth").
+# HERMES_UID / HERMES_GID (default 1000).
 #
 # Same path inside as at install: a venv's interpreter links and quoth-current's
 # target are absolute or prefix-relative paths fixed when the venv was built, so
-# the install is mounted at exactly $QUOTH_PREFIX (and the state at $QUOTH_HOME)
-# in both containers. Mounted anywhere else, the interpreter does not start.
+# the install is mounted at exactly $QUOTH_PREFIX (and the state at $QUOTH_HOME).
+# Mounted anywhere else, the interpreter does not start.
 # Use: docker compose -f compose.yaml -f deploy/compose/quoth-control.yaml up -d
 # After `install-release.sh` moves quoth-current, restart quoth-control so it
-# execs the new version; the WebUI reads the extension through the same link.
+# execs the new version (the page files come from the same installed wheel).
 services:
-  hermes-webui:
-    environment:
-      HERMES_WEBUI_EXTENSION_DIR: ${QUOTH_PREFIX:?}/quoth-current/lib/${QUOTH_PYTHON:?}/site-packages/quoth/_webui_extension
-      HERMES_WEBUI_EXTENSION_MANIFEST: extensions.json
-      HERMES_SKIP_CHMOD: "1"
-    volumes:
-      # extensions.json + quoth/{boot.js,control.css}, straight from the installed wheel
-      # (HERMES_WEBUI_EXTENSION_DIR above), through quoth-current.
-      - ${QUOTH_PREFIX_SOURCE:-${QUOTH_PREFIX:?}}:${QUOTH_PREFIX:?}:ro
-
   quoth-control:
     image: ${QUOTH_IMAGE:?pinned Hermes image digest}
     container_name: quoth-control
-    # Shares ONLY the WebUI's network namespace (not its PID, filesystem or UID).
-    # Recreate this service whenever hermes-webui is recreated.
-    network_mode: service:hermes-webui
-    depends_on:
-      - hermes-webui
     user: "${HERMES_UID:-1000}:${HERMES_GID:-1000}"
     read_only: true
     cap_drop: [ALL]
@@ -60,8 +46,12 @@ services:
     # Memory views only (no lab snapshot). The ledger and core come from the
     # sidecar over its socket; this container never opens ledger.db.
     command:
-      - --token-file
-      - /run/webui-sidecar-auth/${QUOTH_TOKEN_NAME:-quoth}.token
+      - --host
+      - 0.0.0.0
+      - --access-team-domain
+      - ${QUOTH_ACCESS_TEAM_DOMAIN:?}
+      - --access-aud
+      - ${QUOTH_ACCESS_AUD:?}
       - --quoth-socket
       - ${QUOTH_HOME:?}/quoth.sock
       - --nightly-receipts
@@ -75,15 +65,7 @@ services:
       # sidecar recreates it on every restart (a file-level bind would go stale).
       # Nothing in this process opens the ledger or lane DBs (socket mode).
       - ${QUOTH_HOME_SOURCE:-${QUOTH_HOME:?}}:${QUOTH_HOME:?}:ro
-      # The subpath must exist before this container is created; the WebUI
-      # creates it on consent/mint. Never mount the whole WebUI state here.
-      - type: volume
-        source: ${WEBUI_STATE_VOLUME:?}
-        target: /run/webui-sidecar-auth
-        read_only: true
-        volume:
-          subpath: sidecar-auth
-    # /health: 200 once the token file is readable (memory-only mode).
+    # /health is the one route open without an Access token; it shows no memory.
     healthcheck:
       test: ["CMD", "curl", "-fsS", "--max-time", "4", "http://127.0.0.1:17889/health"]
       interval: 30s

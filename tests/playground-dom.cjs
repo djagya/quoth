@@ -53,10 +53,7 @@ class Element {
   querySelector(selector) { return this.querySelectorAll(selector)[0]; }
 }
 const body = new Element('body');
-// The WebUI's root: `.dark` toggles dark mode; --bg is defined in both modes.
-const rootClasses = new Set(['dark']); const rootVars = {'--bg': '#0D0D1A'};
-const documentElement = {classList: {contains: c => rootClasses.has(c)}};
-const document = {body, documentElement, hidden: false, createElement: tag => new Element(tag), createElementNS: (_, tag) => new Element(tag), activeElement: null};
+const document = {body, hidden: false, createElement: tag => new Element(tag), createElementNS: (_, tag) => new Element(tag), activeElement: null};
 const ops = [
   ['query_guard', 'Query', 'Query', true], ['dense_retrieve', 'Query', 'CandidateList', true],
   ['lexical_bm25', 'Query', 'CandidateList', true], ['filter', 'CandidateList', 'CandidateList', true],
@@ -115,13 +112,11 @@ const memory = {
                 reasons: ['private_hit@10_regressed'], gold_drift: {renamed: 2, stale: 1}, rollback: null}]},
 };
 let recallFails = true;
-const handle = {settings: {registerConfigure(fn) { this.open = fn; }}};
-let themeObserver;
-const window = {hermesExt: {register: () => handle}, getComputedStyle: () => ({getPropertyValue: name => rootVars[name] || ''}),
-  MutationObserver: class { constructor(fn) { themeObserver = fn; } observe() {} }};
+const window = {addEventListener() {}};
 const context = {window, document, structuredClone, console, setInterval: () => 1, clearInterval() {},
   fetch: async (url, args) => {
-    const path = url.split('/sidecar/api/memory/v1')[1];
+    assert(url.startsWith('/api/memory/v1/'), 'not the same-origin API: ' + url);
+    const path = url.slice('/api/memory/v1'.length);
     calls.push([path,args]);
     let result;
     if (path === '/memory/claims') result = memory.claims;
@@ -153,26 +148,21 @@ const context = {window, document, structuredClone, console, setInterval: () => 
     return {ok:true,status:200,json:async()=>result};
   }};
 
-vm.runInNewContext(fs.readFileSync('web/control-surface/quoth/boot.js','utf8'),context);
+vm.runInNewContext(fs.readFileSync('web/memory-page/boot.js','utf8'),context);
 const find = (part, tag = 'button') => body.querySelectorAll('*').find(x => x.tag === tag && x.textContent.includes(part));
 const flush = async () => { for (let i=0;i<8;i++) await new Promise(resolve => setImmediate(resolve)); };
 const text = () => body.querySelectorAll('*').map(x => x._text).filter(Boolean).join(' | ');
 (async () => {
-  handle.settings.open({restoreFocus() {}}); await flush();
-  // Accessible frame: a labelled modal dialog, two labelled navs, one main, the title focused.
-  const dialog = body.querySelector('.quoth-overlay');
-  assert.equal(dialog.attrs.role, 'dialog'); assert.equal(dialog.attrs['aria-modal'], 'true');
+  await flush();
+  // The page mounts itself on load: one page, two labelled navs, one main, one title; no dialog or launcher.
+  const page = body.querySelector('.quoth-page');
+  assert.equal(body.children.length, 1); assert.equal(page.attrs.role, undefined);
   assert.deepEqual(body.querySelectorAll('nav').map(x => x.attrs['aria-label']).slice(0, 2), ['Memory views', 'Retrieval lab']);
   assert.equal(body.querySelectorAll('main').length, 1);
-  assert(find('Quoth', 'h1') && body.querySelector('h1').focused, 'dialog title not focused on open');
+  assert(find('Quoth', 'h1'), 'no page title');
   // The overview leads: what needs you, what the assistant knows, health; never a decision button.
   assert(find('Overview', 'h2'), 'overview did not render: ' + text());
   assert(find('Needs you', 'h3') && find('What the assistant knows', 'h3') && find('Health', 'h3'));
-  // Theme follows the WebUI: `.dark` on :root, light when only --bg is set, the media query when neither.
-  assert.equal(dialog.dataset.scheme, 'dark');
-  rootClasses.delete('dark'); themeObserver(); assert.equal(dialog.dataset.scheme, 'light');
-  delete rootVars['--bg']; themeObserver(); assert.equal(dialog.dataset.scheme, undefined);
-  rootVars['--bg'] = '#0D0D1A'; rootClasses.add('dark'); themeObserver(); assert.equal(dialog.dataset.scheme, 'dark');
   // The sidecar row reports the sidecar, not the queue's red.
   const sidecarRow = body.querySelectorAll('.quoth-checks li').find(li => li.textContent.startsWith('Sidecar'));
   assert.equal(sidecarRow.dataset.status, 'green'); assert(sidecarRow.textContent.includes('reachable · v0.14.0') && !sidecarRow.textContent.includes('red'));
@@ -183,7 +173,7 @@ const text = () => body.querySelectorAll('*').map(x => x._text).filter(Boolean).
   noDecisions();
   // Keyboard: arrows move between views in the sidebar.
   const navButtons = body.querySelectorAll('.quoth-nav button');
-  document.activeElement = navButtons[0]; dialog.key('ArrowDown'); assert(navButtons[1].focused);
+  document.activeElement = navButtons[0]; page.key('ArrowDown'); assert(navButtons[1].focused);
   // Memory table, filters, detail, supersede chain, back.
   find('Memories').click(); await flush();
   assert(find('Memories', 'h2'), 'memories did not render: ' + text());
@@ -300,7 +290,7 @@ const text = () => body.querySelectorAll('*').map(x => x._text).filter(Boolean).
   assert(insert.children.some(x => x.value === 'filter'));
   insert.change('filter'); assert(find('Inspect filter'));
   assert.equal(body.querySelectorAll('*').filter(x => x.tag === 'textarea' && x.dataset.private).length,1);
-  const source = fs.readFileSync('web/control-surface/quoth/boot.js','utf8');
+  const source = fs.readFileSync('web/memory-page/boot.js','utf8');
   assert(!/localStorage|sessionStorage|indexedDB|innerHTML|console\./.test(source));
-  console.log('Synthetic DOM: dialog landmarks, overview, nav keys, memory table/filters/detail/chain/nevermore, review queue plan/buckets/round reply draft, no decision buttons, core, recall, episodes, refresh history; playground palette, typed ports, config, graph keyboard, linear add/remove/reorder, no storage or logging PASS');
+  console.log('Synthetic DOM: standalone page landmarks, overview, nav keys, memory table/filters/detail/chain/nevermore, review queue plan/buckets/round reply draft, no decision buttons, core, recall, episodes, refresh history; playground palette, typed ports, config, graph keyboard, linear add/remove/reorder, no storage or logging PASS');
 })().catch(error => {console.error(error);process.exitCode=1});
