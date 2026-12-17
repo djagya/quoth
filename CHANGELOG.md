@@ -3,7 +3,7 @@
 Notable changes, newest first. Versions follow `version` in `pyproject.toml`; releases are
 the `v*` tags.
 
-## Unreleased
+## 0.20.4 — the core fills itself from a nightly pick; evidence_bundle searches memory; use counting removed
 
 ### Memory
 
