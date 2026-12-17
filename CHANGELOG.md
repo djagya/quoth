@@ -3,7 +3,7 @@
 Notable changes, newest first. Versions follow `version` in `pyproject.toml`; releases are
 the `v*` tags.
 
-## Unreleased — the memory panel becomes its own page behind Cloudflare Access
+## 0.20.5 — the memory panel becomes its own page behind Cloudflare Access
 
 ### Memory page
 
