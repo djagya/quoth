@@ -755,16 +755,18 @@ python -m quoth.control --host 0.0.0.0 \
 
 - Without the two Access flags it binds IPv4 loopback only and answers only requests addressed
   to `127.0.0.1` or `localhost` (any other `Host` gets 403, which stops DNS rebinding from a web
-  page): run it this way on your own machine and nowhere else. A non-loopback `--host` without
-  them refuses to start.
+  page): run it this way on your own machine and nowhere else. Any `--host` but `127.0.0.1` or
+  `localhost` without them refuses to start.
 - With them, every request except `GET /health` must carry the `Cf-Access-Jwt-Assertion`
   header that Cloudflare Access adds: an RS256 token signed by a current key of your team
   (fetched from `https://<team>.cloudflareaccess.com/cdn-cgi/access/certs`, kept for an hour),
-  for your application's audience tag, issued by your team, and inside its validity window.
-  No header is 401, a bad token 403, and keys it cannot fetch 503 (fail closed; the fetch
-  gives up after 5 seconds). The page itself is gated too; `/health` shows no memory.
-- Every response is `Cache-Control: no-store` with a self-only Content-Security-Policy, no
-  framing and no referrer.
+  for your application's audience tag, issued by your team, and inside its validity window
+  (no grace past `exp`; 30 seconds of clock skew on `iat` and `nbf`). No header is 401, a bad
+  token 403, and keys it cannot fetch 503 (fail closed; the whole fetch gives up after 5
+  seconds, and requests that arrive meanwhile wait for it). The page itself is gated too;
+  `/health` shows no memory. A client silent for 30 seconds is disconnected.
+- Every response, the server's own error pages included, is `Cache-Control: no-store` with a
+  self-only Content-Security-Policy, no framing and no referrer.
 - With `--quoth-socket` alone, ledger and core views come from the sidecar's
   `/v1/ledger-view`, so the page never opens `ledger.db`. Recall uses `/v1/prefetch` with
   `dry_run: true`, and episode search `/v1/episodes`, so the page shows exactly what the
