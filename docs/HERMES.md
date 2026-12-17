@@ -597,8 +597,8 @@ or `evidence.status` is anything but `ok` or
 dropped (the review's `dropped_copies` bucket); `ledger.unreviewed` counts auto-added memories
 the owner has not reviewed yet. `core_picks` reports the scheduled job's stored core pick
 (`picked_at`, `age_days`, `behind_days`, `picked`, `refused`; [LEDGER.md](LEDGER.md#health)):
-red with `ledger.reasons` `core_picks_behind` when a change to accepted memory has waited more
-than 2 days for a new pick.
+red with `ledger.reasons` `core_picks_behind` when a change to accepted memory made after what the
+pick had read has waited more than 2 days for a new pick.
 
 With `--core-dir`, `core` says whether the published core still matches the ledger, and
 `core_publish` shows the last publish after a review:

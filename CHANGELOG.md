@@ -13,15 +13,19 @@ the `v*` tags.
   always wait for the owner's review.
 - **The core fills itself from a nightly pick.** A scheduled job reads the memories that may fill the core
   (`review_claims action=core_input`, pages with a total, the room left and a stamp of the newest change) and
-  picks ids best first (`action=core_pick`, up to 200 ids). quoth accepts a pick only from a scheduled-job
+  picks ids best first (`action=core_pick`, up to 200 ids, with the stamp the first page returned). quoth accepts a pick only from a scheduled-job
   context (Hermes cron), refuses bad ids one by one and stores the rest (a `core_picked` ledger event; no
   migration). The core is now the consent claims (never cut), reviewed corrections, then the picked claims, each
   exactly as stored with its date (`(since YYYY-MM-DD)`) and `[unreviewed]` when the owner has not reviewed it;
   a claim that stops being current leaves at the next compile. Before the first pick it is the reviewed-only
   core; what changed there: consent first, each line dated, and 4,800 characters instead of 3,200 (a budget of
-  6,000 at 0.2 headroom). A picked claim that is edited or replaced stays picked as its successor.
+  6,000 at 0.2 headroom). A picked claim that the owner edits, or that a value the owner reviewed replaces, stays picked as that
+  successor; an unreviewed replacement waits for the next pick. The pick stores the stamp it read, so a memory
+  added while the job runs is offered the next night.
 - **`/v1/health` reports the pick** (`core_picks`): red with `core_picks_behind` when a change to accepted
-  memory has waited more than two days for a new pick.
+  memory made after what the pick had read has waited more than two days for a new pick. The core check
+  (`core`) is red when the published core's sha256 differs from the compiled core's: an unpublished pick, a
+  budget change or a changed date now show, and the sidecar republishes at startup.
 - **Every `evidence_bundle` query searches memory.** The reply carries `memories`: up to 6 accepted current
   claims closest to the query, picked as prefetch picks claims but with no relevance gate; `memory_history`
   reads the same list, so it no longer depends on the per-turn push's floors. The tool log records their ids.

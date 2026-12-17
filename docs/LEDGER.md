@@ -363,10 +363,11 @@ first), up to `budget × (1 − headroom)` characters (default 6000 × 0.8 = 4,8
 
 Picks are added one by one against the limit: a pick that does not fit is skipped
 (`dropped_ids`), and a later, shorter pick may still go in. A picked claim that the owner
-edits, or that a newer value replaces, stays picked through its successor (the edit, or the
-new value) while that is accepted and current; a claim that is rejected, forgotten or has its
-auto-add undone leaves the core at the next compile. Unreviewed claims carry `[unreviewed]`, the assistant's reviewed inferences
-`[inferred]`. `--publish DIR` writes immutable `core-<sha12>.md` and `.json` (mode 0444),
+edits, or that a newer value the owner reviewed replaces, stays picked through its successor
+(the edit, or the new value) while that is accepted and current; an unreviewed replacement
+waits for the next nightly pick, and the old value leaves meanwhile. A claim that is rejected,
+forgotten or has its auto-add undone leaves the core at the next compile. Unreviewed claims
+carry `[unreviewed]`, the assistant's reviewed inferences `[inferred]`. `--publish DIR` writes immutable `core-<sha12>.md` and `.json` (mode 0444),
 atomically repoints `core.md` and `core.json`, and records the version in `core_versions`. The
 sidecar serves `core.md` from `--core-dir` and republishes it after a review changes accepted
 memory, after an auto-add or a restatement, and after a pick.
@@ -378,13 +379,17 @@ nightly memory job), never by hand and never in a chat; quoth only renders what 
 `{id, kind, since, reviewed, text}` by (kind, id), with `total`, `room` (characters left after
 the header, consent and corrections), `stamp` (when accepted memory last changed: the newest
 ledger event other than a proposal, a suggestion, pending expiry or a pick) and the stored
-pick with its `at` (a job skips when `stamp` is not after `picked.at`). `action=core_pick`
-takes `ids` only (best first, up to 200; more is `too_many_ids`); the sidecar accepts it only from a scheduled-job context (Hermes cron, `agent_context`
+pick with its `at` and `seen` (a job skips when `stamp` is not after `picked.seen`).
+`action=core_pick` takes `ids` (best first, up to 200; more is `too_many_ids`) and the `stamp` the
+job read on its first page (`stamp_required`, `invalid_stamp`); the sidecar accepts it only from a scheduled-job context (Hermes cron, `agent_context`
 `cron`) and refuses it everywhere else, the owner's own chat included
 (`core_pick_requires_scheduled_job`). Each id that is not an accepted current claim of a core
 kind, or that goes in by itself, is refused on its own (`not_found`, `not_current`,
 `not_core_kind`, `always_in`); the rest are stored as a `core_picked` ledger event
-`{ids, refused}` (the newest wins; nothing is stored when every id is refused).
+`{ids, seen, refused}` (the newest wins; nothing is stored when every id is refused). `seen`
+is the stamp sent back, never later than the newest change (a made-up future stamp cannot hide
+changes), so a memory added or changed while the job ran is newer than `seen`: the next night's job
+does not skip, and health counts it.
 
 ## Health
 
@@ -404,16 +409,16 @@ published manifest (`DIR/core.json`):
          "missing": 1, "extra": 0, "compiled_at": "2026-11-06T09:00:00.000Z"}
 ```
 
-`missing` counts claims the core would carry now that the published core neither carries
-nor left out for its budget (an accept, an edit or a pick since it was published); `extra`
-counts claims it carries that it would no longer carry (a forget, an edit, an undone accept,
-a new pick).
-Counts only, never claim text. The comparison is by claim id, not by the core's sha256. A
-red core adds its reason to `reasons` and turns the whole check red:
+The core is stale when the compiled text's sha256 differs from the manifest's (the text holds
+nothing that varies with the clock, so this also catches a pick that was never republished, a
+budget change and a changed date or header). `missing` counts the claims the core would carry
+now that the published core does not; `extra` counts the claims it carries that it would no
+longer carry. Both are for display: a change that moves no claim in or out shows 0 and 0 and is
+still stale. Counts only, never claim text. A red core adds its reason to `reasons` and turns the whole check red:
 
 | Reason | When |
 |---|---|
-| `core_stale` | `missing` or `extra` is above 0 |
+| `core_stale` | the compiled core's sha256 differs from the published one |
 | `core_unpublished` | nothing is published in `DIR` while accepted core claims exist |
 | `core_unreadable` | `DIR/core.json` cannot be read as a manifest |
 
@@ -428,8 +433,8 @@ the sidecar that changes accepted memory) turns it green.
                "behind_days": 0.0, "picked": 52, "refused": 1}
 ```
 
-`behind_days` is how long the oldest change to accepted memory after the pick's own time
-(`picked_at`) has waited for a new pick; above 2 days the check is red (`core_picks_behind`). Before the first
+`behind_days` is how long the oldest change to accepted memory after what the pick had read
+(its `seen`) has waited for a new pick; above 2 days the check is red (`core_picks_behind`). Before the first
 pick it is green: the core is then the reviewed-only core.
 
 ## Proposal audit
