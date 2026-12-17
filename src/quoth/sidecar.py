@@ -63,6 +63,7 @@ from .ledger import core as ledger
 from .ledger.authored import (StateDbVerifier, approval, find_authored, is_assent, is_undo,
                               message_time, owner_message, owner_messages, previous_authored)
 from .claim_index import ClaimIndex
+from .episodes import MAX_QUERY
 from .ledger import compile as core_compile
 from .ledger.compile import CORE_BUDGET, compile_core, core_freshness, publish_core, published_core
 from . import history
@@ -133,11 +134,12 @@ def default_socket() -> Path:
 class SidecarError(Exception):
     """A refused request; `code` is stable and safe to show (no paths, no content)."""
 
-    def __init__(self, code: str, status: int = 400, extra: dict | None = None):
+    extra: dict = {}  # fields sent with the error (a failed search's `memories`); set per instance
+
+    def __init__(self, code: str, status: int = 400):
         super().__init__(code)
         self.code = code
         self.status = status
-        self.extra = extra or {}  # fields sent with the error (a failed search's `memories`)
 
 
 # ------------------------------------------------------------------ request fields
@@ -1356,6 +1358,8 @@ class Quoth:
         from .evidence_service import NoteNotFound
         from .retrieval import RetrievalInputError
         from .serving import SnapshotUnavailable
+        if query is not None and not 1 <= len(query.strip()) <= MAX_QUERY:
+            raise SidecarError("invalid_evidence_request")  # checked before memory is searched
         found = None if query is None else self.memories(query)  # a search also searches memory, first
         shown = {} if found is None else {"memories": [_memory_item(c) for c in found]}
         try:
@@ -1375,6 +1379,8 @@ class Quoth:
                 raise SidecarError("invalid_evidence_request") from exc
         except SidecarError as exc:
             exc.extra = shown  # the memories come back with the vault's error
+            if shown and not body.get("dry_run"):
+                self._log_tool("evidence_bundle", body, shown)
             raise
         result = {**result, **shown}
         if include_history and found is not None:
@@ -1398,7 +1404,7 @@ class Quoth:
         dense = []
         queries = getattr(self.evidence, "queries", None)
         if self.claim_index is not None and len(self.claim_index) and queries is not None:
-            try:  # the bundle just embedded this query: the vector comes from the cache
+            try:  # the bundle that follows reuses this vector from the same query cache
                 dense = self.claim_index.rank(queries.vector(self.model, queries.embedder(self.model), query),
                                               CLAIM_POOL)
             except Exception:

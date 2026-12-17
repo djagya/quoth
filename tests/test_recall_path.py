@@ -228,6 +228,38 @@ def test_memory_search_returns_up_to_six_claims_and_logs_their_ids(tmp_path, sta
         app.close()
 
 
+def test_memories_sent_with_a_vault_error_are_logged_and_a_bad_query_searches_nothing(tmp_path, state_db,  # noqa: F811
+                                                                                    monkeypatch):
+    records = []
+
+    class _Log:
+        def write(self, record):
+            records.append(record)
+
+        def close(self):
+            pass
+
+    app = _app(tmp_path, state_db, prefetch_log=_Log())
+    try:
+        with app.lock:
+            cid = _accept(app.conn, "Alex keeps the green tea tin on the top shelf.")
+        monkeypatch.setattr(app, "evidence", None)  # the vault search fails: evidence_unconfigured
+        with pytest.raises(sidecar.SidecarError) as err:
+            app.evidence_bundle({"query": "green tea tin", "session_id": "s"})
+        assert err.value.code == "evidence_unconfigured" and [m["id"] for m in err.value.extra["memories"]] == [cid]
+        [record] = records
+        assert record["memories"] == [cid] and record["results"] == []
+        searched = []
+        monkeypatch.setattr(app, "memories", lambda query: searched.append(query) or [])
+        for bad in ("", "   ", "x" * 2049):
+            with pytest.raises(sidecar.SidecarError) as err:
+                app.evidence_bundle({"query": bad})
+            assert err.value.code == "invalid_evidence_request" and err.value.extra == {}
+        assert searched == [] and len(records) == 1  # refused before memory was searched or logged
+    finally:
+        app.close()
+
+
 def test_a_gated_claim_slot_is_refilled_from_the_pool(tmp_path, state_db, monkeypatch):  # noqa: F811
     """Gate before the cut: dense claims under the floor give their slots to the next candidates."""
     app = _app(tmp_path, state_db, Gate(claims_min_cosine=0.8), hits=[{"locator": "a.md:1-1", "text": "x"}])
