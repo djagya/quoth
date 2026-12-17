@@ -3,7 +3,9 @@ import base64
 import io
 import json
 import socket
+import threading
 import time
+from wsgiref.simple_server import make_server
 
 import jwt
 import pytest
@@ -11,7 +13,7 @@ import pytest
 from conftest import AccessTeam
 from quoth.control import access as access_mod
 from quoth.control.access import AccessDenied, AccessVerifier, fetch_certs
-from quoth.control.api import PREFIX, ControlApp
+from quoth.control.api import PREFIX, BoundedThreadingWSGIServer, ControlApp, QuietHandler
 from quoth.control.memory import MemoryViews
 
 CSP = "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
@@ -102,6 +104,19 @@ def test_bad_token_is_403(case):
     assert status == 403
 
 
+def test_a_token_expired_one_second_ago_is_403():
+    """The clock-skew leeway covers iat and nbf only: an expired sign-in gets no grace."""
+    now = int(time.time())
+    token = AccessTeam.token(iat=now - 600, nbf=now - 600, exp=now - 1)
+    assert denied(AccessTeam.verifier(), token) == (403, "access_invalid")
+
+
+@pytest.mark.parametrize("claim", ["iat", "nbf"])
+def test_a_small_clock_skew_on_iat_and_nbf_is_allowed(claim):
+    token = AccessTeam.token(**{claim: int(time.time()) + 10})
+    assert AccessTeam.verifier().verify(token)["email"] == "owner@example.com"
+
+
 def test_key_fetch_error_is_503():
     def fail():
         raise OSError("connection refused")
@@ -168,6 +183,97 @@ def test_keys_expire_and_are_fetched_again():
     clock.now += access_mod.KEYS_MAX_AGE
     fetch.kids = ["k2"]  # k1 withdrawn: the old cached key no longer admits
     assert denied(verifier, AccessTeam.token("k1"))[0] == 403 and fetch.calls == 2
+
+
+@pytest.mark.parametrize("advance, kid, failed", [(access_mod.KEYS_MAX_AGE, "k1", 503),
+                                                (access_mod.REFETCH_INTERVAL, "k2", 403)])
+@pytest.mark.parametrize("answers", [True, False])
+def test_requests_during_a_key_fetch_wait_for_it(advance, kid, failed, answers):
+    """The page's Overview sends 5 calls at once. When the hourly refresh (or a rotated kid) starts a
+    fetch, every one of them waits for that fetch: 5 x 200 if it answers, none admitted on old keys if not."""
+    clock, arrived, release = Clock(), threading.Event(), threading.Event()
+    reads = []
+
+    def counting_clock():  # each request reads the clock once, under the lock, before it decides
+        reads.append(None)
+        if len(reads) == 5:
+            arrived.set()
+        return clock.now
+
+    def held():
+        assert release.wait(5)
+        if not answers:
+            raise OSError("down")
+        return AccessTeam.certs("k1", "k2")
+    fetch = Fetch("k1")
+    verifier = AccessTeam.verifier(fetch, clock=counting_clock)
+    assert verifier.verify(AccessTeam.token("k1"))  # a warm cache
+    clock.now += advance
+    fetch.effect, token, results = held, AccessTeam.token(kid), [None] * 5
+    reads.clear()
+
+    def request(i):
+        try:
+            results[i] = verifier.verify(token) and 200
+        except AccessDenied as err:
+            results[i] = err.status
+    threads = [threading.Thread(target=request, args=(i,)) for i in range(5)]
+    for thread in threads:
+        thread.start()
+    assert arrived.wait(5)  # all 5 arrived while the fetch is held open
+    release.set()
+    for thread in threads:
+        thread.join(5)
+    assert results == [200 if answers else failed] * 5 and fetch.calls == 2
+
+
+def test_a_hung_key_fetch_frees_the_request_at_its_deadline():
+    """A fetch that never answers (a hung resolver, say) costs the request its deadline, not its thread;
+    the late answer is dropped. A zero deadline keeps the test off real time."""
+    clock, release, finished = Clock(), threading.Event(), threading.Event()
+
+    def hang(url, timeout):
+        release.wait(5)
+        clock.now += 1  # the answer comes after the deadline
+        finished.set()
+        return AccessTeam.certs("k1")
+    verifier = AccessTeam.verifier(hang, clock=clock, timeout=0.0)
+    assert denied(verifier, AccessTeam.token()) == (503, "access_keys_unavailable")
+    assert not finished.is_set()  # the request came back while the fetch still hangs
+    release.set()
+    assert finished.wait(5) and verifier._fetched.wait(5)
+    assert denied(verifier, AccessTeam.token()) == (503, "access_keys_unavailable")
+
+
+def test_a_trickling_key_endpoint_is_503_at_the_total_deadline():
+    """About real time: a loopback endpoint that sends a byte every 50 ms never trips the per-read socket
+    timeout; the fetch's one total deadline must still end the request."""
+    server, stop, reached = socket.socket(), threading.Event(), threading.Event()
+    server.bind(("127.0.0.1", 0))
+    server.listen(1)
+    url = "http://127.0.0.1:%d/cdn-cgi/access/certs" % server.getsockname()[1]
+
+    def trickle():
+        connection, _ = server.accept()
+        with connection:
+            connection.sendall(b"HTTP/1.0 200 OK\r\nContent-Type: application/json\r\nContent-Length: 9999\r\n\r\n")
+            reached.set()
+            for _ in range(60):  # three seconds at most
+                if stop.wait(0.05):
+                    break
+                connection.sendall(b" ")
+    sender = threading.Thread(target=trickle, daemon=True)
+    sender.start()
+    try:
+        verifier = AccessTeam.verifier(lambda _url, timeout: fetch_certs(url, timeout), clock=time.monotonic,
+                                    timeout=0.3)
+        begin = time.monotonic()
+        assert denied(verifier, AccessTeam.token()) == (503, "access_keys_unavailable")
+        assert time.monotonic() - begin < 1.5 and reached.is_set()  # it failed mid-answer, not before
+    finally:
+        stop.set()
+        sender.join(5)
+        server.close()
 
 
 def test_the_lock_is_never_held_across_the_fetch():
@@ -284,6 +390,59 @@ def test_every_response_carries_the_strict_headers(path, token):
     assert headers["Referrer-Policy"] == "no-referrer"
 
 
+@pytest.fixture
+def live_port():
+    """A real loopback server, as `serve` builds it."""
+    server = make_server("127.0.0.1", 0, ControlApp(None, None, None, memory=MemoryViews()),
+                         server_class=BoundedThreadingWSGIServer, handler_class=QuietHandler)
+    thread = threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True)
+    thread.start()
+    try:
+        yield server.server_port
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(5)
+
+
+def raw(port, data):
+    """The server's whole answer to `data`: (status, headers by lower-case name, body)."""
+    with socket.create_connection(("127.0.0.1", port), timeout=3) as client:
+        client.sendall(data)
+        answer = b""
+        while chunk := client.recv(65536):
+            answer += chunk
+    head, _, body = answer.partition(b"\r\n\r\n")
+    lines = head.decode("latin-1").split("\r\n")
+    fields = dict(line.split(": ", 1) for line in lines[1:])
+    return int(lines[0].split()[1]), {k.lower(): v for k, v in fields.items()}, body
+
+
+# Each request ends exactly where the server stops reading, so its close is clean.
+MALFORMED = {400: b"GARBAGE\r\n",
+             414: b"GET /" + b"a" * 65532,
+             431: b"GET / HTTP/1.1\r\n" + b"".join(b"X-%d: y\r\n" % i for i in range(101)),
+             505: b"GET / HTTP/9.9\r\n"}
+
+
+@pytest.mark.parametrize("status", sorted(MALFORMED))
+def test_the_servers_own_error_pages_carry_the_strict_headers(live_port, status):
+    got, fields, body = raw(live_port, MALFORMED[status])
+    assert got == status
+    assert fields["content-security-policy"] == CSP and fields["cache-control"] == "no-store"
+    assert fields["x-content-type-options"] == "nosniff" and fields["referrer-policy"] == "no-referrer"
+    assert b"ledger" not in body
+
+
+def test_an_idle_connection_is_closed(live_port, monkeypatch):
+    """About real time: the handler's socket timeout, shortened here, closes a client that sends nothing."""
+    assert QuietHandler.timeout and QuietHandler.timeout <= 60  # http.server's default is None: wait forever
+    monkeypatch.setattr(QuietHandler, "timeout", 0.2)
+    with socket.create_connection(("127.0.0.1", live_port), timeout=3) as idle:
+        assert idle.recv(1) == b""  # closed by the server, nothing sent
+    assert raw(live_port, b"GET /health HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n")[0] == 200
+
+
 def test_the_page_keeps_to_its_own_origin():
     """CSP self only: no inline script or style element, no outside URL in the page files."""
     from quoth.assets import memory_page_dir
@@ -307,6 +466,7 @@ def served(monkeypatch):
 
 
 @pytest.mark.parametrize("argv", [["--host", "0.0.0.0"], ["--host", "::1"], ["--host", "quoth-control"], ["--token-file", "t"],
+                                  ["--host", "127.0.0.2"], ["--host", "127.1"],
                                   ["--access-team-domain", AccessTeam.DOMAIN],
                                   ["--access-aud", AccessTeam.AUD],
                                   ["--access-team-domain", "evil.example.com", "--access-aud", AccessTeam.AUD]])
@@ -328,4 +488,10 @@ def test_cli_defaults_to_loopback_without_access(served):
     main, seen = served
     main([])
     assert seen["host"] == "127.0.0.1" and seen["app"].access is None
+
+
+def test_cli_serves_localhost_without_access(served):
+    main, seen = served
+    main(["--host", "localhost"])
+    assert seen["host"] == "localhost" and seen["app"].access is None
 
