@@ -56,7 +56,7 @@
     const fact = pick(TOPICS[topic]);
     const c = {id: id++, text: 'The owner ' + fact + '.', kind: KINDS[topic], origin, authority: AUTH[origin], proposer: origin === 'imported' ? 'builtin_memory' : 'assistant',
       review_status: status, current: status === 'accepted' || status === 'pending', recorded_at: iso(hoursAgo), quote_verified: origin === 'owner_statement' ? 1 : 0,
-      supersedes: null, superseded_by: null, valid_to: null, use_count: status === 'accepted' ? Math.floor(rand() * 30) : 0, auto_accepted: 0,
+      supersedes: null, superseded_by: null, valid_to: null, auto_accepted: 0,
       topic, ...extra};
     claims.push(c);
     return c;
@@ -93,7 +93,7 @@
   }
   const row = c => ({id: c.id, text: c.text, kind: c.kind, origin: c.origin, authority: c.authority, review_status: c.review_status,
     current: c.current, recorded_at: c.recorded_at, quote_verified: c.quote_verified, supersedes: c.supersedes, superseded_by: c.superseded_by,
-    valid_to: c.valid_to, use_count: c.use_count, auto_accepted: c.auto_accepted});
+    valid_to: c.valid_to, auto_accepted: c.auto_accepted});
   const counts = Object.fromEntries(ORDER.map(a => [a, pending.filter(c => c.suggestion.action === a).length]));
   const cleanup = counts.duplicate + counts.covered + counts.stale + counts.reject;
   const toRead = pending.length - cleanup;
@@ -144,7 +144,7 @@
         evidence_quote: c.origin === 'owner_statement' ? 'I ' + c.text.replace(/^The owner /, '').replace(/s\b/, '') : null,
         reason: c.origin === 'assistant_proposal' ? 'came up twice in conversation' : null, confidence: c.origin === 'assistant_proposal' ? 0.82 : null,
         subject_key: null, valid_from: c.review_status === 'accepted' ? c.recorded_at : null, reviewed_at: c.reviewed_at || null,
-        review_note: c.review_note || (c.review_status === 'accepted' ? 'approved via hermes:tg1:' + (5000 + c.id) : null), forget_reason: null, last_used_at: c.use_count ? iso(5) : null},
+        review_note: c.review_note || (c.review_status === 'accepted' ? 'approved via hermes:tg1:' + (5000 + c.id) : null), forget_reason: null},
       suggestion: c.suggestion || null,
       events: [{at: c.recorded_at, action: 'proposed', actor: c.proposer, detail: {kind: c.kind}},
         ...(c.suggestion ? [{at: iso(30), action: 'suggested', actor: 'assistant', detail: {action: c.suggestion.action, topic: c.suggestion.topic}}] : []),

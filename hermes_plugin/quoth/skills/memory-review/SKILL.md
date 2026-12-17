@@ -146,7 +146,11 @@ round.
 ## 4b. Memories added without review
 
 Memories quoted from the owner's own words may have been added at once
-(`auto`); they are recalled already but enter the core only once reviewed.
+(`auto`); they are recalled already, and enter the core when the nightly
+pick chooses them (marked `[unreviewed]`). Before the first nightly pick (and where no
+nightly job runs), the core holds the reviewed memories. After it, only permissions
+(consent) and reviewed corrections always go in; the nightly pick chooses the rest, and
+a reviewed edit of a picked memory keeps its place.
 When `digest` shows `unreviewed` N > 0, offer them after the topic rounds
 (or when the owner asks): "N memories were added without review. Go through
 them? (ok / skip)". Where the chat has buttons, also say that `/quoth review`

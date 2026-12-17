@@ -74,7 +74,7 @@ const calls = [];
 // Synthetic memory fixtures: invented text only.
 const claim = (id, extra = {}) => ({id, text: 'Synthetic memory ' + id + ' about the blue shed', kind: 'environment',
   origin: 'assistant_proposal', authority: 'assistant', review_status: 'accepted', current: true, recorded_at: '2026-10-01T10:00:00.000Z',
-  quote_verified: 0, supersedes: null, superseded_by: null, valid_to: null, use_count: 0, auto_accepted: 0, suggestion: null, ...extra});
+  quote_verified: 0, supersedes: null, superseded_by: null, valid_to: null, auto_accepted: 0, suggestion: null, ...extra});
 const memory = {
   claims: {total: 3, offset: 0, limit: 50, ledger_totals: {accepted: 2, pending: 1},
     filters: {status: ['pending', 'accepted', 'rejected', 'expired', 'current'], kind: ['environment', 'preference'], authority: ['owner', 'assistant', 'imported']},

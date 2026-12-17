@@ -1,8 +1,9 @@
 """The recall decision path: one query vector per turn, one lexical measure (Russian
-included), the gate before the cut, the vault status line, use_count after the gate, and
+included), the gate before the cut, the vault status line, the push off while memory search stays, and
 the consistency fixes (episode floor basis, k_claims, tie-breaks)."""
 from __future__ import annotations
 
+import argparse
 import threading
 import time
 
@@ -149,7 +150,7 @@ def test_russian_coverage_counts_content_words_only():
     assert relevance.coverage(q, "Я оставила ключ в машине.") == round(2 / 3, 4)  # оставила, ключ
 
 
-# ------------------------------------------------------------------ use_count after the gate
+# ------------------------------------------------------------------ the gate decides what is injected
 
 class _Hits:
     queries = object()
@@ -167,22 +168,94 @@ def _app(tmp_path, state_db, gate=None, hits=(), evidence=True, **kw):  # noqa: 
                          gate=Gate() if gate is None else gate, **kw)
 
 
-def test_use_count_counts_only_injected_claims(tmp_path, state_db):  # noqa: F811
+def test_only_claims_past_the_gate_are_injected(tmp_path, state_db):  # noqa: F811
     app = _app(tmp_path, state_db, Gate(claims_min_lexical=0.5))
     try:
         with app.lock:
-            bike = _accept(app.conn, "The bike is in the garage.")
-            tea = _accept(app.conn, "Alex drinks green tea in the morning.")
-            rose = _accept(app.conn, "The garden has a tea rose.")
+            _accept(app.conn, "The bike is in the garage.")
+            _accept(app.conn, "Alex drinks green tea in the morning.")
+            _accept(app.conn, "The garden has a tea rose.")
         out = app.prefetch({"query": "what is the weather in the city"})  # function words + nothing
         assert out["claims"] == 0
-        app.prefetch({"query": "green tea morning"})
+        out = app.prefetch({"query": "green tea morning"})
+        assert out["claims"] == 1 and "drinks green tea" in out["text"]
+        assert "tea rose" not in out["text"]  # the rose shares one word of three: gated
+    finally:
+        app.close()
+
+
+def test_floors_out_of_range_turn_the_push_off_but_not_memory_search(tmp_path, state_db):  # noqa: F811
+    """--claims-min-cosine 2 --claims-min-lexical 2: no claim reaches a turn (no cosine or word
+    share reaches 2), while evidence_bundle still returns the matching memories, ungated."""
+    parser = argparse.ArgumentParser()
+    relevance.add_arguments(parser)
+    gate = relevance.from_args(parser.parse_args(["--claims-min-cosine", "2", "--claims-min-lexical", "2"]))
+    app = _app(tmp_path, state_db, gate)
+    try:
         with app.lock:
-            used = {r[0]: r[1] for r in app.conn.execute("SELECT id, use_count FROM claims")}
-        assert used == {bike: 0, tea: 1, rose: 0}  # the rose shares one word of three: gated
-        app.prefetch({"query": "green tea morning", "dry_run": True})  # dry runs never count
+            tea = _accept(app.conn, "Alex drinks green tea in the morning.")
+        out = app.prefetch({"query": "green tea morning"})
+        assert out["claims"] == 0 and "green tea" not in out["text"]
+        found = app.evidence_bundle({"query": "green tea morning", "include_history": True})
+        assert [m["id"] for m in found["memories"]] == [tea]
+        assert found["memory_history"]["items"] == []  # no past value: the list it reads is the same
+    finally:
+        app.close()
+
+
+def test_memory_search_returns_up_to_six_claims_and_logs_their_ids(tmp_path, state_db):  # noqa: F811
+    records = []
+
+    class _Log:
+        def write(self, record):
+            records.append(record)
+
+        def close(self):
+            pass
+
+    app = _app(tmp_path, state_db, prefetch_log=_Log())
+    try:
         with app.lock:
-            assert app.conn.execute("SELECT use_count FROM claims WHERE id = ?", (tea,)).fetchone()[0] == 1
+            ids = [_accept(app.conn, f"Alex owns green tea tin number {i}.") for i in range(8)]
+            _accept(app.conn, "The bike is in the garage.")
+        found = app.evidence_bundle({"query": "green tea tin", "session_id": "s"})
+        assert len(found["memories"]) == sidecar.PREFETCH_CLAIMS == 6 and {m["id"] for m in found["memories"]} < set(ids)
+        assert found["memories"][0].keys() == {"id", "kind", "authority", "text", "since", "reviewed"}
+        [record] = records
+        assert record["tool"] == "evidence_bundle" and record["memories"] == [m["id"] for m in found["memories"]]
+        assert "memories" not in app.evidence_bundle({"path": "a.md"})  # reading a note searches nothing
+    finally:
+        app.close()
+
+
+def test_memories_sent_with_a_vault_error_are_logged_and_a_bad_query_searches_nothing(tmp_path, state_db,  # noqa: F811
+                                                                                    monkeypatch):
+    records = []
+
+    class _Log:
+        def write(self, record):
+            records.append(record)
+
+        def close(self):
+            pass
+
+    app = _app(tmp_path, state_db, prefetch_log=_Log())
+    try:
+        with app.lock:
+            cid = _accept(app.conn, "Alex keeps the green tea tin on the top shelf.")
+        monkeypatch.setattr(app, "evidence", None)  # the vault search fails: evidence_unconfigured
+        with pytest.raises(sidecar.SidecarError) as err:
+            app.evidence_bundle({"query": "green tea tin", "session_id": "s"})
+        assert err.value.code == "evidence_unconfigured" and [m["id"] for m in err.value.extra["memories"]] == [cid]
+        [record] = records
+        assert record["memories"] == [cid] and record["results"] == []
+        searched = []
+        monkeypatch.setattr(app, "memories", lambda query: searched.append(query) or [])
+        for bad in ("", "   ", "x" * 2049):
+            with pytest.raises(sidecar.SidecarError) as err:
+                app.evidence_bundle({"query": bad})
+            assert err.value.code == "invalid_evidence_request" and err.value.extra == {}
+        assert searched == [] and len(records) == 1  # refused before memory was searched or logged
     finally:
         app.close()
 

@@ -8,6 +8,7 @@ import argparse
 from pathlib import Path
 from .api import ControlApp, serve
 from .memory import MemoryViews
+from ..ledger.compile import CORE_BUDGET
 
 
 def main(argv=None):
@@ -29,7 +30,7 @@ def main(argv=None):
                              " install: with --quoth-socket alone, the sidecar serves the ledger and core views")
     memory.add_argument("--core-dir", type=Path,
                         help="development only, with --ledger: published core directory (core.md)")
-    memory.add_argument("--core-budget", type=int, default=4000, help="budget for the live core compile")
+    memory.add_argument("--core-budget", type=int, default=CORE_BUDGET, help="budget for the live core compile")
     memory.add_argument("--quoth-socket", type=Path,
                         help="Quoth sidecar Unix socket, for recall (prefetch dry_run) and episode search")
     memory.add_argument("--nightly-receipts", type=Path, help="nightly refresh receipts directory; read only")

@@ -2,50 +2,112 @@
 
 The output is an immutable file `core-<sha12>.md` plus `core-<sha12>.json`, published
 by atomically replacing the `core.md`/`core.json` symlinks. Hermes reads `core.md`.
+
+What goes in, in this order: the consent claims (permissions and boundaries, never cut), the
+reviewed corrections, then the claims a scheduled job picked (`pick`, newest pick wins), each
+line exactly as stored and dated. Before any pick, the other reviewed claims fill the rest.
 """
 from __future__ import annotations
 
+from datetime import timedelta
 import hashlib
 import json
 import os
 from pathlib import Path
 import uuid
 
-from .core import AUTHORITY, _CURRENT, _now, _tx
+from .core import AUTHORITY, _CURRENT, LedgerRejected, _event, _fmt, _now, _parse, _tx, parse_time, spans
 
-# Section order of the core block; episodes stay in recall, never in the core.
-CORE_KINDS = ("identity", "consent", "correction", "preference", "environment", "person",
+# Section order of the core block, consent first; episodes stay in recall, never in the core.
+CORE_KINDS = ("consent", "correction", "identity", "preference", "environment", "person",
               "taste", "project_state", "pointer")
 TITLES = {"identity": "Identity", "consent": "Consent and boundaries", "correction": "Corrections",
           "preference": "Preferences", "environment": "Environment", "person": "People",
           "taste": "Taste", "project_state": "Projects", "pointer": "Where things are"}
-HEADER = ("Core memory (accepted by the owner or stated in the owner's own words). Entries"
-          " marked [inferred] are your inferences that the owner reviewed, not the owner's"
-          " words.")
+HEADER = ("Core memory (accepted by the owner or stated in the owner's own words; each line says since"
+          " when it holds). Entries marked [unreviewed] were added from the owner's words and wait for"
+          " the owner's review; entries marked [inferred] are your inferences that the owner reviewed,"
+          " not the owner's words.")
+CORE_BUDGET = 6000  # 4,800 characters at the default 0.2 headroom
+PICKED = "core_picked"  # ledger event of a scheduled job's pick: {ids, seen, refused}
+PICKS_MAX_BEHIND_DAYS = 2
+_IN_CORE = (f"review_status = 'accepted' AND {_CURRENT}"
+            f" AND kind IN ({','.join(repr(k) for k in CORE_KINDS)})")
+# Events that never change accepted memory: proposals, suggestions, pending expiry, picks.
+_NOT_MEMORY = ("proposed", "re_proposed", "suggested", "expired_latest_wins", "expired_age", PICKED)
 
 
-def compile_core(conn, budget_chars: int = 4000, headroom: float = 0.2) -> dict:
-    """Return {text, claim_ids, dropped_ids, chars, limit, budget}; fills to budget*(1-headroom)."""
+def _always(row) -> bool:
+    """In every core, ahead of any pick: consent claims and reviewed corrections."""
+    return row["kind"] == "consent" or (row["kind"] == "correction" and _reviewed(row))
+
+
+def _reviewed(row) -> bool:
+    return not (row["auto_accepted"] and row["reviewed_at"] is None)
+
+
+def _order(rows) -> list:
+    order = {kind: i for i, kind in enumerate(CORE_KINDS)}
+    return sorted(rows, key=lambda r: (order[r["kind"]], r["id"]))
+
+
+def picks(conn) -> dict | None:
+    """The newest pick (`pick`): {at, ids, seen, refused}, or None before the first."""
+    row = conn.execute("SELECT at, detail FROM ledger_events WHERE action = ? ORDER BY id DESC LIMIT 1",
+                       (PICKED,)).fetchone()
+    return None if row is None else {"at": row[0], **json.loads(row[1])}
+
+
+def memory_stamp(conn) -> str | None:
+    """When accepted memory last changed: the newest ledger event that can change it."""
+    return conn.execute(f"SELECT max(at) FROM ledger_events WHERE action NOT IN {_NOT_MEMORY}").fetchone()[0]
+
+
+def compile_core(conn, budget_chars: int = CORE_BUDGET, headroom: float = 0.2, *,
+                 picked: list[int] | None = None) -> dict:
+    """Return {text, claim_ids, dropped_ids, chars, limit, budget}; fills to budget*(1-headroom).
+
+    `picked` defaults to the stored picks (`picks`). Consent claims always go in, past the limit
+    if they must; then reviewed corrections, then the picked claims in pick order (only those
+    still accepted and current; an edited or replaced pick goes in as its successor when the
+    owner reviewed that), or without picks the other reviewed claims by (kind, id). A
+    claim that does not fit is dropped (`dropped_ids`). Lines are grouped by kind.
+    """
     if budget_chars <= 0 or not 0 <= headroom < 1:
         raise ValueError("invalid core budget")
     limit = int(budget_chars * (1 - headroom))
-    # Auto-added claims enter the core once the owner has reviewed them (`reviewed_at`).
-    rows = conn.execute(
-        f"SELECT * FROM claims WHERE review_status = 'accepted' AND {_CURRENT}"
-        " AND NOT (auto_accepted = 1 AND reviewed_at IS NULL)"
-        f" AND kind IN ({','.join('?' * len(CORE_KINDS))})", CORE_KINDS).fetchall()
-    order = {kind: i for i, kind in enumerate(CORE_KINDS)}
-    # Within a section: most used first, then oldest first (stable, deterministic).
-    rows = sorted(rows, key=lambda r: (order[r["kind"]], -r["use_count"], r["id"]))
+    rows = {r["id"]: r for r in conn.execute(f"SELECT * FROM claims WHERE {_IN_CORE}")}
+    reviewed = _order(r for r in rows.values() if _reviewed(r))
+    if picked is None:
+        picked = (picks(conn) or {}).get("ids")
+    first = [r for r in reviewed if _always(r)]
+    if picked is None:  # before the first pick: every reviewed claim
+        rest = [r for r in reviewed if not _always(r)]
+    else:
+        # An edited or replaced pick stays picked through its reviewed successor; an unreviewed
+        # replacement waits for the next pick.
+        next_of = dict(conn.execute("SELECT c.id, c.superseded_by FROM claims c JOIN claims s"
+                                    " ON s.id = c.superseded_by WHERE s.reviewed_at IS NOT NULL"))
+        current = []
+        for claim_id in picked:
+            while claim_id in next_of:
+                claim_id = next_of[claim_id]
+            current.append(claim_id)
+        rest = [rows[i] for i in dict.fromkeys(current) if i in rows and not _always(rows[i])]
+    since = spans(conn, [r["id"] for r in first + rest])
     chosen: dict[str, list] = {}
     dropped = []
     length = len(HEADER)
-    for row in rows:
+    for row in first + rest:
         line = "- " + row["text"].replace("\n", " ").strip()
+        if row["id"] in since:
+            line += f" (since {since[row['id']][0][:10]})"
         if AUTHORITY[row["origin"]] == "assistant":
             line += " [inferred]"
+        if not _reviewed(row):
+            line += " [unreviewed]"
         cost = len(line) + 1 + (0 if row["kind"] in chosen else len(TITLES[row["kind"]]) + 5)
-        if length + cost > limit:
+        if length + cost > limit and row["kind"] != "consent":
             dropped.append(row["id"])
             continue
         chosen.setdefault(row["kind"], []).append((row["id"], line))
@@ -61,6 +123,87 @@ def compile_core(conn, budget_chars: int = 4000, headroom: float = 0.2) -> dict:
     text = "\n".join(parts) + "\n"
     return {"text": text, "claim_ids": ids, "dropped_ids": dropped, "chars": len(text),
             "limit": limit, "budget": budget_chars}
+
+
+def core_input(conn, *, offset: int = 0, limit: int = 100, budget_chars: int = CORE_BUDGET,
+               headroom: float = 0.2) -> dict:
+    """What a scheduled job picks the core from, one page at a time.
+
+    `items`: the accepted current claims of the core kinds that do not go in by themselves
+    (consent and reviewed corrections do), by (kind, id), each {id, kind, since, reviewed, text};
+    `total` counts them all. `room`: characters left for picks after the header, consent and
+    corrections. `stamp` (first page only, None on later pages): when accepted memory last changed
+    (`memory_stamp`), to send back with the pick, so a change made while the job reads stays newer
+    than it; a job whose `stamp` is not after `picked.seen` has nothing new to pick. `picked`:
+    the stored pick ({at, ids, seen, refused}), or None.
+    """
+    rows = _order(r for r in conn.execute(f"SELECT * FROM claims WHERE {_IN_CORE}") if not _always(r))
+    page = rows[offset:offset + limit]
+    since = spans(conn, [r["id"] for r in page])
+    fixed = compile_core(conn, budget_chars, headroom, picked=[])
+    return {"total": len(rows), "offset": offset, "stamp": memory_stamp(conn) if offset == 0 else None,
+            "room": max(0, fixed["limit"] - fixed["chars"]), "picked": picks(conn),
+            "items": [{"id": r["id"], "kind": r["kind"],
+                       "since": since[r["id"]][0][:10] if r["id"] in since else None,
+                       "reviewed": _reviewed(r), "text": r["text"]} for r in page]}
+
+
+def pick(conn, claim_ids: list[int], stamp: str | None, *, actor: str, now: str | None = None) -> dict:
+    """Store which claims fill the core after consent and corrections, best first.
+
+    `stamp` is the `core_input` stamp the picker read before it chose: the pick covers the memory
+    as of then, and a change made while the job ran counts as new. It is stored as `seen`, never
+    later than the newest change (a made-up future stamp cannot hide changes); without one
+    `stamp_required`, unparsable `invalid_stamp`. Each id that is not an accepted current claim of a core kind, or that goes in by itself, is
+    refused on its own ({id, error}); the rest are stored as the newest pick (a `core_picked`
+    ledger event). Nothing is stored when every id is refused. Returns {picked, refused}.
+    """
+    if not stamp:
+        raise LedgerRejected("stamp_required")
+    try:
+        seen = _fmt(parse_time(stamp))
+    except (TypeError, ValueError):
+        raise LedgerRejected("invalid_stamp") from None
+    picked, refused = [], []
+    for claim_id in dict.fromkeys(claim_ids):
+        row = conn.execute(f"SELECT *, (review_status = 'accepted' AND {_CURRENT}) AS live FROM claims"
+                           " WHERE id = ?", (claim_id,)).fetchone()
+        error = ("not_found" if row is None else "not_current" if not row["live"]
+                 else "not_core_kind" if row["kind"] not in CORE_KINDS
+                 else "always_in" if _always(row) else None)
+        if error:
+            refused.append({"id": claim_id, "error": error})
+        else:
+            picked.append(claim_id)
+    if picked:
+        with _tx(conn):
+            _event(conn, None, PICKED, actor, now or _now(), ids=picked,
+                   seen=min(seen, memory_stamp(conn)), refused=len(refused))
+    return {"picked": picked, "refused": refused}
+
+
+def picks_health(conn, now: str | None = None) -> dict:
+    """Whether the stored pick keeps up with accepted memory.
+
+    Red (`behind_days` above PICKS_MAX_BEHIND_DAYS) when a change to accepted memory after what
+    the pick had seen (`seen`, the stamp its job read) has waited more than two days for a new pick. Green before the first pick (an
+    install without the job keeps the reviewed-only core). Counts and times only.
+    """
+    now = now or _now()
+    stored = picks(conn)
+    out = {"status": "green", "picked_at": None, "age_days": None, "behind_days": 0.0,
+           "picked": 0, "refused": 0}
+    if stored is None:
+        return out
+    unseen = conn.execute(f"SELECT min(at) FROM ledger_events WHERE action NOT IN {_NOT_MEMORY} AND at > ?",
+                          (stored["seen"],)).fetchone()[0]
+    days = lambda since: round((_parse(now) - _parse(since)) / timedelta(days=1), 2)  # noqa: E731
+    out.update(picked_at=stored["at"], age_days=days(stored["at"]),
+               behind_days=max(0.0, days(unseen)) if unseen else 0.0,
+               picked=len(stored["ids"]), refused=stored["refused"])
+    if out["behind_days"] > PICKS_MAX_BEHIND_DAYS:
+        out["status"] = "red"
+    return out
 
 
 def published_core(core_dir: str | Path | None) -> dict | None:
@@ -79,14 +222,13 @@ def core_freshness(conn, core_dir: str | Path, budget_chars: int | None = None,
     """Whether the published core (`core.json` in `core_dir`) still matches the ledger.
 
     Compiles in memory (writes nothing) at `budget_chars` (default: the published manifest's
-    budget, else 4000) and compares claim ids: `missing` counts claims the core would carry
-    now that the published core neither carries nor left out for budget (an accept or edit
-    since), `extra` the claims it carries that are no longer accepted and current (a reject by
-    undo, a forget, an edit). A different order or a budget swap among claims that both sides
-    know is not staleness: injected claims gain `use_count`, which reorders the core and
-    changes its sha256 without any review. Counts only, never claim text.
+    budget, else CORE_BUDGET). The compiled text holds nothing that varies with the clock (the
+    dates are the claims' own), so the published core is current exactly when it has the same
+    sha256. `missing` counts the claims the core would carry now that the published core does
+    not, `extra` those it carries that it would no longer carry; both are for display (a change
+    of date, header or budget alone shows 0 and 0 and is still stale). Counts only, never claim text.
 
-    `status` is red with `reason` `core_stale` when either count is above 0, `core_unpublished`
+    `status` is red with `reason` `core_stale` when the sha256 differs, `core_unpublished`
     when nothing is published while the core would carry claims, `core_unreadable` when
     `core.json` cannot be read.
     """
@@ -98,20 +240,18 @@ def core_freshness(conn, core_dir: str | Path, budget_chars: int | None = None,
         try:
             manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
             published_ids = {int(i) for i in manifest["claim_ids"]}
-            published_dropped = {int(i) for i in manifest.get("dropped_ids") or ()}
         except (OSError, ValueError, KeyError, TypeError):
             return {**out, "status": "red", "reason": "core_unreadable"}
-    budget = budget_chars or (manifest or {}).get("budget") or 4000
+    budget = budget_chars or (manifest or {}).get("budget") or CORE_BUDGET
     compiled = compile_core(conn, int(budget), headroom)
-    now_ids, now_dropped = set(compiled["claim_ids"]), set(compiled["dropped_ids"])
+    now_ids = set(compiled["claim_ids"])
     if manifest is None:
-        if now_ids or now_dropped:
+        if now_ids or compiled["dropped_ids"]:
             return {**out, "status": "red", "reason": "core_unpublished", "missing": len(now_ids)}
         return out
     out.update(published_sha=manifest.get("sha256"), compiled_at=manifest.get("compiled_at"),
-               missing=len(now_ids - published_ids - published_dropped),
-               extra=len(published_ids - now_ids - now_dropped))
-    if out["missing"] or out["extra"]:
+               missing=len(now_ids - published_ids), extra=len(published_ids - now_ids))
+    if hashlib.sha256(compiled["text"].encode("utf-8")).hexdigest() != manifest.get("sha256"):
         out.update(status="red", reason="core_stale")
     return out
 
@@ -130,7 +270,7 @@ def _symlink(target: Path, link: Path) -> None:
         os.close(fd)
 
 
-def publish_core(conn, out_dir: str | Path, budget_chars: int = 4000, headroom: float = 0.2) -> dict:
+def publish_core(conn, out_dir: str | Path, budget_chars: int = CORE_BUDGET, headroom: float = 0.2) -> dict:
     """Write the compiled core as an immutable artifact and repoint core.md/core.json."""
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)

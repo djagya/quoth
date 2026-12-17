@@ -2,9 +2,10 @@
 from __future__ import annotations
 
 import json
+import math
 
 from quoth.ledger import cli, core
-from quoth.ledger.compile import compile_core, core_freshness, publish_core
+from quoth.ledger.compile import HEADER, core_freshness, memory_stamp, pick, publish_core
 from test_guided_review import T0, assistant_replies, ledger, say, state_db  # noqa: F401 (fixtures)
 from test_sidecar import _call, provider, served, snapshot_db  # noqa: F401 (fixtures)
 
@@ -60,28 +61,69 @@ def test_core_goes_red_until_published_and_after_each_change(ledger, tmp_path):
     assert _core(ledger, core_dir)["core"]["status"] == "green" and edited["id"] != b
 
 
-def test_use_counts_reorder_the_core_without_making_it_stale(ledger, tmp_path):
-    core_dir = tmp_path / "core"
-    a = _accepted(ledger, "Likes green tea.")
-    b = _accepted(ledger, "Reads at night.")
-    manifest = publish_core(ledger, core_dir)
-    core.mark_claims_used(ledger, [b])  # injected in a turn: b now sorts first
-    reordered = compile_core(ledger)
-    assert reordered["claim_ids"] == [b, a] and manifest["claim_ids"] == [a, b]
-    assert _core(ledger, core_dir)["core"]["status"] == "green"
-
-
-def test_budget_drops_count_as_known_to_the_published_core(ledger, tmp_path):
+def test_a_budget_drop_is_current_at_the_same_budget(ledger, tmp_path):
     core_dir = tmp_path / "core"
     first = _accepted(ledger, "Likes green tea.")
     second = _accepted(ledger, "Reads at night.")
-    budget = 260  # room for one claim only
+    budget = math.ceil((len(HEADER) + 70) / 0.8)  # room for one claim only
     manifest = publish_core(ledger, core_dir, budget)
     assert manifest["claim_ids"] == [first] and manifest["dropped_ids"] == [second]
-    core.mark_claims_used(ledger, [second, second])  # now the second claim wins the slot
-    assert compile_core(ledger, budget)["claim_ids"] == [second]
-    assert core_freshness(ledger, core_dir)["status"] == "green"  # same claims, other order of use
+    assert core_freshness(ledger, core_dir)["status"] == "green"  # at the manifest's budget
     assert core_freshness(ledger, core_dir, budget)["status"] == "green"
+
+
+def test_freshness_is_green_right_after_publish(ledger, tmp_path):
+    core_dir = tmp_path / "core"
+    _accepted(ledger, "Likes green tea.")
+    auto = core.propose(ledger, text="Plays the cello.", kind="identity", origin="owner_statement",
+                        proposer="t", evidence_quote="the owner's words", evidence_locator="hermes:tg1:x",
+                        verifier=lambda loc, q: True, valid_from="2026-09-01", auto=True, now=T0)
+    assert auto["auto_accepted"]
+    manifest = publish_core(ledger, core_dir)  # dated, [unreviewed] and plain lines compile the same again
+    assert core_freshness(ledger, core_dir) == {
+        "status": "green", "reason": None, "published_sha": manifest["sha256"], "missing": 0, "extra": 0,
+        "compiled_at": manifest["compiled_at"]}
+
+
+def test_freshness_is_red_when_a_new_pick_was_not_republished(ledger, tmp_path):
+    core_dir = tmp_path / "core"
+    ids = [_accepted(ledger, f"Fact {i}.") for i in range(80)]
+    pick(ledger, ids, memory_stamp(ledger), actor="assistant:cron")
+    publish_core(ledger, core_dir)
+    assert core_freshness(ledger, core_dir)["status"] == "green"
+    pick(ledger, ids[::-1], memory_stamp(ledger), actor="assistant:cron")  # the sidecar died before it republished
+    stale = core_freshness(ledger, core_dir)
+    assert (stale["status"], stale["reason"], stale["missing"], stale["extra"]) == ("red", "core_stale", 0, 0)
+    publish_core(ledger, core_dir)
+    assert core_freshness(ledger, core_dir)["status"] == "green"
+
+
+def test_freshness_is_red_after_a_budget_change(ledger, tmp_path):
+    core_dir = tmp_path / "core"
+    _accepted(ledger, "Likes green tea.")
+    _accepted(ledger, "Reads at night.")
+    small = math.ceil((len(HEADER) + 70) / 0.8)  # room for one claim only
+    publish_core(ledger, core_dir, small)
+    grown = core_freshness(ledger, core_dir, 6000)  # an upgrade raises the budget: the dropped claim fits now
+    assert (grown["status"], grown["reason"], grown["missing"]) == ("red", "core_stale", 1)
+    publish_core(ledger, core_dir, 6000)
+    shrunk = core_freshness(ledger, core_dir, small)  # and back: the published core is over the new budget
+    assert (shrunk["status"], shrunk["reason"], shrunk["extra"]) == ("red", "core_stale", 1)
+
+
+def test_freshness_is_red_when_only_a_line_s_date_changed(ledger, tmp_path):
+    core_dir = tmp_path / "core"
+    cid = core.propose(ledger, text="Plays the cello.", kind="identity", origin="assistant_proposal",
+                       proposer="t", valid_from="2026-09-15", now=T0)["claim"]["id"]
+    core.accept(ledger, cid)
+    publish_core(ledger, core_dir)
+    assert "(since 2026-09-15)" in (core_dir / "core.md").read_text()
+    ledger.execute("UPDATE claims SET valid_from = '2026-08-01' WHERE id = ?", (cid,))
+    stale = core_freshness(ledger, core_dir)
+    assert (stale["status"], stale["reason"], stale["missing"], stale["extra"]) == ("red", "core_stale", 0, 0)
+    publish_core(ledger, core_dir)
+    assert "(since 2026-08-01)" in (core_dir / "core.md").read_text()
+    assert core_freshness(ledger, core_dir)["status"] == "green"
 
 
 def test_an_unreadable_manifest_is_red(ledger, tmp_path):

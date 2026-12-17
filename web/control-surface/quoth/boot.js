@@ -556,7 +556,6 @@
     field(dl, 'Reviewed', c.reviewed_at ? c.reviewed_at + (c.auto_accepted ? ' (auto-accepted)' : '') : '—');
     field(dl, 'Review note', c.review_note || '—');
     if (c.forget_reason) field(dl, 'Forget reason', c.forget_reason);
-    field(dl, 'Used in recall', c.use_count + ' times' + (c.last_used_at ? ', last ' + c.last_used_at : ''));
     const side = node('div', undefined, 'quoth-detail-side'); columns.append(side);
     const presort = section(side, 'Presort suggestion');
     if (!out.suggestion) presort.append(node('p', c.review_status === 'pending' ? 'None yet.' : 'None (not pending).', 'quoth-meta'));

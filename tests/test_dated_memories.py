@@ -1853,11 +1853,14 @@ def test_recall_shows_the_restated_since_and_the_past_value_ending_there(app):
     assert (claim["since"], claim["until"], claim["valid_from"]) == (D[5], None, D[9])
 
 
-def test_the_core_is_unchanged_by_an_earlier_restatement(conn):
+def test_an_earlier_restatement_keeps_the_core_s_claims_and_dates_its_line_earlier(conn):
     _, quendorf = _quendorf_since_september(conn)
     core_before = compile_core(conn)
+    assert "- Lives in Quendorf. (since 2026-09-01)\n" in core_before["text"]
     assert _fact(conn, "Lives in Quendorf.", "2026-05-01")["restated"] == D[5]
-    assert compile_core(conn) == core_before
+    after = compile_core(conn)
+    assert after["claim_ids"] == core_before["claim_ids"] == [quendorf]
+    assert "- Lives in Quendorf. (since 2026-05-01)\n" in after["text"]  # as recall shows it
 
 
 @pytest.mark.parametrize("order", ["restated, then the July page", "the July page, then restated",

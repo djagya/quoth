@@ -214,11 +214,6 @@ def test_claims_gate_drops_incidental_word_matches(tmp_path, state_db):
         claims = {c["text"]: c for c in out["detail"]["candidates"]["claims"]}
         rose = claims["The garden has a tea rose."]
         assert rose["pool"] and not rose["injected"] and rose["gate"] == "weak_words"
-        # Only what reached the block counts as used (live turn).
-        app.prefetch({"query": "which green tea do I drink in the morning"})
-        with app.lock:
-            used = dict(app.conn.execute("SELECT text, use_count FROM claims").fetchall())
-        assert used["Alex prefers green tea in the morning."] == 1 and used["The garden has a tea rose."] == 0
     finally:
         app.close()
 

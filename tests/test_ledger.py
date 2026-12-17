@@ -215,15 +215,6 @@ def test_reject_edit_forget_expire_and_health(ledger):
     assert core.health(ledger, now="2026-10-27T09:00:00.000Z")["status"] == "green"
 
 
-def test_recall_marks_use(ledger):
-    c = core.propose(ledger, text="Platypus is allergic to peanuts.", kind="identity",
-                     origin="assistant_proposal", proposer="bg")["claim"]
-    core.accept(ledger, c["id"])
-    hits = core.recall(ledger, "peanuts allergy", mark_used=True)
-    assert hits[0]["authority"] == "assistant"
-    assert core.get(ledger, c["id"])["use_count"] == 1
-
-
 def test_seed_latest_wins_and_requires_kind_on_review(ledger):
     report = core.seed(ledger, [{"text": "User likes jazz."}, {"text": "user likes jazz"},
                                 {"text": "User lives in Quendorf.", "kind": "identity"}])
@@ -255,7 +246,9 @@ def test_compile_core_budget_order_and_labels(ledger):
     assert out["chars"] <= out["limit"] == 480
     assert out["text"].startswith(HEADER)
     assert out["text"].index("## Identity") < out["text"].index("## Preferences")
-    assert "- Name: Platypus.\n" in out["text"] and "Prefers short answers. [inferred]" in out["text"]
+    day = core.get(ledger, a["id"])["recorded_at"][:10]  # undated claims hold since they were recorded
+    assert f"- Name: Platypus. (since {day})\n" in out["text"]
+    assert f"- Prefers short answers. (since {day}) [inferred]\n" in out["text"]
     assert "Ran 5 km" not in out["text"]
     assert out["claim_ids"][:2] == [a["id"], b["id"]] and out["dropped_ids"]
     assert set(out["dropped_ids"]) <= {c["id"] for c in filler}
@@ -285,7 +278,8 @@ def test_cli_round_trip(tmp_path, capsys):
     assert main(["--ledger", db, "accept", str(claim["id"])]) == 0
     capsys.readouterr()
     assert main(["--ledger", db, "compile-core"]) == 0
-    assert "Uses Linux at home. [inferred]" in capsys.readouterr().out
+    line = next(x for x in capsys.readouterr().out.splitlines() if "Uses Linux" in x)
+    assert line.startswith("- Uses Linux at home. (since ") and line.endswith(") [inferred]")
     assert main(["--ledger", db, "accept", str(claim["id"])]) == 3  # refused
     assert json.loads(capsys.readouterr().err) == {"error": "not_pending"}
 

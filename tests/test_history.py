@@ -184,11 +184,8 @@ def test_past_turn_injects_past_values_under_their_claim(app):
     assert [(c["id"], c["via"], c.get("history_of")) for c in cands] == [
         (new, "lexical", None), (mid, "history", new), (old, "history", new)]
     assert all(c["injected"] for c in cands)
-    # The use count is for current claims only.
     live = app.prefetch({"query": "Where did Platypus live before?"})
     assert live["claims"] == 3
-    with app.lock:
-        assert core.get(app.conn, new)["use_count"] == 1 and core.get(app.conn, mid)["use_count"] == 0
 
 
 def test_present_turn_is_unchanged_and_runs_no_history_query(app, monkeypatch):

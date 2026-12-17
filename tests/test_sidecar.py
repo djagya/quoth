@@ -222,17 +222,13 @@ def test_prefetch_serves_accepted_claims_and_evidence_only(provider, served):
     status = provider.recall_status()
     assert status.provider_label == "Quoth" and status.count >= 2
     assert provider.prefetch("ok", session_id="tg1") == "" and provider.recall_status() is None
-    with app.lock:
-        used = app.conn.execute("SELECT use_count FROM claims WHERE id = ?",
-                                (stated["claim"]["id"],)).fetchone()[0]
-    assert used == 1
 
 
 def test_evidence_tool_matches_read_only_mcp(provider, snapshot_db):
     from quoth.mcp_server import build_server
     fn = build_server(str(snapshot_db))._tool_manager.get_tool("evidence_bundle").fn
     via_plugin = _call(provider, "evidence_bundle", query="tomatoes basil", k=4)
-    assert via_plugin.pop("ok") is True
+    assert via_plugin.pop("ok") is True and via_plugin.pop("memories") == []  # a search searches memory too
     assert via_plugin == json.loads(fn(query="tomatoes basil", k=4, model="hash-ngram"))
     assert _call(provider, "evidence_bundle", query="", k=4)["error"] == "invalid_evidence_request"
 
@@ -260,6 +256,30 @@ def test_evidence_tool_adds_past_values_only_when_asked(provider, served):
     assert _call(provider, "evidence_bundle", query="bike", include_history="yes")["error"] == "invalid_include_history"
     schema = provider.get_tool_schemas()[2]["parameters"]["properties"]["include_history"]
     assert schema["type"] == "boolean"
+
+
+def test_memories_come_back_when_vault_evidence_is_unavailable(provider, served, monkeypatch):
+    from quoth.serving import SnapshotUnavailable
+    app, _ = served
+    with app.lock:
+        cid = core.propose(app.conn, text="Alex keeps the bike in the cellar.", kind="environment",
+                           origin="assistant_proposal", proposer="t")["claim"]["id"]
+        core.accept(app.conn, cid, actor="t")
+
+    def down(*args, **kwargs):
+        raise SnapshotUnavailable("no snapshot")
+
+    monkeypatch.setattr(app.evidence, "bundle", down)
+    out = _call(provider, "evidence_bundle", query="Where does Alex keep the bike?")
+    assert out["ok"] is False and out["error"] == "evidence_unavailable"  # the code the plugin handles
+    assert [m["id"] for m in out["memories"]] == [cid]
+    with pytest.raises(sidecar.SidecarError) as err:  # and the status stays 503
+        app.evidence_bundle({"query": "Where does Alex keep the bike?"})
+    assert err.value.status == 503 and [m["id"] for m in err.value.extra["memories"]] == [cid]
+    monkeypatch.setattr(app, "evidence", None)  # evidence not configured at all
+    out = _call(provider, "evidence_bundle", query="bike")
+    assert out["error"] == "evidence_unconfigured" and [m["id"] for m in out["memories"]] == [cid]
+    assert "memories" not in _call(provider, "evidence_bundle", path="a.md")  # a note read searches nothing
 
 
 def test_core_block_and_mirror(provider, served):
@@ -503,8 +523,6 @@ def test_memory_command_views(provider, served, monkeypatch):
     assert "green tea" in memory("find tea") and memory("find zebra") == "Nothing found."
     recall = memory("recall where does Alex live Quendorf")
     assert f"#{cid} [identity] Alex lives in Quendorf." in recall and "Vault (" in recall
-    with app.lock:  # recall view is a dry run
-        assert core.get(app.conn, cid)["use_count"] == 0
     assert memory("nonsense") .startswith("/quoth —")
     monkeypatch.setenv("QUOTH_SOCKET", "/nonexistent.sock")
     assert memory("") == "Quoth sidecar is not reachable right now."
