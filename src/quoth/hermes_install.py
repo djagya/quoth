@@ -21,7 +21,7 @@ import sys
 import uuid
 
 from . import __version__
-from .assets import hermes_plugin_dir, webui_extension_dir
+from .assets import hermes_plugin_dir
 
 FILES = ("__init__.py", "client.py", "review_card.py", "plugin.yaml", "README.md")
 SKILLS = ("memory-review", "memory-caller")
@@ -72,16 +72,10 @@ def main(argv=None) -> int:
     pi.add_argument("--hermes-home", required=True)
     pi.add_argument("--force", action="store_true")
     pp = sub.add_parser("path", help="print the packaged plugin directory")
-    what = pp.add_mutually_exclusive_group()
-    what.add_argument("--skills", action="store_true", help="the packaged skills directory instead")
-    what.add_argument("--webui-extension", action="store_true",
-                      help="the packaged WebUI extension directory (extensions.json + quoth/) instead")
+    pp.add_argument("--skills", action="store_true", help="the packaged skills directory instead")
     args = p.parse_args(argv)
     if args.cmd == "path":
-        if args.webui_extension:
-            print(webui_extension_dir())
-        else:
-            print(hermes_plugin_dir() / "skills" if args.skills else hermes_plugin_dir())
+        print(hermes_plugin_dir() / "skills" if args.skills else hermes_plugin_dir())
         return 0
     try:
         print(json.dumps(install(args.hermes_home, force=args.force)))

@@ -12,7 +12,7 @@ repository permissions and restores no caches.
 
 **`verify`**:
 
-1. `uv sync --locked --python 3.13`, the pytest suite, and the synthetic WebUI DOM harness
+1. `uv sync --locked --python 3.13`, the pytest suite, and the synthetic memory-page DOM harness
    (`node tests/playground-dom.cjs`);
 2. builds the wheel and sdist, and exports `dist/quoth-<ver>-requirements.txt` (locked,
    hashed, `dense` extra included);
@@ -27,10 +27,8 @@ the installed MCP server (one tool, English and Russian queries with provenance,
 write tool refused, the database unchanged), the built file inventory (no databases,
 receipts or virtualenvs), the public eval fixture built and scored from the installed package
 (`eval/public/set.jsonl`, vault hit@10 at least 0.8 with the synthetic `hash-ngram` model),
-and the packaged plugin skills, WebUI extension, `quoth ledger health` and an empty
-`quoth ledger nudge`. The fixture checks plumbing, not real BGE-M3 retrieval quality. Two
-WebUI proxy contract tests skip in a plain checkout because their external WebUI source
-is absent; the skips stay visible.
+and the packaged plugin skills, memory page, `quoth ledger health` and an empty
+`quoth ledger nudge`. The fixture checks plumbing, not real BGE-M3 retrieval quality.
 
 **`security`**, on every trigger:
 

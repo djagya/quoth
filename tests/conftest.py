@@ -110,3 +110,43 @@ def conn(db_path):
     c = open_db(db_path)
     yield c
     c.close()
+
+
+class AccessTeam:
+    """A synthetic Cloudflare Access team: RSA keys by kid, their key set, and tokens they sign."""
+
+    DOMAIN = "synthetic.cloudflareaccess.com"
+    AUD = "synthetic-aud-tag"
+    _keys: dict = {}  # kid -> private key, generated once per test session
+
+    @classmethod
+    def key(cls, kid: str):
+        from cryptography.hazmat.primitives.asymmetric import rsa
+        if kid not in cls._keys:
+            cls._keys[kid] = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        return cls._keys[kid]
+
+    @classmethod
+    def certs(cls, *kids: str) -> bytes:
+        import json
+        from jwt.algorithms import RSAAlgorithm
+        keys = [{**json.loads(RSAAlgorithm.to_jwk(cls.key(kid).public_key())), "kid": kid, "alg": "RS256",
+                 "use": "sig"} for kid in kids]
+        return json.dumps({"keys": keys}).encode()
+
+    @classmethod
+    def token(cls, kid: str = "k1", signer: str | None = None, **claims) -> str:
+        """Signed by `signer`'s key (default: kid's own) with valid claims unless overridden; None drops one."""
+        import time
+        import jwt
+        now = int(time.time())
+        payload = {"aud": [cls.AUD], "iss": "https://" + cls.DOMAIN, "iat": now, "nbf": now, "exp": now + 600,
+                   "email": "owner@example.com", **claims}
+        return jwt.encode({k: v for k, v in payload.items() if v is not None}, cls.key(signer or kid),
+                          algorithm="RS256", headers={"kid": kid})
+
+    @classmethod
+    def verifier(cls, fetch=None, clock=lambda: 0.0, **kwargs):
+        from quoth.control.access import AccessVerifier
+        return AccessVerifier(cls.DOMAIN, cls.AUD, fetch=fetch or (lambda url, timeout: cls.certs("k1")),
+                              clock=clock, **kwargs)

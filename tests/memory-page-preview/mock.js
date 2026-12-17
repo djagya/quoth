@@ -1,14 +1,8 @@
-/* Mocked Hermes extension host + Quoth sidecar for the preview page. Every text here is invented. */
+/* Mocked memory API for the preview page. Every text here is invented. */
 (() => {
   'use strict';
   const params = new URLSearchParams(location.search);
   const scenario = params.get('scenario') || 'rich';
-  // The WebUI's own theme switch: `.dark` on :root, its variables defined in both modes.
-  if (params.get('host') !== 'bare') {
-    const dark = params.get('theme') ? params.get('theme') === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
-    document.documentElement.classList.add('webui');
-    document.documentElement.classList.toggle('dark', dark);
-  }
   let seed = 7;
   const rand = () => { seed = (seed * 16807) % 2147483647; return (seed - 1) / 2147483646; };
   const pick = list => list[Math.floor(rand() * list.length)];
@@ -209,7 +203,7 @@
 
   const reply = (status, data) => new Response(JSON.stringify(data), {status, headers: {'Content-Type': 'application/json'}});
   window.fetch = async (url, args = {}) => {
-    const path = String(url).split('/sidecar/api/memory/v1')[1] || '';
+    const path = String(url).split('/api/memory/v1')[1] || '';
     const body = args.body ? JSON.parse(args.body) : {};
     if (scenario === 'slow') await new Promise(resolve => setTimeout(resolve, 60000));
     else await new Promise(resolve => setTimeout(resolve, 40));
@@ -231,7 +225,4 @@
     if (path === '/memory/sidecar') return reply(200, sidecar);
     return reply(404, {error: {code: 'not_found'}});
   };
-  const handle = {settings: {registerConfigure(fn) { this.open = fn; }}};
-  window.hermesExt = {register: () => handle};
-  window.__quothPreviewOpen = () => handle.settings.open?.({restoreFocus() {}});
 })();

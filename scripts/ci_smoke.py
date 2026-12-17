@@ -81,15 +81,15 @@ claims_out=root/'eval-claims.json'; invoke('eval','run',cset,'--fixture-dir',fx,
 claims=json.loads(claims_out.read_text())
 assert claims['status']=='ok' and claims['scored']==claims['set']['rows'] and claims['claims_gold']['unresolved']=={}
 output['claims_gold']=claims['claims_gold']
-# Box surface from the installed package: plugin skills, WebUI extension, health, nudge.
+# Box surface from the installed package: plugin skills, memory page, health, nudge.
 from quoth import hermes_install
-from quoth.assets import webui_extension_dir
+from quoth.assets import memory_page_dir
 info=hermes_install.install(root/'hermes-home')
 assert all((pathlib.Path(info['skills_dir'])/s/'SKILL.md').is_file() for s in hermes_install.SKILLS)
-ext=webui_extension_dir(); assert (ext/'extensions.json').is_file() and (ext/'quoth'/'boot.js').is_file()
-if options.require_wheel: assert '/site-packages/' in str(ext), 'WebUI extension must come from the wheel'
+page=memory_page_dir(); assert all((page/name).is_file() for name in ('index.html','boot.js','control.css'))
+if options.require_wheel: assert '/site-packages/' in str(page), 'the memory page must come from the wheel'
 invoke('health','--help'); ledger_db=root/'ledger.db'
 invoke('ledger','--ledger',ledger_db,'health'); assert invoke('ledger','--ledger',ledger_db,'nudge')==''
-output['box_surface']={'skills':list(hermes_install.SKILLS),'webui_extension':True,'health_cli':True,'nudge_empty':True}
+output['box_surface']={'skills':list(hermes_install.SKILLS),'memory_page':True,'health_cli':True,'nudge_empty':True}
 out=pathlib.Path(options.output); out.parent.mkdir(parents=True,exist_ok=True); out.write_text(json.dumps(output,ensure_ascii=False,indent=2))
 print(json.dumps({'full_scoped_cli_roundtrip':True,'source_unchanged':True,'mcp':output['mcp'],'package_inventory_checked':True,'golden_rows':rows},ensure_ascii=False,indent=2))

@@ -1044,7 +1044,7 @@ The legacy gate's rules are in [FRESHNESS.md](FRESHNESS.md#the-gate).
 
 ## Control lab
 
-`control/lab.py` scores retrieval pipeline specs (`quoth.pipeline`) for the WebUI's retrieval
+`control/lab.py` scores retrieval pipeline specs (`quoth.pipeline`) for the memory page's retrieval
 lab, not the served prefetch path, so it does not run on `eval run`. Its ordinary-suite path
 metrics come from the harness (`evals.gate.path_scores`); the temporal/abstention and
 protected-facet scorers it also needs live in `control/lab_suites.py`. Its suites keep their

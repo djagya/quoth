@@ -16,7 +16,7 @@ here, behind JSON over HTTP on a Unix socket. One process serves:
 - ``POST /v1/episodes``    earlier chat messages: what the assistant said, or what the owner wrote
 - ``POST /v1/owner-messages`` what the owner wrote in a date range, oldest first, paged; or one
   message, whole, by its locator
-- ``POST /v1/ledger-view`` read-only ledger/core views for the WebUI control process, on a
+- ``POST /v1/ledger-view`` read-only ledger/core views for the memory page (quoth.control), on a
   separate ``mode=ro`` connection (that process never opens the ledger file itself)
 
 Trust boundary: the socket's file permissions. Nothing listens on the network and there is
@@ -1449,7 +1449,7 @@ class Quoth:
         return {"text": render_view(self, _opt_str(body, "args") or "")[:VIEW_MAX_CHARS]}
 
     def ledger_view(self, body: dict) -> dict:
-        """The WebUI memory views (claims, claim, queue, core, core_version), read-only.
+        """The memory page's views (claims, claim, queue, core, core_version), read-only.
 
         Same functions as the control process's direct mode, over a fresh ``mode=ro`` +
         ``query_only`` connection per request: this route cannot write, and it never takes
@@ -1574,7 +1574,7 @@ class Quoth:
             result[prefix] = len(hits)
             result[f"{prefix}_status"] = status
             if detail and "detail" in result:
-                # Dry run (the /quoth recall view and the WebUI): which excerpts were appended.
+                # Dry run (the /quoth recall view and the memory page): which excerpts were appended.
                 result["detail"][prefix] = [{"locator": h["locator"], "timestamp": h["timestamp"],
                                              "score": h["score"]} for h in hits]
             if hits:

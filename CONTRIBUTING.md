@@ -37,7 +37,7 @@ Write your branch commits the same way.
 
 | Type | Use for |
 |---|---|
-| `feat` | a new capability users can see (CLI, MCP, sidecar, plugin, WebUI) |
+| `feat` | a new capability users can see (CLI, MCP, sidecar, plugin, memory page) |
 | `fix` | a bug fix |
 | `perf` | faster or leaner, same behaviour |
 | `refactor` | code change with no behaviour change |
@@ -48,7 +48,7 @@ Write your branch commits the same way.
 | `chore`, `style`, `revert` | maintenance, formatting, reverting a commit |
 
 - Scope is optional and names the area: `sidecar`, `ledger`, `mcp`, `cli`, `evals`, `plugin`,
-  `webui`, `snapshot`, `deps`.
+  `page`, `snapshot`, `deps`.
 - Description: imperative, lower-case start, no trailing period, at most 100 characters in all.
 - A breaking change gets `!` after the type or scope (`feat(cli)!: …`) and a
   `BREAKING CHANGE:` paragraph in the body (the PR description becomes the commit body).

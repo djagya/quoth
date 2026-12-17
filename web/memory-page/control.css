@@ -1,31 +1,21 @@
 /* Quoth: a reading room at night. Every private value is inert text.
-   Quoth keeps its own palette (parchment and ink; a night reading room) and follows the WebUI's
-   mode: boot.js sets data-scheme from `.dark` on :root (the WebUI defines --bg in both modes).
-   With no WebUI signal, prefers-color-scheme decides. The WebUI's --bg and --surface tint the
-   paper slightly, and its --border and --border2 draw the edges, so the panel sits in the page. */
-.quoth-overlay, .quoth-launcher {
+   Quoth keeps its own palette (parchment and ink; a night reading room); prefers-color-scheme
+   picks light or dark. */
+.quoth-page {
   --q-serif: "Iowan Old Style", "Palatino Linotype", Palatino, "Book Antiqua", Georgia, serif;
   --q-sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   --q-mono: ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
-  --q-own-paper: #f6f1e7; --q-own-raised: #fdfaf4; --q-ink: #1f1b16; --q-muted: #5b5247;
-  --q-own-line: rgba(31,27,22,.13); --q-scrim: rgba(28,24,18,.38);
+  --q-paper: #f6f1e7; --q-raised: #fdfaf4; --q-ink: #1f1b16; --q-muted: #5b5247;
+  --q-line: rgba(31,27,22,.13); --q-desk: #e4ddcf;
   --q-candle: #c27a22; --q-claret: #b0473d; --q-sage: #4d8a5b; --q-slate: #5b6f8f;
 }
 @media (prefers-color-scheme: dark) {
-  .quoth-overlay:not([data-scheme]), .quoth-launcher:not([data-scheme]) {
-    --q-own-paper: #121317; --q-own-raised: #1a1b21; --q-ink: #ebe4d6; --q-muted: #aaa194;
-    --q-own-line: rgba(235,228,214,.13); --q-scrim: rgba(3,3,8,.66);
+  .quoth-page {
+    --q-paper: #121317; --q-raised: #1a1b21; --q-ink: #ebe4d6; --q-muted: #aaa194;
+    --q-line: rgba(235,228,214,.13); --q-desk: #07070b;
   }
 }
-.quoth-overlay[data-scheme="dark"], .quoth-launcher[data-scheme="dark"] {
-  --q-own-paper: #121317; --q-own-raised: #1a1b21; --q-ink: #ebe4d6; --q-muted: #aaa194;
-  --q-own-line: rgba(235,228,214,.13); --q-scrim: rgba(3,3,8,.66);
-}
-.quoth-overlay, .quoth-launcher {
-  --q-paper: color-mix(in oklab, var(--q-own-paper) 85%, var(--bg, var(--q-own-paper)));
-  --q-raised: color-mix(in oklab, var(--q-own-raised) 85%, var(--surface, var(--q-own-raised)));
-  --q-line: var(--border, var(--q-own-line));
-  --q-edge: var(--border2, var(--q-line-strong));
+.quoth-page {
   --q-line-strong: color-mix(in oklab, var(--q-ink) 26%, transparent);
   --q-wash: color-mix(in oklab, var(--q-candle) 7%, var(--q-raised));
   /* Text tones: a hue pulled toward the ink, so contrast follows the theme. */
@@ -36,23 +26,13 @@
   --q-radius: 10px;
 }
 
-/* ---------------------------------------------------------------- launcher */
-.quoth-launcher { position:fixed; right:1rem; bottom:1rem; z-index:800; display:inline-flex; align-items:center;
-  gap:.5rem; min-height:44px; min-width:44px; padding:.5rem .95rem .5rem .7rem; border-radius:999px;
-  font:600 .95rem/1 var(--q-serif); letter-spacing:.02em; cursor:pointer;
-  color:var(--q-ink); background:var(--q-raised); border:1px solid var(--q-line-strong);
-  box-shadow:0 6px 24px -10px rgba(0,0,0,.45); }
-.quoth-launcher .quoth-raven { width:1.6rem; height:1.6rem; }
-.quoth-launcher:hover { border-color:var(--q-candle); }
-.quoth-launcher:focus-visible { outline:3px solid var(--q-focus); outline-offset:3px; }
-
 /* ---------------------------------------------------------------- frame */
-.quoth-overlay { position:fixed; inset:0; z-index:900; display:grid; place-items:center; padding:1.25rem;
-  background:var(--q-scrim); color:var(--q-ink); }
+.quoth-page { position:fixed; inset:0; display:grid; place-items:center; padding:1.25rem;
+  background:var(--q-desk); color:var(--q-ink); }
 .quoth-panel { position:relative; box-sizing:border-box; width:min(100%, 1360px); height:calc(100dvh - 2.5rem);
   display:grid; grid-template-columns:15.5rem minmax(0,1fr); overflow:hidden; overscroll-behavior:contain;
   background:radial-gradient(900px 520px at 0 0, color-mix(in oklab, var(--q-candle) 9%, transparent), transparent 70%), var(--q-paper);
-  border:1px solid var(--q-edge); border-radius:14px; box-shadow:0 30px 80px -30px rgba(0,0,0,.6);
+  border:1px solid var(--q-line-strong); border-radius:14px; box-shadow:0 30px 80px -30px rgba(0,0,0,.6);
   font:400 .9375rem/1.55 var(--q-sans); color:var(--q-ink); -webkit-font-smoothing:antialiased; }
 .quoth-panel *, .quoth-panel *::before, .quoth-panel *::after { box-sizing:border-box; }
 .quoth-sr { position:absolute !important; width:1px; height:1px; overflow:hidden; clip:rect(0 0 0 0); clip-path:inset(50%); white-space:nowrap; }
@@ -84,11 +64,6 @@
 .quoth-nav-lab button { min-height:34px; font-size:.85rem; padding-inline-start:.7rem; }
 .quoth-colophon { margin:auto 0 0; padding:.9rem .7rem 0; border-top:1px solid var(--q-line); color:var(--q-muted); font-size:.78rem; line-height:1.45; }
 
-.quoth-close { position:absolute; top:.8rem; right:.9rem; z-index:2; display:grid; place-items:center; width:44px; height:44px;
-  border-radius:999px; border:1px solid transparent; background:transparent; color:var(--q-muted); cursor:pointer; }
-.quoth-close:hover { color:var(--q-ink); border-color:var(--q-line-strong); background:var(--q-raised); }
-.quoth-close .quoth-icon { width:1.3rem; height:1.3rem; }
-
 /* scroll-padding-bottom keeps a focused or revealed item clear of the sticky reply bar. */
 .quoth-content { min-width:0; min-height:0; overflow:auto; overscroll-behavior:contain; scroll-padding:1rem 0 6.5rem;
   padding:2.4rem clamp(1.25rem, 4vw, 3.5rem) 4rem; overflow-wrap:break-word; }
@@ -98,7 +73,7 @@
 
 /* ---------------------------------------------------------------- type */
 .quoth-icon { width:1.1rem; height:1.1rem; flex:none; fill:none; stroke:currentColor; stroke-width:1.6; stroke-linecap:round; stroke-linejoin:round; }
-.quoth-pagehead { margin:0 0 1.75rem; padding-inline-end:3rem; }
+.quoth-pagehead { margin:0 0 1.75rem; }
 .quoth-pagehead h2, .quoth-view > h2 { margin:0; font:500 clamp(1.75rem, 2.6vw, 2.35rem)/1.12 var(--q-serif); letter-spacing:-.005em; }
 .quoth-view > h2 { margin-bottom:1rem; }
 .quoth-pagehead h2:focus { outline:none; }
@@ -442,10 +417,10 @@ details[open] > summary > .quoth-chevron { transform:rotate(180deg); }
 }
 @media (min-width:768px) and (max-width:1023px) { .quoth-builder { grid-template-columns:repeat(2,minmax(0,1fr)); } }
 @media (max-width:899px) {
-  .quoth-overlay { padding:0; display:block; }
+  .quoth-page { padding:0; display:block; }
   .quoth-panel { width:100%; height:100dvh; border-radius:0; border:0; grid-template-columns:minmax(0,1fr); grid-template-rows:auto minmax(0,1fr); }
   .quoth-side { flex-direction:column; gap:.5rem; padding:.8rem 1rem 0; overflow:visible; border-inline-end:0; border-bottom:1px solid var(--q-line); }
-  .quoth-brand { display:flex; align-items:baseline; gap:.75rem; padding-inline-end:3rem; }
+  .quoth-brand { display:flex; align-items:baseline; gap:.75rem; }
   .quoth-brand h1 { font-size:1.35rem; }
   .quoth-brand .quoth-raven { width:1.9rem; height:1.9rem; }
   .quoth-tagline { margin:0; font-size:.8rem; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
@@ -465,7 +440,6 @@ details[open] > summary > .quoth-chevron { transform:rotate(180deg); }
   .quoth-lab-title { margin:0 .25rem 0 .5rem; }
   .quoth-lab-title span { display:none; }
   .quoth-colophon { display:none; }
-  .quoth-close { top:.45rem; right:.5rem; }
   .quoth-content { padding:1.5rem 1rem 3rem; }
 }
 @media(max-width:767px) {
@@ -474,7 +448,7 @@ details[open] > summary > .quoth-chevron { transform:rotate(180deg); }
   .quoth-canvas { display:none; }
   .quoth-linear { order:0; } .quoth-inspector { order:1; } .quoth-palette { order:2; }
   .quoth-nav .quoth-icon { display:none; }
-  .quoth-pagehead { padding-inline-end:0; margin-bottom:1.25rem; }
+  .quoth-pagehead { margin-bottom:1.25rem; }
   .quoth-card, .quoth-topic, .quoth-howto { padding:1.1rem 1rem 1.2rem; }
   .quoth-tagline { display:none; }
   .quoth-stats { grid-template-columns:1fr 1fr; }
@@ -541,13 +515,12 @@ details[open] > summary > .quoth-chevron { transform:rotate(180deg); }
   .quoth-receipts td:nth-child(1) { grid-column:1; }
   .quoth-receipts td:nth-child(2) { grid-column:2; justify-self:end; }
   .quoth-receipts td:nth-child(1)::before, .quoth-receipts td:nth-child(2)::before { content:none; }
-  .quoth-launcher { right:.5rem; bottom:.5rem; }
 }
 @media (forced-colors:active) {
   .quoth-nav button[aria-current="page"] { outline:2px solid CanvasText; }
   .quoth-dot, .quoth-stack > span, .quoth-meter > span, .quoth-nights-row span, .quoth-key i { forced-color-adjust:none; }
 }
 @media(prefers-reduced-motion:reduce) {
-  .quoth-overlay *, .quoth-launcher { scroll-behavior:auto !important;
+  .quoth-page * { scroll-behavior:auto !important;
     animation-duration:0.01ms !important; animation-delay:0s !important; animation-iteration-count:1 !important; transition-duration:0.01ms !important; }
 }

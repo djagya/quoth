@@ -1,11 +1,7 @@
-/* WebUI extension: no browser storage, raw query or excerpts outside this dialog. */
+/* The memory page: no browser storage, raw query or excerpts outside this page. */
 (() => {
   'use strict';
-  if (window.__quothControlMounted) return;
-  const handle = window.hermesExt?.register?.('quoth');
-  if (!handle) return;
-  window.__quothControlMounted = true;
-  const P = '/api/extensions/quoth/sidecar/api/memory/v1';
+  const P = '/api/memory/v1';
   const NS = 'http://www.w3.org/2000/svg';
   // [view, icon]: the memory views lead; the retrieval lab follows, quieter.
   const memoryNav = [['Overview', 'home'], ['Review queue', 'quill'], ['Memories', 'book'], ['Core', 'candle'],
@@ -13,7 +9,7 @@
   const views = ['Pipeline', 'Snapshots & freshness', 'Playground', 'Quality'];
   // Views the 60-second poll may re-render: no typed input, open detail or scroll position to lose.
   const autoRefresh = new Set(['Overview', 'Snapshots & freshness', 'Quality', 'Core', 'Refresh history']);
-  let dialog, restore, currentRun, privateQuery = '', poll, active = 'Overview', generation = 0;
+  let page, currentRun, privateQuery = '', active = 'Overview', generation = 0;
   // Memory table filters, the open detail and review marks live in page RAM only; never browser storage.
   const memoryState = {filters: {status: '', kind: '', authority: '', q: ''}, offset: 0, detail: null, back: null};
   const reviewState = {mode: 'order', drops: new Set()};
@@ -52,7 +48,6 @@
     speech: ['M4.5 5.5h15v10h-9l-4.5 3.5v-3.5h-1.5Z', 'M9 9.5h6', 'M9 12h4'],
     moon: ['M19 14.5A7.5 7.5 0 0 1 9.5 5 7.5 7.5 0 1 0 19 14.5Z'],
     flask: ['M9.5 3.5h5', 'M10.5 3.5v5.5L5.5 18a1.8 1.8 0 0 0 1.6 2.5h9.8a1.8 1.8 0 0 0 1.6-2.5l-5-9V3.5', 'M7.5 15h9'],
-    close: ['M6.5 6.5l11 11', 'M17.5 6.5l-11 11'],
     copy: ['M9 9h10v10.5H9Z', 'M6 15.5H5V4.5h10v1'],
     back: ['M14.5 6l-6 6 6 6'],
     next: ['M9.5 6l6 6-6 6'],
@@ -208,8 +203,7 @@
     return {wrap, text, copy};
   }
   function announce(text) {
-    const live = dialog?.querySelector('.quoth-live');
-    if (live) live.textContent = text;
+    page.querySelector('.quoth-live').textContent = text;
   }
   function clearSensitive() {
     generation += 1;
@@ -217,18 +211,8 @@
     for (const run of currentRun?.comparisons || []) api('/lab/runs/' + run.run_id, 'DELETE').catch(() => {});
     currentRun = null;
     privateQuery = '';
-    if (dialog) {
-      for (const input of dialog.querySelectorAll('[data-private]')) input.value = '';
-      for (const reveal of dialog.querySelectorAll('.quoth-reveal')) reveal.replaceChildren();
-    }
-  }
-  function close() {
-    clearInterval(poll); poll = null;
-    window.removeEventListener?.('resize', railEdges);
-    clearSensitive();
-    reviewState.drops.clear();
-    if (dialog) { dialog.remove(); dialog = null; }
-    restore?.(); restore = null;
+    for (const input of page.querySelectorAll('[data-private]')) input.value = '';
+    for (const reveal of page.querySelectorAll('.quoth-reveal')) reveal.replaceChildren();
   }
   function skeleton() {
     const box = node('div', undefined, 'quoth-loading');
@@ -237,12 +221,11 @@
     return box;
   }
   function renderFrame(focus) {
-    if (!dialog) return;
-    const pane = dialog.querySelector('.quoth-content');
+    const pane = page.querySelector('.quoth-content');
     pane.replaceChildren();
     const view = node('div', undefined, 'quoth-view'); const wait = skeleton();
     pane.append(view, wait); pane.setAttribute('aria-busy', 'true');
-    for (const b of dialog.querySelectorAll('.quoth-nav button')) {
+    for (const b of page.querySelectorAll('.quoth-nav button')) {
       if (b.dataset.view === active) { b.setAttribute('aria-current', 'page'); revealTab(b); } else b.removeAttribute('aria-current');
     }
     const render = {
@@ -252,7 +235,7 @@
       'Playground': playground, 'Quality': quality,
     }[active];
     render(view).catch(error => {
-      if (view.isConnected) failure(view, error, 'Private control API unavailable. Check WebUI login, consent and token; no data inferred.');
+      if (view.isConnected) failure(view, error, 'Memory API unavailable, or your sign-in expired: reload the page. No data inferred.');
     }).finally(() => {
       wait.remove(); pane.removeAttribute('aria-busy');
       if (focus && view.isConnected) view.querySelector('h2')?.focus();
@@ -260,13 +243,12 @@
   }
   // Phone tab strip: say which edges have more tabs (CSS fades them) and keep the active tab in view.
   function railEdges() {
-    const rail = dialog?.querySelector('.quoth-rail');
-    if (!rail) return;
+    const rail = page.querySelector('.quoth-rail');
     const more = rail.scrollWidth - rail.clientWidth;
     rail.dataset.edge = !(more > 2) ? 'none' : rail.scrollLeft <= 2 ? 'end' : rail.scrollLeft >= more - 2 ? 'start' : 'both';
   }
   function revealTab(tab) {
-    const rail = dialog.querySelector('.quoth-rail');
+    const rail = page.querySelector('.quoth-rail');
     if (!rail || !(rail.scrollWidth > rail.clientWidth)) return;
     const r = rail.getBoundingClientRect(), b = tab.getBoundingClientRect();
     if (b.left < r.left + 32 || b.right > r.right - 32) rail.scrollLeft += b.left - r.left - (r.width - b.width) / 2;
@@ -1252,7 +1234,7 @@
         if (!selected) { privateQuery = ''; return; }
         const run = await api('/lab/runs/trace', 'POST', {query: privateQuery, pipeline_hash: checked,
           snapshot_id: spec.snapshot.id, k: Number(k.value), query_class: 'unknown', reason_code: 'unknown', spec: selected});
-        if (!dialog || !output.isConnected || requestGeneration !== generation) {
+        if (!output.isConnected || requestGeneration !== generation) {
           api('/lab/runs/' + run.run_id, 'DELETE').catch(() => {});
           return;
         }
@@ -1275,7 +1257,7 @@
         if (!selected) { privateQuery = ''; return; }
         const result = await api('/lab/runs/compare', 'POST', {query: submitted, pipeline_hash: data.hash,
           snapshot_id: spec.snapshot.id, k_a: 10, k_b: Number(k.value), spec_b: selected});
-        if (!dialog || !output.isConnected || requestGeneration !== generation) {
+        if (!output.isConnected || requestGeneration !== generation) {
           for (const item of [result.a, result.b]) api('/lab/runs/' + item.run_id, 'DELETE').catch(() => {});
           return;
         }
@@ -1350,7 +1332,7 @@
           try {
             const result = await api('/lab/runs/' + record.run_id + '/reveal', 'POST',
               {capability: record.reveal_capability, node: step.node, chunk_ids: [item.chunk_id], include_query: false});
-            if (!dialog || !reveal.isConnected || (currentRun !== record && !currentRun?.comparisons?.includes(record))) return;
+            if (!reveal.isConnected || (currentRun !== record && !currentRun?.comparisons?.includes(record))) return;
             for (const entry of result.items) reveal.append(node('p', entry.locator + '\n' + entry.text));
             button('Re-hide', () => reveal.replaceChildren(), reveal);
           } catch (_) { message(reveal, 'Reveal unavailable or run expired.'); }
@@ -1386,7 +1368,7 @@
   }
   // Arrow keys move between views in the sidebar; Enter or Space opens one.
   function navKeys(event) {
-    const items = [...dialog.querySelectorAll('.quoth-nav button')];
+    const items = [...page.querySelectorAll('.quoth-nav button')];
     const index = items.indexOf(document.activeElement);
     if (index < 0) return;
     const next = {ArrowDown: index + 1, ArrowRight: index + 1, ArrowUp: index - 1, ArrowLeft: index - 1, Home: 0, End: items.length - 1}[event.key];
@@ -1394,16 +1376,12 @@
     event.preventDefault();
     items[(next + items.length) % items.length].focus();
   }
-  function open({restoreFocus}) {
-    if (dialog) { dialog.querySelector('h1')?.focus(); return; }
-    restore = restoreFocus;
-    dialog = node('div', undefined, 'quoth-overlay');
-    dialog.setAttribute('role', 'dialog'); dialog.setAttribute('aria-modal', 'true');
-    dialog.setAttribute('aria-labelledby', 'quoth-title');
-    const panel = node('div', undefined, 'quoth-panel'); dialog.append(panel);
+  function mount() {
+    page = node('div', undefined, 'quoth-page');
+    const panel = node('div', undefined, 'quoth-panel'); page.append(panel);
     const side = node('div', undefined, 'quoth-side'); panel.append(side);
     const top = node('div', undefined, 'quoth-brand'); side.append(top);
-    const title = node('h1', undefined); title.id = 'quoth-title'; title.tabIndex = -1;
+    const title = node('h1', undefined);
     title.append(raven(), node('span', 'Quoth', 'quoth-wordmark'), node('span', ' · memory', 'quoth-sr'));
     top.append(title, node('p', 'Memory, quoted with its source.', 'quoth-tagline'));
     const rail = node('div', undefined, 'quoth-rail'); side.append(rail);
@@ -1413,48 +1391,12 @@
     const labTitle = node('p', undefined, 'quoth-lab-title'); labTitle.append(icon('flask'), node('span', 'Retrieval lab')); labTitle.setAttribute('aria-hidden', 'true'); lab.append(labTitle);
     navigation(lab, 'Retrieval lab', views.map(v => [v]), 'quoth-nav-lab');
     side.append(node('p', 'Read-only. Decisions are made in your chat with the assistant, in your own words.', 'quoth-colophon'));
-    iconButton('close', 'Close', close, panel, 'quoth-close', true);
     const body = node('main', undefined, 'quoth-content'); body.tabIndex = -1; panel.append(body);
     const live = node('p', undefined, 'quoth-live quoth-sr'); live.setAttribute('aria-live', 'polite'); panel.append(live);
-    dialog.addEventListener('keydown', event => {
-      if (event.key === 'Escape') { event.preventDefault(); close(); return; }
-      navKeys(event);
-      if (event.key === 'Tab') {
-        const focusable = [...dialog.querySelectorAll('button:not([disabled]),textarea,input,select,summary,[tabindex="0"]')]
-          .filter(el => el.getClientRects().length);
-        const first = focusable[0], last = focusable[focusable.length - 1];
-        if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
-        else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
-      }
-    });
-    applyScheme(); document.body.append(dialog); title.focus(); renderFrame(); railEdges();
-    window.addEventListener?.('resize', railEdges);
-    poll = setInterval(() => { if (!document.hidden && dialog && autoRefresh.has(active) && !memoryState.detail) renderFrame(); }, 60000);
+    page.addEventListener('keydown', navKeys);
+    document.body.append(page); renderFrame(); railEdges();
+    window.addEventListener('resize', railEdges);
+    setInterval(() => { if (!document.hidden && autoRefresh.has(active) && !memoryState.detail) renderFrame(); }, 60000);
   }
-  // The WebUI's mode: `.dark` on :root means dark; --bg defined without it means light. With
-  // neither (another host), no data-scheme is set and the CSS falls back to prefers-color-scheme.
-  function scheme() {
-    const root = document.documentElement;
-    if (!root?.classList) return '';
-    if (root.classList.contains('dark')) return 'dark';
-    return window.getComputedStyle?.(root).getPropertyValue('--bg').trim() ? 'light' : '';
-  }
-  function applyScheme() {
-    const mode = scheme();
-    for (const el of [dialog, launcher]) {
-      if (!el) continue;
-      if (mode) el.dataset.scheme = mode; else delete el.dataset.scheme;
-    }
-  }
-  handle.settings?.registerConfigure?.(({restoreFocus}) => open({restoreFocus}));
-  const launcher = node('button', undefined, 'quoth-launcher'); launcher.type = 'button';
-  launcher.append(raven(), node('span', 'Quoth'));
-  launcher.setAttribute('aria-label', 'Open Quoth memory');
-  launcher.addEventListener('click', () => open({restoreFocus: () => launcher.focus()}));
-  document.body.append(launcher);
-  applyScheme();
-  // Follow the WebUI's theme toggle and skins while the page is open.
-  if (window.MutationObserver && document.documentElement) {
-    new window.MutationObserver(applyScheme).observe(document.documentElement, {attributes: true, attributeFilter: ['class', 'data-skin', 'style']});
-  }
+  mount();
 })();

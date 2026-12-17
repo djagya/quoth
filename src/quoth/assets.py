@@ -26,10 +26,10 @@ def hermes_plugin_dir() -> Path:
     return _PACKAGE / "_hermes_plugin" / "quoth"
 
 
-def webui_extension_dir() -> Path:
-    """The Hermes WebUI extension (extensions.json + quoth/): checkout web/control-surface/
-    or the wheel copy. Mount it read-only as the WebUI's extension directory."""
-    checkout = _PACKAGE.parents[1] / "web" / "control-surface"
-    if (checkout / "extensions.json").is_file():
+def memory_page_dir() -> Path:
+    """The memory page (index.html, boot.js, control.css) that quoth.control serves:
+    checkout web/memory-page/ or the wheel copy."""
+    checkout = _PACKAGE.parents[1] / "web" / "memory-page"
+    if (checkout / "index.html").is_file():
         return checkout
-    return _PACKAGE / "_webui_extension"
+    return _PACKAGE / "_memory_page"
