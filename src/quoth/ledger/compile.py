@@ -34,7 +34,6 @@ PICKED = "core_picked"  # ledger event of a scheduled job's pick: {ids, stamp, r
 PICKS_MAX_BEHIND_DAYS = 2
 _IN_CORE = (f"review_status = 'accepted' AND {_CURRENT}"
             f" AND kind IN ({','.join(repr(k) for k in CORE_KINDS)})")
-_REVIEWED = "NOT (auto_accepted = 1 AND reviewed_at IS NULL)"
 # Events that never change accepted memory: proposals, suggestions, pending expiry, picks.
 _NOT_MEMORY = ("proposed", "re_proposed", "suggested", "expired_latest_wins", "expired_age", PICKED)
 
