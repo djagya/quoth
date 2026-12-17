@@ -132,15 +132,16 @@ def core_input(conn, *, offset: int = 0, limit: int = 100, budget_chars: int = C
     `items`: the accepted current claims of the core kinds that do not go in by themselves
     (consent and reviewed corrections do), by (kind, id), each {id, kind, since, reviewed, text};
     `total` counts them all. `room`: characters left for picks after the header, consent and
-    corrections. `stamp`: when accepted memory last changed (`memory_stamp`), to send back with
-    the pick; a job whose `stamp` is not after `picked.seen` has nothing new to pick. `picked`:
+    corrections. `stamp` (first page only, None on later pages): when accepted memory last changed
+    (`memory_stamp`), to send back with the pick, so a change made while the job reads stays newer
+    than it; a job whose `stamp` is not after `picked.seen` has nothing new to pick. `picked`:
     the stored pick ({at, ids, seen, refused}), or None.
     """
     rows = _order(r for r in conn.execute(f"SELECT * FROM claims WHERE {_IN_CORE}") if not _always(r))
     page = rows[offset:offset + limit]
     since = spans(conn, [r["id"] for r in page])
     fixed = compile_core(conn, budget_chars, headroom, picked=[])
-    return {"total": len(rows), "offset": offset, "stamp": memory_stamp(conn),
+    return {"total": len(rows), "offset": offset, "stamp": memory_stamp(conn) if offset == 0 else None,
             "room": max(0, fixed["limit"] - fixed["chars"]), "picked": picks(conn),
             "items": [{"id": r["id"], "kind": r["kind"],
                        "since": since[r["id"]][0][:10] if r["id"] in since else None,

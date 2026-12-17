@@ -167,7 +167,9 @@ def test_core_input_pages_the_pickable_claims_with_a_total_and_the_stamp(ledger)
     assert [i["id"] for i in first["items"]] == [cello] + ids[:3]  # (kind order, id)
     assert first["items"][0] == {"id": cello, "kind": "identity", "since": "2026-09-01", "reviewed": False,
                                  "text": "Plays the cello."}
-    assert [i["id"] for i in core_input(ledger, offset=4, limit=4)["items"]] == ids[3:]
+    second = core_input(ledger, offset=4, limit=4)
+    assert [i["id"] for i in second["items"]] == ids[3:]
+    assert second["stamp"] is None  # only the first page's stamp can go back: a later one hides a change
     fixed = compile_core(ledger, picked=[])
     assert first["room"] == fixed["limit"] - fixed["chars"] > 0
     # The stamp is the newest change to accepted memory: a proposal or a pick is none.

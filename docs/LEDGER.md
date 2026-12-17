@@ -377,7 +377,7 @@ nightly memory job), never by hand and never in a chat; quoth only renders what 
 `review_claims action=core_input` returns the job's input a page at a time (`offset`,
 `limit` up to 200): the accepted current core-kind claims that do not go in by themselves,
 `{id, kind, since, reviewed, text}` by (kind, id), with `total`, `room` (characters left after
-the header, consent and corrections), `stamp` (when accepted memory last changed: the newest
+the header, consent and corrections), `stamp` (first page only; when accepted memory last changed: the newest
 ledger event other than a proposal, a suggestion, pending expiry or a pick) and the stored
 pick with its `at` and `seen` (a job skips when `stamp` is not after `picked.seen`).
 `action=core_pick` takes `ids` (best first, up to 200; more is `too_many_ids`) and the `stamp` the
