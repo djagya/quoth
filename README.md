@@ -108,6 +108,14 @@ uv run quoth freshness --source /abs/staging/unique-name.db --vault /abs/vault
 Every refresh target must be unique; `--resume` only continues the same unfinished target
 (for `quoth snapshot` too).
 
+```bash
+# Browse the memory ledger read-only at http://127.0.0.1:17889 (loopback only, no sign-in).
+uv run python -m quoth.control --ledger ./ledger.db
+```
+
+To reach the page from elsewhere, put it behind a Cloudflare Access application:
+[`docs/HERMES.md#memory-page`](docs/HERMES.md#memory-page).
+
 ### What gets indexed
 
 Every Markdown note in the vault is indexed, except:
