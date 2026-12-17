@@ -6,10 +6,9 @@ Typical install: memory views only, ledger via the sidecar socket, behind an Acc
 flags it serves loopback only (development). The retrieval lab needs a frozen snapshot and digest.
 """
 import argparse
-import ipaddress
 from pathlib import Path
 from .access import AccessVerifier
-from .api import ControlApp, serve
+from .api import LOOPBACK_HOSTS, ControlApp, serve
 from .memory import MemoryViews
 from ..ledger.compile import CORE_BUDGET
 
@@ -24,7 +23,7 @@ def main(argv=None):
     access = p.add_argument_group("Cloudflare Access (both or neither; neither = loopback development only)")
     access.add_argument("--access-team-domain", help="<team>.cloudflareaccess.com")
     access.add_argument("--access-aud", help="the Access application's AUD tag")
-    p.add_argument("--host", default="127.0.0.1", help="bind address; non-loopback needs the Access flags")
+    p.add_argument("--host", default="127.0.0.1", help="bind address; anything but 127.0.0.1 or localhost needs the Access flags")
     p.add_argument("--model-cache", type=Path, help="local model root (the lab's query embedder)")
     p.add_argument("--receipts", type=Path, help="directory of allowlisted controller receipts (read only)")
     p.add_argument("--lab-state", type=Path, help="separate lab aggregates; never snapshot or vault")
@@ -52,7 +51,7 @@ def main(argv=None):
         p.error("invalid port or snapshot digest")
     if (a.access_team_domain is None) != (a.access_aud is None):
         p.error("--access-team-domain and --access-aud go together")
-    if a.access_team_domain is None and not _loopback(a.host):
+    if a.access_team_domain is None and a.host not in LOOPBACK_HOSTS:
         p.error("a non-loopback --host needs --access-team-domain and --access-aud")
     verifier = None
     if a.access_team_domain is not None:
@@ -69,14 +68,6 @@ def main(argv=None):
     if not service.memory_only and not service.ready:
         p.error("snapshot unavailable or invalid; refusing to start")
     serve(service, host=a.host, port=a.port)
-
-
-def _loopback(host: str) -> bool:
-    try:  # the server is IPv4 only, so ::1 cannot bind
-        ip = ipaddress.ip_address(host)
-    except ValueError:
-        return host == "localhost"
-    return ip.version == 4 and ip.is_loopback
 
 
 if __name__ == "__main__":

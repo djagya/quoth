@@ -515,6 +515,20 @@ def snapshot_stat(path):
 
 
 class QuietHandler(WSGIRequestHandler):
+    timeout = 30  # seconds a client may stay silent before its connection, and its request slot, is closed
+
+    def handle(self):
+        try:
+            super().handle()
+        except TimeoutError:  # an idle or stalled client: its connection is closed, quietly
+            pass
+
+    def end_headers(self):
+        # Only http.server's own error pages (400, 414, 431, 505) pass here; the app sends HEADERS itself.
+        for name, value in HEADERS:
+            self.send_header(name, value)
+        super().end_headers()
+
     def log_message(self, format, *args):
         # Never log raw paths, query strings, headers or bodies.
         pass

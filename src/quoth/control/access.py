@@ -17,7 +17,7 @@ import jwt
 TEAM_DOMAIN = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.cloudflareaccess\.com")
 KEYS_MAX_AGE = 3600  # seconds a fetched key set is trusted before it is fetched again
 REFETCH_INTERVAL = 30  # at most one fetch per interval (an unknown kid, or after a failed fetch)
-LEEWAY = 30  # seconds of clock skew allowed on exp, nbf and iat
+LEEWAY = 30  # seconds of clock skew allowed on iat and nbf; none on exp
 MAX_CERTS_BYTES = 65536
 
 
@@ -27,7 +27,8 @@ class AccessDenied(Exception):
 
 
 def fetch_certs(url: str, timeout: float) -> bytes:
-    """The team's public keys. A slow or hung answer raises after `timeout` seconds of silence."""
+    """The team's public keys. Each socket operation gives up after `timeout` seconds of silence; the
+    verifier bounds the whole fetch (DNS, connect, a trickling body) to `timeout` in total."""
     request = urllib.request.Request(url, headers={"User-Agent": "quoth-memory-page"})
     with urllib.request.urlopen(request, timeout=timeout) as response:
         return response.read(MAX_CERTS_BYTES)
@@ -44,6 +45,7 @@ class AccessVerifier:
         self._lock = threading.Lock()
         self._keys: dict = {}
         self._fetched_at = self._attempted_at = None
+        self._fetched = threading.Event()  # set when the latest fetch has answered or failed
 
     def verify(self, token: str | None) -> dict:
         """The token's claims, or AccessDenied: 401 without a token, 403 for a bad one, 503 without keys."""
@@ -57,10 +59,13 @@ class AccessVerifier:
             raise AccessDenied(403, "access_invalid")
         key = self._key(header["kid"])
         try:
-            return jwt.decode(token, key, algorithms=["RS256"], audience=self.aud, issuer=self.issuer,
-                              leeway=LEEWAY, options={"require": ["exp", "iat", "aud", "iss"]})
+            claims = jwt.decode(token, key, algorithms=["RS256"], audience=self.aud, issuer=self.issuer,
+                                leeway=LEEWAY, options={"require": ["exp", "iat", "aud", "iss"]})
         except jwt.PyJWTError:
             raise AccessDenied(403, "access_invalid") from None
+        if int(claims["exp"]) <= time.time():  # the leeway above is for iat and nbf skew; expiry gets none
+            raise AccessDenied(403, "access_invalid")
+        return claims
 
     def _usable(self, now: float) -> bool:
         return self._fetched_at is not None and now - self._fetched_at < KEYS_MAX_AGE
@@ -70,24 +75,32 @@ class AccessVerifier:
             now = self.clock()
             if self._usable(now) and kid in self._keys:
                 return self._keys[kid]
-            claim = self._attempted_at is None or now - self._attempted_at >= REFETCH_INTERVAL
-            if claim:
-                self._attempted_at = now
-        if claim:
-            # Never hold the lock across the network: fetch, then re-lock and store.
-            try:
-                keys = {k.key_id: k.key for k in jwt.PyJWKSet.from_dict(
-                    json.loads(self.fetch(self.certs_url, self.timeout))).keys
-                    if k.key_type == "RSA" and k.key_id}
-            except Exception:  # error, timeout, or an answer that is not a key set: no keys
-                keys = None
-            with self._lock:
-                # The timeout bounds the whole answer, not only each read: a late answer is dropped.
-                if keys and self.clock() - now <= self.timeout:
-                    self._keys, self._fetched_at = keys, self.clock()
+            start = self._attempted_at is None or now - self._attempted_at >= REFETCH_INTERVAL
+            if start:
+                self._attempted_at, self._fetched = now, threading.Event()
+            fetched, left = self._fetched, self._attempted_at + self.timeout - now
+        if start:  # a worker thread, so the deadline holds even when the fetch itself hangs
+            threading.Thread(target=self._refresh, args=(now, fetched), daemon=True).start()
+        # Every request that needs the keys, the one that started the fetch included, waits for the
+        # fetch in flight until its deadline, then looks again.
+        fetched.wait(max(left, 0.0))
         with self._lock:
             if self._usable(self.clock()):
                 if kid in self._keys:
                     return self._keys[kid]
                 raise AccessDenied(403, "access_unknown_key")
         raise AccessDenied(503, "access_keys_unavailable")
+
+    def _refresh(self, started: float, fetched: threading.Event) -> None:
+        # Never hold the lock across the network: fetch, then re-lock and store.
+        try:
+            keys = {k.key_id: k.key for k in jwt.PyJWKSet.from_dict(
+                json.loads(self.fetch(self.certs_url, self.timeout))).keys
+                if k.key_type == "RSA" and k.key_id}
+        except Exception:  # error, timeout, or an answer that is not a key set: no keys
+            keys = None
+        with self._lock:
+            # The deadline bounds the whole answer: a late one is dropped.
+            if keys and self.clock() - started <= self.timeout:
+                self._keys, self._fetched_at = keys, self.clock()
+        fetched.set()
