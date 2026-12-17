@@ -1,12 +1,12 @@
 /* Screenshots of the preview page (synthetic data) at three widths, light and dark.
-   Needs Playwright with a Chromium build:  NODE_PATH=<dir with playwright> node tests/webui-preview/shoot.cjs <out-dir> [base-url]
+   Needs Playwright with a Chromium build:  NODE_PATH=<dir with playwright> node tests/memory-page-preview/shoot.cjs <out-dir> [base-url]
    Serve the repo root first, e.g. python3 -m http.server 8765. */
 const {chromium} = require('playwright');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const out = process.argv[2] || '.scratch/webui-shots/latest';
-const base = (process.argv[3] || 'http://127.0.0.1:8765') + '/tests/webui-preview/index.html';
+const out = process.argv[2] || '.scratch/memory-page-shots/latest';
+const base = (process.argv[3] || 'http://127.0.0.1:8765') + '/tests/memory-page-preview/index.html';
 const only = process.env.ONLY ? process.env.ONLY.split(',') : null;
 const SIZES = [['desktop', 1440, 900], ['laptop', 1024, 768], ['phone', 390, 844]];
 
@@ -98,17 +98,6 @@ const PLAN = [
         await page.close();
       }
       await context.close();
-    }
-  }
-  // The WebUI's theme against the OS setting: the panel follows the WebUI.
-  for (const [size, width, height] of SIZES.filter(([s]) => s !== 'laptop')) {
-    for (const [os, theme] of [['dark', 'light'], ['light', 'dark']]) {
-      const name = `${size}-webui-${theme}-os-${os}-overview`;
-      if (only && !only.some(o => name.includes(o))) continue;
-      const page = await browser.newPage({viewport: {width, height}, colorScheme: os, deviceScaleFactor: size === 'phone' ? 2 : 1, reducedMotion: 'reduce'});
-      await page.goto(`${base}?scenario=rich&theme=${theme}`); await settle(page);
-      await page.screenshot({path: path.join(out, name + '.png')});
-      await page.close();
     }
   }
   await browser.close();

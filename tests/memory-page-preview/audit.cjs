@@ -1,9 +1,9 @@
 /* Accessibility audit of the preview page (synthetic data): text contrast in light and dark, keyboard order,
    the accessibility tree and reduced motion. Same setup as shoot.cjs:
-   NODE_PATH=<dir with playwright> node tests/webui-preview/audit.cjs [base-url] */
+   NODE_PATH=<dir with playwright> node tests/memory-page-preview/audit.cjs [base-url] */
 const {chromium} = require('playwright');
 
-const base = (process.argv[2] || 'http://127.0.0.1:8765') + '/tests/webui-preview/index.html';
+const base = (process.argv[2] || 'http://127.0.0.1:8765') + '/tests/memory-page-preview/index.html';
 const VIEWS = ['Overview', 'Review queue', 'Memories', 'Core', 'Refresh history'];
 
 async function settle(page) {
@@ -47,16 +47,10 @@ function contrast() {
 (async () => {
   const browser = await chromium.launch();
   let problems = 0;
-  // The panel must follow the WebUI's `.dark`, even against the OS setting; with a bare host
-  // (no WebUI variables) it follows the OS. Contrast is checked in every combination.
-  const CASES = [
-    ['webui dark, OS dark', 'dark', '&theme=dark', 'dark'], ['webui light, OS light', 'light', '&theme=light', 'light'],
-    ['webui light, OS dark', 'dark', '&theme=light', 'light'], ['webui dark, OS light', 'light', '&theme=dark', 'dark'],
-    ['bare host, OS dark', 'dark', '&host=bare', 'dark'], ['bare host, OS light', 'light', '&host=bare', 'light'],
-  ];
-  for (const [name, os, query, want] of CASES) {
+  // The page follows the OS setting. Contrast is checked in both.
+  for (const [name, os, want] of [['OS dark', 'dark', 'dark'], ['OS light', 'light', 'light']]) {
     const page = await browser.newPage({viewport: {width: 1440, height: 900}, colorScheme: os});
-    await page.goto(base + '?scenario=rich' + query); await settle(page);
+    await page.goto(base + '?scenario=rich'); await settle(page);
     const panel = await page.evaluate(() => {
       const c = document.createElement('canvas').getContext('2d'); c.fillStyle = getComputedStyle(document.querySelector('.quoth-panel')).backgroundColor;
       c.fillRect(0, 0, 1, 1); const [r, g, b] = c.getImageData(0, 0, 1, 1).data; return {rgb: [r, g, b].join(','), dark: r + g + b < 384};
@@ -74,20 +68,10 @@ function contrast() {
     }
     await page.close();
   }
-  // Toggling the WebUI theme while the panel is open re-themes it.
-  const toggle = await browser.newPage({viewport: {width: 1440, height: 900}, colorScheme: 'light'});
-  await toggle.goto(base + '?scenario=rich&theme=light'); await settle(toggle);
-  await toggle.evaluate(() => document.documentElement.classList.add('dark'));
-  await toggle.waitForTimeout(50);
-  const live = await toggle.evaluate(() => document.querySelector('.quoth-overlay').dataset.scheme + '/' + document.querySelector('.quoth-launcher').dataset.scheme);
-  if (live !== 'dark/dark') problems += 1;
-  console.log('theme toggled to dark while open: overlay/launcher scheme', live);
-  await toggle.close();
-  // Keyboard only: tab order from the open dialog, arrows in the nav, Enter opens a view and lands on its heading.
+  // Keyboard only: tab order from the page, arrows in the nav, Enter opens a view and lands on its heading.
   const page = await browser.newPage({viewport: {width: 1440, height: 900}});
   await page.goto(base + '?scenario=rich'); await settle(page);
   const where = () => page.evaluate(() => { const e = document.activeElement; return (e.getAttribute('aria-label') || e.textContent || e.tagName).trim().slice(0, 40) + ' <' + e.tagName.toLowerCase() + '>'; });
-  console.log('focus on open:', await where());
   const order = [];
   for (let i = 0; i < 16; i++) { await page.keyboard.press('Tab'); order.push(await where()); }
   console.log('tab order:', order.join(' | '));
@@ -98,13 +82,9 @@ function contrast() {
   console.log('after Enter:', await where());
   const outline = await page.evaluate(() => { const b = document.querySelector('.quoth-nav button'); b.focus(); return getComputedStyle(b).outlineStyle + ' ' + getComputedStyle(b).outlineWidth; });
   console.log('nav focus outline:', outline);
-  for (let i = 0; i < 40; i++) await page.keyboard.press('Shift+Tab');
-  console.log('focus stays in dialog after 40 Shift+Tab:', await page.evaluate(() => !!document.activeElement.closest('.quoth-overlay')));
-  await page.keyboard.press('Escape');
-  console.log('Escape closes:', await page.evaluate(() => !document.querySelector('.quoth-overlay')));
   // The accessibility tree of the overview and the review queue.
-  await page.evaluate(() => window.__quothPreviewOpen()); await settle(page);
-  console.log('--- aria tree: overview\n' + (await page.locator('.quoth-overlay').ariaSnapshot()).split('\n').slice(0, 60).join('\n'));
+  await page.click('.quoth-nav button[data-view="Overview"]'); await settle(page);
+  console.log('--- aria tree: overview\n' + (await page.locator('.quoth-page').ariaSnapshot()).split('\n').slice(0, 60).join('\n'));
   await page.click('.quoth-nav button[data-view="Review queue"]'); await settle(page);
   console.log('--- aria tree: review (head)\n' + (await page.locator('.quoth-content').ariaSnapshot()).split('\n').slice(0, 45).join('\n'));
   await page.close();
