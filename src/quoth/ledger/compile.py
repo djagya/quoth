@@ -152,11 +152,9 @@ def pick(conn, claim_ids: list[int], stamp: str, *, actor: str, now: str | None 
         raise LedgerRejected("invalid_stamp") from None
     picked, refused = [], []
     for claim_id in dict.fromkeys(claim_ids):
-        row = conn.execute("SELECT * FROM claims WHERE id = ?", (claim_id,)).fetchone()
-        current = row is not None and conn.execute(
-            f"SELECT 1 FROM claims WHERE id = ? AND review_status = 'accepted' AND {_CURRENT}",
-            (claim_id,)).fetchone() is not None
-        error = ("not_found" if row is None else "not_current" if not current
+        row = conn.execute(f"SELECT *, (review_status = 'accepted' AND {_CURRENT}) AS live FROM claims"
+                           " WHERE id = ?", (claim_id,)).fetchone()
+        error = ("not_found" if row is None else "not_current" if not row["live"]
                  else "not_core_kind" if row["kind"] not in CORE_KINDS
                  else "always_in" if _always(row) else None)
         if error:
