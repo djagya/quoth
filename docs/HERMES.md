@@ -108,8 +108,8 @@ Quote checks and both lanes currently read only sessions whose Hermes source is 
 | `system_prompt_block` | `GET /v1/core` | the published core block (or a live compile) plus short tool guidance, fetched at session start |
 | `prefetch` | `POST /v1/prefetch` | recall for the turn (below); only in primary sessions on an auto-recall platform, and not for trivial prompts |
 | `propose_claim` tool | `POST /v1/propose` | records a pending claim, or with `auto` and the owner's verified words adds it unreviewed |
-| `review_claims` tool | `POST /v1/review` | reads the queue, presorts, applies the owner's decisions |
-| `evidence_bundle` tool | `POST /v1/evidence` | the same evidence as the MCP tool, byte for byte (plus `memory_history` when `include_history` is set) |
+| `review_claims` tool | `POST /v1/review` | reads the queue, presorts, applies the owner's decisions; a scheduled job picks the core (`core_input`, `core_pick`: [LEDGER.md](LEDGER.md#compile)) |
+| `evidence_bundle` tool | `POST /v1/evidence` | the same evidence as the MCP tool, byte for byte, plus `memories` for a query (and `memory_history` when `include_history` is set) |
 | `episode_search` tool | `POST /v1/episodes` | searches earlier chats: the assistant's words or the owner's |
 | `owner_messages` tool | `POST /v1/owner-messages` | lists what the owner wrote in a date range, oldest first, or reads one message whole by its locator |
 | `on_memory_write` | `POST /v1/mirror` | Hermes built-in MEMORY/USER `add`/`replace` become pending `imported` claims; `remove` is ignored |
@@ -165,8 +165,14 @@ Decisions carry `approval_quote`, the owner's whole reply in this turn, verbatim
 review grammar and its rules are in [LEDGER.md](LEDGER.md#guided-review).
 
 **`evidence_bundle`**: `query` (1–2048 characters) or `path`, `k` (1–20, default 10), and
-optionally `path_prefix`, `include_explicit` and `include_history`. Without
-`include_history`, the same input and output as the [MCP tool](MCP.md#tool-evidence_bundle):
+optionally `path_prefix`, `include_explicit` and `include_history`. The same input and
+output as the [MCP tool](MCP.md#tool-evidence_bundle), plus memory search for a `query`:
+
+- `memories` (sidecar only, every `query`): up to 6 accepted current claims closest to the
+  query, best first, each `{id, kind, authority, text, since, reviewed}`. They are picked as
+  prefetch picks claims (by meaning when the claim index is warm, then by words) but with no
+  relevance gate: the assistant asked, so the per-turn push's floors do not apply. The tool
+  log line records their ids (`memories`).
 
 - `path_prefix`: only notes under that vault folder (`PROJECTS/Atlas`); the tool tells the
   assistant to use it when a name is ambiguous across projects. Every hit carries `project`,
@@ -176,8 +182,7 @@ optionally `path_prefix`, `include_explicit` and `include_history`. Without
 - `include_explicit`: also search the [explicit recall tier](#recall-tiers), only when the
   owner asks about that area.
 - `include_history` (sidecar only, with `query`): the reply also has `memory_history`:
-  `{note, items}`, where each item is an accepted current claim matching the query (picked
-  as prefetch picks claims, same gate, up to 6) with the values it replaced, newest first
+  `{note, items}`, where each item is one of the `memories` with the values it replaced, newest first
   (`previous`: `id`, `kind`, `authority`, `text`, `valid_from`, `valid_to`, `replaced_by`,
   `label`). Claims with no past value are left out. The assistant sets it when it knows it
   wants "what was it before" ([past values](LEDGER.md#past-values-what-was-it-before)).
@@ -443,9 +448,13 @@ model can tell a slow search from one that found nothing relevant:
 | `unavailable` | `Vault evidence: unavailable this turn.` |
 | every candidate failed the gate | `Vault evidence: none above the relevance floor (no close note found).` |
 
-Injected current claims, and only those (after the gate; past values are not), are marked used (`use_count`,
-`last_used_at`), which orders the core block. Background work (lane ingest and embedding,
-claim indexing, review assist) yields to live turns.
+Background work (lane ingest and embedding, claim indexing, review assist) yields to live
+turns.
+
+**Turning the per-turn push of memories off.** `--claims-min-cosine 2 --claims-min-lexical 2`
+(no cosine or word share reaches 2; leave `--claims-min-rerank` off) injects no claim into any
+turn; vault evidence, the core and memory search (`evidence_bundle`'s `memories`, which no
+gate filters) are unchanged.
 
 **Scores.** Every `score` in a dry run's `detail` and in the prefetch log is a BGE-M3 cosine
 rounded to 4 decimals, and floors compare that rounded value:
@@ -582,10 +591,14 @@ Integer fields are clamped to their range (`max(lo, min(n, hi))`); for example `
 ```
 
 `status` is `red` when the ledger is red (more than 40 pending, the oldest older than 14
-days, or with `--core-dir` a stale core) or `evidence.status` is anything but `ok` or
+days, core picks more than 2 days behind accepted memory, or with `--core-dir` a stale core)
+or `evidence.status` is anything but `ok` or
 `disabled`. `ledger.dropped_copies` counts pending copies of memories the owner already
 dropped (the review's `dropped_copies` bucket); `ledger.unreviewed` counts auto-added memories
-the owner has not reviewed yet.
+the owner has not reviewed yet. `core_picks` reports the scheduled job's stored core pick
+(`picked_at`, `age_days`, `stamp`, `behind_days`, `picked`, `refused`; [LEDGER.md](LEDGER.md#health)):
+red with `ledger.reasons` `core_picks_behind` when a change to accepted memory has waited more
+than 2 days for a new pick.
 
 With `--core-dir`, `core` says whether the published core still matches the ledger, and
 `core_publish` shows the last publish after a review:
@@ -660,7 +673,7 @@ meanwhile.
 |---|---|---|
 | `query` | – | the incoming message |
 | `session_id` | `""` | the calling session (excluded from lane hits) |
-| `dry_run` | false | score without marking claims used; adds `detail` (claims, evidence, candidates, status, timings) |
+| `dry_run` | false | score only (no prefetch log, no miss capture); adds `detail` (claims, evidence, candidates, status, timings) |
 | `k_evidence` | 3 | vault hits injected (0–20) |
 | `k_claims` | 6 | claims injected (1–20) |
 | `k_candidates` | 0 | dry run only: deeper candidate lists per store (0–20) |

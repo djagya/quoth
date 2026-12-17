@@ -160,7 +160,8 @@ note without a checked date unless `valid_from` is given (`valid_from_required`)
 go through the reconcile below first.
 
 An auto-added claim is **unreviewed** (`auto_accepted` = 1 and no `reviewed_at`): recall
-serves it at once, with its date, but the core block leaves it out until the owner reviews it.
+serves it at once, with its date; the core block carries it only when the scheduled job picks
+it, marked `[unreviewed]` (see Compile), or once the owner reviews it before the first pick.
 The owner's `accept` marks it reviewed (event `reviewed`; `undo` makes it unreviewed again);
 the owner's `reject` drops it (`rejected` with `was_auto`; `undo` puts it back, unreviewed),
 and its subject is settled again; an `edit` rewords it in the owner's words, reviewed (`undo`
@@ -351,12 +352,37 @@ current claim that replaced them (`ledger.core.history`, `quoth.history`):
 
 The owner's `/quoth item N` still shows any claim's whole trail, past values or not.
 
-`compile-core` renders accepted claims of the core kinds (episodes and unreviewed
-auto-added claims excluded) by section,
-most used first, up to `budget × (1 − headroom)` characters (default 4000 × 0.8).
-`--publish DIR` writes immutable `core-<sha12>.md` and `.json` (mode 0444), atomically
-repoints `core.md` and `core.json`, and records the version in `core_versions`. The sidecar
-serves `core.md` from `--core-dir` and republishes it after a review changes accepted memory.
+`compile-core` renders accepted current claims of the core kinds (episodes never), each
+exactly as stored and dated `(since YYYY-MM-DD)` as recall shows it, by section (consent
+first), up to `budget × (1 − headroom)` characters (default 6000 × 0.8 = 4,800). In order:
+
+1. consent claims (permissions and boundaries), never cut, even past the limit;
+2. reviewed corrections;
+3. the claims a scheduled job picked, in pick order (below), cut from the end at the limit
+   (`dropped_ids`); before the first pick, the other reviewed claims by (kind, id) instead.
+
+A picked claim that is no longer accepted and current (rejected, forgotten, replaced by a
+newer value, reworded by the owner's edit, its auto-add undone) leaves the core at the next
+compile. Unreviewed claims carry `[unreviewed]`, the assistant's reviewed inferences
+`[inferred]`. `--publish DIR` writes immutable `core-<sha12>.md` and `.json` (mode 0444),
+atomically repoints `core.md` and `core.json`, and records the version in `core_versions`. The
+sidecar serves `core.md` from `--core-dir` and republishes it after a review changes accepted
+memory, after an auto-add or a restatement, and after a pick.
+
+**Core picks.** Which memories fill the core is picked by a scheduled job (the assistant's
+nightly memory job), never by hand and never in a chat; quoth only renders what was stored.
+`review_claims action=core_input` returns the job's input a page at a time (`offset`,
+`limit` up to 200): the accepted current core-kind claims that do not go in by themselves,
+`{id, kind, since, reviewed, text}` by (kind, id), with `total`, `room` (characters left after
+the header, consent and corrections), `stamp` (when accepted memory last changed: the newest
+ledger event other than a proposal, a suggestion, pending expiry or a pick) and the stored
+pick. `action=core_pick` takes `ids` (best first, at most 200) and the `stamp` the job read;
+the sidecar accepts it only from a scheduled-job context (Hermes cron, `agent_context`
+`cron`) and refuses it everywhere else, the owner's own chat included
+(`core_pick_requires_scheduled_job`). Each id that is not an accepted current claim of a core
+kind, or that goes in by itself, is refused on its own (`not_found`, `not_current`,
+`not_core_kind`, `always_in`); the rest are stored as a `core_picked` ledger event
+`{ids, stamp, refused}` (the newest wins; nothing is stored when every id is refused).
 
 ## Health
 
@@ -377,11 +403,11 @@ published manifest (`DIR/core.json`):
 ```
 
 `missing` counts claims the core would carry now that the published core neither carries
-nor left out for its budget (an accept or edit since it was published); `extra` counts claims
-it carries that are no longer accepted and current (a forget, an edit, an undone accept).
-Counts only, never claim text. The comparison is by claim id, not by the core's sha256:
-injected claims gain `use_count`, which reorders the core without any review. A red core
-adds its reason to `reasons` and turns the whole check red:
+nor left out for its budget (an accept, an edit or a pick since it was published); `extra`
+counts claims it carries that it would no longer carry (a forget, an edit, an undone accept,
+a new pick).
+Counts only, never claim text. The comparison is by claim id, not by the core's sha256. A
+red core adds its reason to `reasons` and turns the whole check red:
 
 | Reason | When |
 |---|---|
@@ -392,6 +418,17 @@ adds its reason to `reasons` and turns the whole check red:
 The budget compared is `--core-budget` (in the sidecar, the budget it serves), else the
 published manifest's. Publishing again (`compile-core --publish DIR`, or a review through
 the sidecar that changes accepted memory) turns it green.
+
+**Core picks health.** Health always reports the stored pick (counts and times only):
+
+```json
+"core_picks": {"status": "green", "picked_at": "2026-12-17T03:00:00.000Z", "age_days": 0.3,
+               "stamp": "2026-12-17T02:58:41.120Z", "behind_days": 0.0, "picked": 52, "refused": 1}
+```
+
+`behind_days` is how long the oldest change to accepted memory after the pick's `stamp` has
+waited for a new pick; above 2 days the check is red (`core_picks_behind`). Before the first
+pick it is green: the core is then the reviewed-only core.
 
 ## Proposal audit
 
@@ -434,7 +471,7 @@ Claim records and reports print as JSON.
 | `health [--max-pending 40] [--max-age-days 14] [--core-dir DIR] [--core-budget N]` | queue size, age and churn; with `--core-dir`, whether the published core is stale |
 | `seed --file FILE` | import JSONL `{"text", "kind"?, "reason"?}` as pending `imported` claims |
 | `nudge` | print one review reminder when claims wait, nothing otherwise (read-only) |
-| `compile-core [--budget 4000] [--headroom 0.2] [--publish DIR]` | print, or publish, the core block |
+| `compile-core [--budget 6000] [--headroom 0.2] [--publish DIR]` | print, or publish, the core block |
 
 Exit codes: 0 ok, 1 runtime failure or a red health check, 2 usage error, 3 the ledger
 refused the action (`{"error": code}` on stderr).

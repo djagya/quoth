@@ -11,6 +11,23 @@ the `v*` tags.
   instruction for how it should do its work (add bookings to the calendar, attach the tickets, reply in a given
   format) belongs in its skills, not in `propose_claim`. Permissions and boundaries stay consent claims, which
   always wait for the owner's review.
+- **The core fills itself from a nightly pick.** A scheduled job reads the memories that may fill the core
+  (`review_claims action=core_input`, pages with a total, the room left and a stamp of the newest change) and
+  picks ids best first (`action=core_pick` with that stamp). quoth accepts a pick only from a scheduled-job
+  context (Hermes cron), refuses bad ids one by one and stores the rest (a `core_picked` ledger event; no
+  migration). The core is now the consent claims (never cut), reviewed corrections, then the picked claims, each
+  exactly as stored with its date (`(since YYYY-MM-DD)`) and `[unreviewed]` when the owner has not reviewed it;
+  a claim that stops being current leaves at the next compile. Before the first pick it is the reviewed-only
+  core, as before. The default budget is 6,000 at 0.2 headroom: 4,800 characters (was 3,200).
+- **`/v1/health` reports the pick** (`core_picks`): red with `core_picks_behind` when a change to accepted
+  memory has waited more than two days for a new pick.
+- **Every `evidence_bundle` query searches memory.** The reply carries `memories`: up to 6 accepted current
+  claims closest to the query, picked as prefetch picks claims but with no relevance gate; `memory_history`
+  reads the same list, so it no longer depends on the per-turn push's floors. The tool log records their ids.
+  `--claims-min-cosine 2 --claims-min-lexical 2` now turns the per-turn push of memories off without touching
+  memory search.
+- **Use counting is gone.** Injected claims are no longer counted (`use_count` stays in the schema, unused), the
+  core no longer reorders by use, and the WebUI drops its "Used in recall" line.
 
 ## 0.20.3 — owner_messages lists each message once and stops sorting message text
 
