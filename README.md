@@ -109,7 +109,7 @@ Every refresh target must be unique; `--resume` only continues the same unfinish
 (for `quoth snapshot` too).
 
 ```bash
-# Browse the memory ledger read-only at http://127.0.0.1:17889 (loopback only, no sign-in).
+# Browse the memory ledger read-only at http://127.0.0.1:17889 (loopback only, no sign-in; it answers only requests addressed to 127.0.0.1 or localhost).
 uv run python -m quoth.control --ledger ./ledger.db
 ```
 

@@ -190,13 +190,15 @@ def test_team_domain_must_be_a_cloudflare_access_domain(domain):
 # ------------------------------------------------------------------ the gated routes
 
 
-def call(app, path, method="GET", token=None):
+def call(app, path, method="GET", token=None, host="127.0.0.1:17889"):
     headers = {}
 
     def respond(status, fields):
         headers["status"] = int(status[:3])
         headers.update(dict(fields))
     env = {"PATH_INFO": path, "REQUEST_METHOD": method, "QUERY_STRING": "", "wsgi.input": io.BytesIO(b"")}
+    if host is not None:
+        env["HTTP_HOST"] = host
     if token is not None:
         env["HTTP_CF_ACCESS_JWT_ASSERTION"] = token
     return headers, b"".join(app(env, respond))
@@ -241,6 +243,36 @@ def test_loopback_development_serves_without_access():
     assert call(app, "/")[0]["status"] == 200
 
 
+@pytest.mark.parametrize("host", ["rebind.attacker.example:17889", "rebind.attacker.example", "127.0.0.1.evil.example:17889",
+                                  "[::1]:17889", "", None])
+@pytest.mark.parametrize("path", ["/", "/boot.js", PREFIX + "/memory/sources", PREFIX + "/memory/queue"])
+def test_loopback_refuses_a_foreign_host(host, path):
+    """DNS rebinding: a hostile page's own name resolves to 127.0.0.1; its Host header gives it away."""
+    app = ControlApp(None, None, None, memory=MemoryViews())
+    headers, body = call(app, path, host=host)
+    assert headers["status"] == 403 and json.loads(body)["error"]["code"] == "host_not_allowed"
+    assert headers["Content-Security-Policy"] == CSP and headers["Cache-Control"] == "no-store"
+    assert b"ledger" not in body and b"<html" not in body
+
+
+@pytest.mark.parametrize("host", ["127.0.0.1:17889", "localhost:17889", "127.0.0.1", "LOCALHOST:1234"])
+def test_loopback_admits_its_own_host_names(host):
+    app = ControlApp(None, None, None, memory=MemoryViews())
+    assert call(app, "/", host=host)[0]["status"] == 200
+    assert call(app, PREFIX + "/memory/sources", host=host)[0]["status"] == 200
+
+
+def test_loopback_health_stays_open_to_any_host():
+    app = ControlApp(None, None, None, memory=MemoryViews())
+    assert call(app, "/health", host="rebind.attacker.example")[0]["status"] == 200
+
+
+def test_access_mode_does_not_check_the_host():
+    """Behind the tunnel the Host is the public name; the token decides."""
+    app = ControlApp(None, None, None, access=AccessTeam.verifier(), memory=MemoryViews())
+    assert call(app, "/", token=AccessTeam.token(), host="memory.example.com")[0]["status"] == 200
+
+
 @pytest.mark.parametrize("path, token", [("/", True), ("/boot.js", True), ("/control.css", True),
                                          (PREFIX + "/memory/sources", True), ("/health", False), ("/", False),
                                          (PREFIX + "/nope", True)])
@@ -274,7 +306,7 @@ def served(monkeypatch):
     return cli.main, seen
 
 
-@pytest.mark.parametrize("argv", [["--host", "0.0.0.0"], ["--host", "quoth-control"], ["--token-file", "t"],
+@pytest.mark.parametrize("argv", [["--host", "0.0.0.0"], ["--host", "::1"], ["--host", "quoth-control"], ["--token-file", "t"],
                                   ["--access-team-domain", AccessTeam.DOMAIN],
                                   ["--access-aud", AccessTeam.AUD],
                                   ["--access-team-domain", "evil.example.com", "--access-aud", AccessTeam.AUD]])

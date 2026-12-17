@@ -753,9 +753,10 @@ python -m quoth.control --host 0.0.0.0 \
   --quoth-socket "$QUOTH_HOME/quoth.sock" --nightly-receipts "$QUOTH_HOME/refresh/receipts"
 ```
 
-- Without the two Access flags it binds loopback only and admits every local request: run it
-  this way on your own machine and nowhere else. A non-loopback `--host` without them refuses
-  to start.
+- Without the two Access flags it binds IPv4 loopback only and answers only requests addressed
+  to `127.0.0.1` or `localhost` (any other `Host` gets 403, which stops DNS rebinding from a web
+  page): run it this way on your own machine and nowhere else. A non-loopback `--host` without
+  them refuses to start.
 - With them, every request except `GET /health` must carry the `Cf-Access-Jwt-Assertion`
   header that Cloudflare Access adds: an RS256 token signed by a current key of your team
   (fetched from `https://<team>.cloudflareaccess.com/cdn-cgi/access/certs`, kept for an hour),

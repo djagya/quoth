@@ -47,6 +47,9 @@ HEADERS = [("Cache-Control", "no-store"), ("X-Content-Type-Options", "nosniff"),
            ("Referrer-Policy", "no-referrer")]
 
 
+LOOPBACK_HOSTS = {"127.0.0.1", "localhost"}
+
+
 class APIError(Exception):
     def __init__(self, status: int, code: str):
         self.status, self.code = status, code
@@ -199,6 +202,8 @@ class ControlApp:
                 self.access.verify(env.get("HTTP_CF_ACCESS_JWT_ASSERTION"))
             except AccessDenied as exc:
                 raise APIError(exc.status, exc.code) from None
+        elif env.get("HTTP_HOST", "").partition(":")[0].lower() not in LOOPBACK_HOSTS:
+            raise APIError(403, "host_not_allowed")  # DNS rebinding: a foreign name pointed at this machine
         if path in PAGES and method == "GET":
             return 200, (memory_page_dir() / PAGES[path]).read_bytes()
         if not path.startswith(PREFIX) or env.get("QUERY_STRING"):

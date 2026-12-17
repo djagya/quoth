@@ -757,7 +757,7 @@ requires-dist = [
     { name = "mcp", specifier = ">=2.2,<3" },
     { name = "numpy", specifier = ">=2.5.5" },
     { name = "onnxruntime", marker = "extra == 'dense'", specifier = ">=1.32.0" },
-    { name = "pyjwt", extras = ["crypto"], specifier = ">=2.10" },
+    { name = "pyjwt", extras = ["crypto"], specifier = ">=2.10.1" },
     { name = "tokenizers", marker = "extra == 'dense'", specifier = ">=0.20" },
 ]
 provides-extras = ["dense"]

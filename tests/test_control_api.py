@@ -39,7 +39,7 @@ def call(app, path, method="GET", body=None, **env):
         headers["status"] = int(status[:3]); headers.update(dict(fields))
     result = app({"PATH_INFO": path, "REQUEST_METHOD": method, "QUERY_STRING": "",
                   "CONTENT_TYPE": "application/json", "CONTENT_LENGTH": str(len(data)),
-                  "wsgi.input": io.BytesIO(data), **env}, respond)
+                  "wsgi.input": io.BytesIO(data), "HTTP_HOST": "127.0.0.1:17889", **env}, respond)
     return headers, json.loads(b"".join(result) or b"null")
 
 

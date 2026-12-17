@@ -72,10 +72,11 @@ def main(argv=None):
 
 
 def _loopback(host: str) -> bool:
-    try:
-        return host == "localhost" or ipaddress.ip_address(host).is_loopback
+    try:  # the server is IPv4 only, so ::1 cannot bind
+        ip = ipaddress.ip_address(host)
     except ValueError:
-        return False
+        return host == "localhost"
+    return ip.version == 4 and ip.is_loopback
 
 
 if __name__ == "__main__":

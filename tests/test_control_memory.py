@@ -34,7 +34,7 @@ def call(app, path, method="GET", body=None, token=None):
         headers.update(dict(fields))
     env = {"PATH_INFO": path, "REQUEST_METHOD": method, "QUERY_STRING": "",
            "CONTENT_TYPE": "application/json", "CONTENT_LENGTH": str(len(data)),
-           "wsgi.input": io.BytesIO(data)}
+           "wsgi.input": io.BytesIO(data), "HTTP_HOST": "127.0.0.1:17889"}
     if app.access is not None:
         env["HTTP_CF_ACCESS_JWT_ASSERTION"] = AccessTeam.token() if token is None else token
     result = app(env, respond)
