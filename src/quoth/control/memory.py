@@ -37,7 +37,7 @@ from urllib.parse import quote
 
 from ..history import span
 from ..ledger import core as ledger
-from ..ledger.compile import compile_core, published_core
+from ..ledger.compile import CORE_BUDGET, compile_core, published_core
 
 AUTHORITY_FILTER = ("owner", "assistant", "imported")
 STATUS_FILTER = ("pending", "accepted", "rejected", "expired", "current")
@@ -115,7 +115,7 @@ def _row(c: dict) -> dict:
     """One table row: no quote, no reason text; the detail view has the rest."""
     return {k: c.get(k) for k in ("id", "text", "kind", "origin", "authority", "review_status", "current",
                                   "recorded_at", "quote_verified", "supersedes", "superseded_by",
-                                  "valid_to", "use_count", "auto_accepted")}
+                                  "valid_to", "auto_accepted")}
 
 
 def _digest_positions(rows: list[dict]) -> dict[int, int]:
@@ -144,7 +144,7 @@ class MemoryViews:
     """Configured read-only sources; any of them may be absent (the view says so)."""
 
     def __init__(self, *, ledger_path: Path | None = None, core_dir: Path | None = None,
-                 core_budget: int = 4000, sidecar_socket: Path | None = None,
+                 core_budget: int = CORE_BUDGET, sidecar_socket: Path | None = None,
                  nightly_receipts: Path | None = None, heartbeat: Path | None = None,
                  sidecar_timeout: float = 10.0):
         self.ledger_path = Path(ledger_path) if ledger_path else None

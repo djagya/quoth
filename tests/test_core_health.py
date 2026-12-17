@@ -2,9 +2,10 @@
 from __future__ import annotations
 
 import json
+import math
 
 from quoth.ledger import cli, core
-from quoth.ledger.compile import compile_core, core_freshness, publish_core
+from quoth.ledger.compile import HEADER, core_freshness, publish_core
 from test_guided_review import T0, assistant_replies, ledger, say, state_db  # noqa: F401 (fixtures)
 from test_sidecar import _call, provider, served, snapshot_db  # noqa: F401 (fixtures)
 
@@ -60,28 +61,16 @@ def test_core_goes_red_until_published_and_after_each_change(ledger, tmp_path):
     assert _core(ledger, core_dir)["core"]["status"] == "green" and edited["id"] != b
 
 
-def test_use_counts_reorder_the_core_without_making_it_stale(ledger, tmp_path):
-    core_dir = tmp_path / "core"
-    a = _accepted(ledger, "Likes green tea.")
-    b = _accepted(ledger, "Reads at night.")
-    manifest = publish_core(ledger, core_dir)
-    core.mark_claims_used(ledger, [b])  # injected in a turn: b now sorts first
-    reordered = compile_core(ledger)
-    assert reordered["claim_ids"] == [b, a] and manifest["claim_ids"] == [a, b]
-    assert _core(ledger, core_dir)["core"]["status"] == "green"
-
-
 def test_budget_drops_count_as_known_to_the_published_core(ledger, tmp_path):
     core_dir = tmp_path / "core"
     first = _accepted(ledger, "Likes green tea.")
     second = _accepted(ledger, "Reads at night.")
-    budget = 260  # room for one claim only
+    budget = math.ceil((len(HEADER) + 70) / 0.8)  # room for one claim only
     manifest = publish_core(ledger, core_dir, budget)
     assert manifest["claim_ids"] == [first] and manifest["dropped_ids"] == [second]
-    core.mark_claims_used(ledger, [second, second])  # now the second claim wins the slot
-    assert compile_core(ledger, budget)["claim_ids"] == [second]
-    assert core_freshness(ledger, core_dir)["status"] == "green"  # same claims, other order of use
+    assert core_freshness(ledger, core_dir)["status"] == "green"  # at the manifest's budget
     assert core_freshness(ledger, core_dir, budget)["status"] == "green"
+    assert core_freshness(ledger, core_dir, 6000)["missing"] == 0  # the dropped claim is known
 
 
 def test_an_unreadable_manifest_is_red(ledger, tmp_path):

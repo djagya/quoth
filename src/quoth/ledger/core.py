@@ -1373,7 +1373,7 @@ def review_queue(conn, limit: int = 20, *, suggested: bool | None = None, offset
     return [{**_view(r), "suggestion": current_suggestion(conn, r["id"])} for r in rows]
 
 
-def recall(conn, query: str, k: int = 5, *, mark_used: bool = False, now: str | None = None) -> list[dict]:
+def recall(conn, query: str, k: int = 5) -> list[dict]:
     """Accepted current claims that share a content word with the query, best first.
 
     The relevance gate's lexical measure (`relevance.terms`: casefolded, function words of
@@ -1391,10 +1391,7 @@ def recall(conn, query: str, k: int = 5, *, mark_used: bool = False, now: str | 
         if matched:
             scored.append((share, row["id"], row))
     scored.sort(key=lambda x: (-x[0], -x[1]))
-    hits = [_view(r) for _, _, r in scored[:k]]
-    if mark_used:
-        mark_claims_used(conn, [h["id"] for h in hits], now=now)
-    return hits
+    return [_view(r) for _, _, r in scored[:k]]
 
 
 def pending_current(conn) -> list[tuple[int, str]]:
@@ -1494,24 +1491,18 @@ def find(conn, text: str, limit: int = 20) -> list[dict]:
     return [_view(r) for r in rows[:limit]]
 
 
-def mark_claims_used(conn, claim_ids: list[int], now: str | None = None) -> None:
-    if not claim_ids:
-        return
-    now = now or _now()
-    with _tx(conn):
-        conn.executemany("UPDATE claims SET use_count = use_count + 1, last_used_at = ? WHERE id = ?",
-                         [(now, cid) for cid in claim_ids])
-
-
 def health(conn, *, max_pending: int = 40, max_pending_age_days: float = 14,
            now: str | None = None, core_dir: str | Path | None = None,
            core_budget: int | None = None) -> dict:
     """Queue size/age plus 7-day churn; red when the review queue is too large or too old.
 
     `dropped_copies` counts the copies of dropped originals still pending (the junk bucket of
-    that name). With `core_dir`, `core` says whether the published core still matches the
-    ledger (`compile.core_freshness`); red `core_stale` or `core_unpublished` when it does not.
+    that name). `core_picks` says whether the scheduled job's core pick keeps up with accepted
+    memory (`compile.picks_health`; red `core_picks_behind`). With `core_dir`, `core` says
+    whether the published core still matches the ledger (`compile.core_freshness`); red
+    `core_stale` or `core_unpublished` when it does not.
     """
+    from .compile import core_freshness, picks_health
     now = now or _now()
     week = _fmt(_parse(now) - timedelta(days=7))
     pending = conn.execute("SELECT kind, recorded_at FROM claims WHERE review_status = 'pending'"
@@ -1529,9 +1520,10 @@ def health(conn, *, max_pending: int = 40, max_pending_age_days: float = 14,
     by_kind: dict[str, int] = {}
     for r in pending:
         by_kind[r[0]] = by_kind.get(r[0], 0) + 1
-    extra = {}
+    extra = {"core_picks": picks_health(conn, now)}
+    if extra["core_picks"]["status"] == "red":
+        reasons.append("core_picks_behind")
     if core_dir is not None:
-        from .compile import core_freshness
         extra["core"] = core_freshness(conn, core_dir, core_budget)
         if extra["core"]["status"] == "red":
             reasons.append(extra["core"]["reason"])

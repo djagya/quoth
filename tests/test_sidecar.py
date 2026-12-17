@@ -222,17 +222,13 @@ def test_prefetch_serves_accepted_claims_and_evidence_only(provider, served):
     status = provider.recall_status()
     assert status.provider_label == "Quoth" and status.count >= 2
     assert provider.prefetch("ok", session_id="tg1") == "" and provider.recall_status() is None
-    with app.lock:
-        used = app.conn.execute("SELECT use_count FROM claims WHERE id = ?",
-                                (stated["claim"]["id"],)).fetchone()[0]
-    assert used == 1
 
 
 def test_evidence_tool_matches_read_only_mcp(provider, snapshot_db):
     from quoth.mcp_server import build_server
     fn = build_server(str(snapshot_db))._tool_manager.get_tool("evidence_bundle").fn
     via_plugin = _call(provider, "evidence_bundle", query="tomatoes basil", k=4)
-    assert via_plugin.pop("ok") is True
+    assert via_plugin.pop("ok") is True and via_plugin.pop("memories") == []  # a search searches memory too
     assert via_plugin == json.loads(fn(query="tomatoes basil", k=4, model="hash-ngram"))
     assert _call(provider, "evidence_bundle", query="", k=4)["error"] == "invalid_evidence_request"
 
@@ -503,8 +499,6 @@ def test_memory_command_views(provider, served, monkeypatch):
     assert "green tea" in memory("find tea") and memory("find zebra") == "Nothing found."
     recall = memory("recall where does Alex live Quendorf")
     assert f"#{cid} [identity] Alex lives in Quendorf." in recall and "Vault (" in recall
-    with app.lock:  # recall view is a dry run
-        assert core.get(app.conn, cid)["use_count"] == 0
     assert memory("nonsense") .startswith("/quoth —")
     monkeypatch.setenv("QUOTH_SOCKET", "/nonexistent.sock")
     assert memory("") == "Quoth sidecar is not reachable right now."

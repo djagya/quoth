@@ -439,9 +439,7 @@ def test_answers_are_the_same_with_the_log_on_and_off(tmp_path, delay, budget):
             for q in (QUERY, "quarterly zebrafish counts", QUERY):
                 got.append(app.prefetch({"query": q, "session_id": "s"}))
                 app.wait_idle()
-            with app.lock:
-                uses = [tuple(r) for r in app.conn.execute("SELECT id, use_count FROM claims ORDER BY id")]
-            outs[log] = (got, uses)
+            outs[log] = (got,)
         finally:
             app.close()
     assert outs[True] == outs[False]

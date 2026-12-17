@@ -256,14 +256,14 @@ def test_ledger_is_opened_read_only_and_never_blocks_the_writer(control, ledger_
     conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
     before = (hashlib.sha256(path.read_bytes()).hexdigest(),
               conn.execute("SELECT max(id) FROM ledger_events").fetchone()[0],
-              conn.execute("SELECT sum(use_count) FROM claims").fetchone()[0], conn.execute("PRAGMA data_version").fetchone()[0])
+              conn.execute("PRAGMA data_version").fetchone()[0])
     for method, route, body in ROUTES:
         call(app, PREFIX + route, method, body)
     call(app, PREFIX + f"/memory/claims/{ids['dup']}")
     call(app, PREFIX + "/memory/claims", "POST", {"q": "kayak", "status": "current"})
     after = (hashlib.sha256(path.read_bytes()).hexdigest(),
              conn.execute("SELECT max(id) FROM ledger_events").fetchone()[0],
-             conn.execute("SELECT sum(use_count) FROM claims").fetchone()[0], conn.execute("PRAGMA data_version").fetchone()[0])
+             conn.execute("PRAGMA data_version").fetchone()[0])
     assert before == after
 
 
@@ -312,7 +312,6 @@ def test_recall_is_the_sidecars_own_dry_run(control, quoth_socket, ledger_db):
     mn, socket_path = quoth_socket
     _, conn, _ = ledger_db
     app.memory.sidecar_socket = socket_path
-    used = conn.execute("SELECT sum(use_count) FROM claims").fetchone()[0]
     headers, out = call(app, PREFIX + "/memory/recall", "POST", {"text": "where is the kayak shed"})
     assert headers["status"] == 200
     assert [c["id"] for c in out["claims"]] == [ids["second"]]  # accepted + current only
@@ -323,7 +322,6 @@ def test_recall_is_the_sidecars_own_dry_run(control, quoth_socket, ledger_db):
     # Exactly the text the assistant's prefetch would inject for the same turn.
     direct = mn.prefetch({"query": "where is the kayak shed", "dry_run": True})
     assert out["text"] == direct["text"] and "#%d" % ids["second"] in out["text"]
-    assert conn.execute("SELECT sum(use_count) FROM claims").fetchone()[0] == used  # dry run: not marked used
     assert call(app, PREFIX + "/memory/recall", "POST", {"text": ""})[0]["status"] == 400
     assert call(app, PREFIX + "/memory/recall", "POST", {"text": "x" * 2049})[0]["status"] == 400
     _, found = call(app, PREFIX + "/memory/episodes", "POST", {"query": "kayak paddles", "k": 3})
@@ -453,12 +451,12 @@ def test_socket_mode_matches_direct_reads(socket_mode):
 def test_socket_mode_never_writes_the_ledger(socket_mode, ledger_db):
     _, remote, _ = socket_mode
     _, conn, _ = ledger_db
-    before = conn.execute("SELECT count(*), sum(use_count) FROM claims").fetchone()
+    before = conn.execute("SELECT count(*) FROM claims").fetchone()
     events = conn.execute("SELECT count(*) FROM ledger_events").fetchone()[0]
     for route in ("/memory/queue", "/memory/core"):
         call(remote, PREFIX + route)
     call(remote, PREFIX + "/memory/claims", "POST", {})
-    assert tuple(conn.execute("SELECT count(*), sum(use_count) FROM claims").fetchone()) == tuple(before)
+    assert tuple(conn.execute("SELECT count(*) FROM claims").fetchone()) == tuple(before)
     assert conn.execute("SELECT count(*) FROM ledger_events").fetchone()[0] == events
 
 

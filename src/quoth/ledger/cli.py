@@ -14,7 +14,7 @@ from pathlib import Path
 from .. import paths
 from . import core
 from .authored import StateDbVerifier, message_time
-from .compile import compile_core, publish_core
+from .compile import CORE_BUDGET, compile_core, publish_core
 
 EXIT_REFUSED = 3
 
@@ -114,7 +114,7 @@ def main(argv=None) -> int:
     sub.add_parser("nudge", help="print the weekly review reminder, or nothing when the queue is empty"
                    " (read-only; for a script-only cron)")
     pc = sub.add_parser("compile-core", help="print the budgeted core block")
-    pc.add_argument("--budget", type=int, default=4000)
+    pc.add_argument("--budget", type=int, default=CORE_BUDGET)
     pc.add_argument("--headroom", type=float, default=0.2)
     pc.add_argument("--publish", type=Path, help="write core-<sha>.md and repoint core.md here")
     a = p.parse_args(argv)

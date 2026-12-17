@@ -63,7 +63,8 @@ from .ledger import core as ledger
 from .ledger.authored import (StateDbVerifier, approval, find_authored, is_assent, is_undo,
                               message_time, owner_message, owner_messages, previous_authored)
 from .claim_index import ClaimIndex
-from .ledger.compile import compile_core, core_freshness, publish_core, published_core
+from .ledger import compile as core_compile
+from .ledger.compile import CORE_BUDGET, compile_core, core_freshness, publish_core, published_core
 from . import history
 from . import recall_defaults as D
 from . import relevance
@@ -81,7 +82,10 @@ EVIDENCE_BUDGET = D.EVIDENCE_BUDGET
 VAULT_POOL = D.VAULT_POOL
 CLAIM_POOL = D.CLAIM_POOL
 REVIEW_ACTIONS = ("queue", "summary", "digest", "card", "assist", "suggest", "apply", "accept", "reject",
-                  "edit", "forget", "undo_auto", "undo")
+                  "edit", "forget", "undo_auto", "undo", "core_input", "core_pick")
+# Only a scheduled job (Hermes cron: agent_context "cron") picks what fills the core.
+CORE_PICK_CONTEXT = "cron"
+CORE_INPUT_PAGE, MAX_CORE_INPUT_PAGE = 100, 200
 # A button tap on the owner's review card (the plugin's Telegram handler): `tap:<card>:<n>`. It
 # approves one decision instead of `approval_quote`; only the plugin sends it, never a model tool.
 TAP_RE = re.compile(r"^tap:[0-9a-f]{12}:[0-9]{1,6}$")
@@ -228,11 +232,15 @@ MEMORY_HISTORY_NOTE = ("Each item is an accepted current claim (`current`) and t
 
 
 def _memory_item(c: dict) -> dict:
-    """A claim in `memory_history`: a current one, or a past value with its dates."""
+    """A claim in `memories` or `memory_history`: a current one (since when, reviewed or not),
+    or a past value with its dates."""
     out = {k: c[k] for k in ("id", "kind", "authority", "text")}
     if c.get("history_of"):
         out.update(valid_from=c.get("valid_from"), valid_to=c.get("valid_to"),
                    replaced_by=c.get("superseded_by"), label=f"previously ({history.span(c)})")
+    else:
+        out.update(since=(c.get("since") or "")[:10] or None,
+                   reviewed=not (c.get("auto_accepted") and not c.get("reviewed_at")))
     return out
 
 
@@ -287,7 +295,7 @@ class Quoth:
     """Request handlers over one ledger connection and an optional evidence service."""
 
     def __init__(self, *, ledger_path, state_db=None, evidence=None, core_dir=None,
-                 model: str = "bge-m3", core_budget: int = 4000,
+                 model: str = "bge-m3", core_budget: int = CORE_BUDGET,
                  evidence_budget: float = EVIDENCE_BUDGET, episodes=None,
                  episode_min_score: float = EPISODE_MIN_SCORE, episodes_prefetch: bool = False,
                  owner_episodes=None, owner_min_score: float = OWNER_MIN_SCORE,
@@ -386,6 +394,7 @@ class Quoth:
                not in (None, "ok") else "green",
                "ledger": {k: queue[k] for k in ("status", "reasons", "pending", "accepted_current",
                                                 "oldest_pending_age_days", "dropped_copies", "unreviewed")},
+               "core_picks": queue["core_picks"],
                "evidence": snapshot or {"status": "disabled"},
                "quote_verification": self.state_db is not None,
                "episodes": self._lane_health(self.assistant_lane),
@@ -607,9 +616,6 @@ class Quoth:
         with self.lock:  # a current claim's "since" as shown (`ledger.spans`), read for what is injected only
             shown = ledger.spans(self.conn, [c["id"] for c in claims])
         served = [c | {"since": shown[c["id"]][0]} if c["id"] in shown else c for c in served]
-        if not dry:
-            with self.lock:  # use_count counts what was injected, after the gate (current claims)
-                ledger.mark_claims_used(self.conn, [c["id"] for c in claims])
         note = _vault_note(status, bool(hits_all[:vault_pool]), bool(hits))
         out = {"text": format_recall(served, hits, note, provenance.get("indexed_at")), "claims": len(served),
                "evidence": len(hits), "evidence_status": status}
@@ -824,6 +830,8 @@ class Quoth:
             record = {"type": "tool", "ts": now_iso(), "v": __version__, "tool": tool,
                       "session": session_hash(str(body.get("session_id") or "")), "k": body.get("k"),
                       "results": [h.get("locator") for h in result.get("hits", [])]}
+            if "memories" in result:
+                record["memories"] = [c["id"] for c in result["memories"]]
             if tool == "episode_search":
                 record["who"] = body.get("who") or "assistant"
             self.prefetch_log.write(record)
@@ -1153,8 +1161,8 @@ class Quoth:
                "claim": _claim_view(result["claim"]), "closest": result["closest"],
                **({"auto_refused": refused} if refused else {}),
                **({"restated": result["restated"]} if "restated" in result else {})}
-        if result["auto_accepted"]:
-            # Accepted memory changed without a review: publish the core like a review would.
+        if result["auto_accepted"] or "restated" in result:
+            # Accepted memory, or a core line's date, changed without a review: publish the core.
             core = self._republish_core()
             if core is not None:
                 out["core"] = core
@@ -1194,6 +1202,23 @@ class Quoth:
                 return review_card(self.conn, skip=_ids(body, single=False))
         if action == "assist":
             return self.assist(body)
+        if action == "core_input":
+            offset = _int(body, "offset", 0, 0, sys.maxsize)
+            limit = _int(body, "limit", CORE_INPUT_PAGE, 1, MAX_CORE_INPUT_PAGE)
+            with self.lock:
+                return core_compile.core_input(self.conn, offset=offset, limit=limit,
+                                               budget_chars=self.core_budget)
+        if action == "core_pick":
+            if context != CORE_PICK_CONTEXT:
+                raise SidecarError("core_pick_requires_scheduled_job")
+            ids, stamp = _ids(body, single=False), _opt_str(body, "stamp")
+            if not ids or len(ids) > ledger.BUCKET_CAP:
+                raise SidecarError("ids_required")
+            if not stamp:
+                raise SidecarError("stamp_required")
+            with self.lock:
+                out = core_compile.pick(self.conn, ids, stamp, actor=_opt_str(body, "proposer") or "assistant")
+            return self._with_core({"action": action, **out}, bool(out["picked"]))
         if action == "suggest":
             # Presort is non-binding, so the assistant (any context) may record it without approval.
             claim_id = _opt_int(body, "id")
@@ -1343,24 +1368,25 @@ class Quoth:
             raise SidecarError(exc.code) from exc
         except ValueError as exc:
             raise SidecarError("invalid_evidence_request") from exc
+        if query is not None:  # a search also searches memory
+            found = self.memories(query)
+            result = {**result, "memories": [_memory_item(c) for c in found]}
+            if include_history:
+                result["memory_history"] = self.memory_history(found)
         if not body.get("dry_run"):  # eval runs are not the assistant's searches
             self._log_tool("evidence_bundle", body, result)
             if query is not None and self.miss_capture is not None:  # a search, not a path fetch
                 self.miss_capture.search(str(body.get("session_id") or ""), query, result.get("hits"),
                                          (result.get("provenance") or {}).get("snapshot_id"))
-        if include_history and query is not None:
-            result = {**result, "memory_history": self.memory_history(query)}
         return result
 
-    def memory_history(self, query: str) -> dict:
-        """`evidence_bundle(include_history=true)`: past values of the accepted claims that match
-        `query`, each under its current claim (newest first).
+    def memories(self, query: str) -> list[dict]:
+        """The accepted current claims that match `query`, best first, up to PREFETCH_CLAIMS.
 
-        The claims are picked as prefetch picks them (meaning when the claim index is warm,
-        then words; the same gate), up to PREFETCH_CLAIMS; `ledger.history` adds what each
-        replaced. Claims without a past value are left out: the reply is about history.
+        Picked as prefetch picks them (meaning when the claim index is warm, then words), but
+        with no relevance gate: the assistant asked, so the push's floors do not apply. Each
+        claim carries `since` (when it holds, as recall shows it).
         """
-        terms = relevance.terms(query)
         with self.lock:
             lexical = ledger.recall(self.conn, query, k=CLAIM_POOL)
         dense = []
@@ -1374,10 +1400,15 @@ class Quoth:
         scores = dict(dense)
         with self.lock:
             views = ledger.servable(self.conn, [cid for cid, _ in dense]) if dense else []
-            candidates = _claim_candidates(views, lexical, set(scores), {c["id"] for c in lexical})
-            current = [c for c, _, _ in candidates
-                       if relevance.judge_claim(self.gate, terms, c, scores.get(c["id"]))["passed"]]
-            current = current[:PREFETCH_CLAIMS]
+            found = [c for c, _, _ in _claim_candidates(views, lexical, set(scores), {c["id"] for c in lexical})]
+            found = found[:PREFETCH_CLAIMS]
+            shown = ledger.spans(self.conn, [c["id"] for c in found])
+        return [c | {"since": shown[c["id"]][0]} if c["id"] in shown else c for c in found]
+
+    def memory_history(self, current: list[dict]) -> dict:
+        """`evidence_bundle(include_history=true)`: the past values of the `memories` found, each
+        under its current claim (newest first). Claims without a past value are left out."""
+        with self.lock:
             past = ledger.history(self.conn, [c["id"] for c in current])
         items = [{"current": _memory_item(c),
                   "previous": [_memory_item(p) for p in past[c["id"]][:D.HISTORY_PER_CLAIM]]}
