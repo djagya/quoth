@@ -141,7 +141,7 @@ flowchart LR
   L[("ledger.db<br/>reviewed claims")] --> SC
   SC -->|core block · recall · review| H["assistant<br/>(Hermes plugin)"]
   M --> H
-  W["WebUI memory panel"] -->|read-only views| SC
+  W["memory page<br/>(behind Cloudflare Access)"] -->|read-only views| SC
 ```
 
 | Layer | What it does |
@@ -150,7 +150,7 @@ flowchart LR
 | **Snapshots and bundles** | Immutable snapshots with a manifest, freshness checks, and portable full or scoped bundles. A nightly job builds a successor and switches only when it passes a quality gate. |
 | **Core-memory ledger** | Typed claims with origin and authority, quote-verified against chat history, reviewed by the owner, compiled into a short always-loaded core block. |
 | **Sidecar and Hermes plugin** | One local process owns the model and the stores; a stdlib plugin talks to it over a Unix socket for the core block, recall, review tools and episode search. |
-| **WebUI panel** | Read-only memory views for the Hermes WebUI: overview, review queue, core, recall playground. |
+| **Memory page** | A private, read-only web page over your memory: overview, review queue, core, recall playground. Runs behind Cloudflare Access, or on loopback for development. |
 
 The full picture, trust boundaries and design reasons: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 
@@ -206,7 +206,7 @@ status tokens only.
 |---|---|
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Components, data flow, trust boundaries, design decisions |
 | [`docs/MCP.md`](docs/MCP.md) | The MCP server and the `evidence_bundle` caller contract |
-| [`docs/HERMES.md`](docs/HERMES.md) | Hermes plugin, sidecar HTTP API, episode lanes, WebUI panel |
+| [`docs/HERMES.md`](docs/HERMES.md) | Hermes plugin, sidecar HTTP API, episode lanes, the memory page |
 | [`docs/LEDGER.md`](docs/LEDGER.md) | Core-memory ledger: origins, reconcile, guided review, core compile |
 | [`docs/FRESHNESS.md`](docs/FRESHNESS.md) | Snapshots, freshness, successors, the nightly refresh and heartbeat |
 | [`docs/BUNDLES.md`](docs/BUNDLES.md) | Portable full and scoped snapshot bundles |
@@ -237,12 +237,12 @@ status tokens only.
   `prefetch_log.py`: the sidecar, every recall budget and floor, the relevance gate, the
   reranker, claim ranking, the prefetch log.
 - `src/quoth/health.py`, `hermes_install.py`: `quoth health`, `quoth hermes-plugin`.
-- `src/quoth/control/`: the WebUI panel's backend.
+- `src/quoth/control/`: the memory page's server, its API and the Cloudflare Access check.
 - `src/quoth/evals/`: eval set v1, converters, harness, receipts, compare, sweep, online
   readout.
 - `src/quoth/migrations/`: the evidence database schema.
 - `hermes_plugin/quoth/`: the Hermes memory-provider plugin and its skills.
-- `web/control-surface/`: the WebUI extension.
+- `web/memory-page/`: the memory page (`index.html`, `boot.js`, `control.css`).
 - `eval/`: model manifest and synthetic fixtures; `eval/public/` is the runnable public
   fixture and `eval/schema/` holds the eval set JSON Schema.
 - `deploy/`: install, service and rollback templates.

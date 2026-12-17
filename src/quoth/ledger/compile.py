@@ -209,7 +209,7 @@ def picks_health(conn, now: str | None = None) -> dict:
 def published_core(core_dir: str | Path | None) -> dict | None:
     """The published core block (`core.md` in `core_dir`), or None when nothing is published.
 
-    The sidecar serves this to Hermes and the WebUI shows the same file, so both agree.
+    The sidecar serves this to Hermes and the memory page shows the same file, so both agree.
     """
     if core_dir is None or not (Path(core_dir) / "core.md").exists():
         return None

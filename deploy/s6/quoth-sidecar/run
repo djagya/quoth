@@ -2,7 +2,7 @@
 # TEMPLATE: s6 run script for the Quoth sidecar (the local service the
 # `quoth` memory-provider plugin talks to: core block, recall, claim
 # proposals and reviews, vault evidence, both conversation lanes, and the
-# WebUI ledger views). Unix socket only (mode 0660, owner $RUN_AS), no network
+# memory page's ledger views). Unix socket only (mode 0660, owner $RUN_AS), no network
 # listener, no request content in logs. The socket's permissions are the only
 # access control: share its group only with the Hermes gateway.
 #

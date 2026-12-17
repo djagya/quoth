@@ -25,7 +25,7 @@ can read memory and propose claims, so share that group only with the gateway.
 |---|---|
 | `install-release.sh` | install one verified release into `$QUOTH_PREFIX/quoth-X.Y.Z` and repoint `quoth-current` |
 | `s6/quoth-sidecar/{run,finish,timeout-finish}` | the sidecar as an s6 service in the Hermes container; host variables at the top of `run` |
-| `compose/quoth-control.yaml` | the WebUI memory views: one read-only container in the WebUI's network namespace, plus the WebUI extension mount |
+| `compose/quoth-control.yaml` | the memory page: one read-only container on the Compose network, reached by a Cloudflare tunnel and checking Access tokens itself |
 | `cron/quoth-review-nudge.sh` | the weekly nudge wrapper (`quoth ledger nudge`) for a script-only Hermes cron |
 | `hermes-mcp-snippet.yaml` | the read-only MCP entry |
 | `diagnostics/quoth-proposal-audit.py` | counts-only audit of where rejected proposals come from (stdlib, opens `ledger.db` with `mode=ro`; [LEDGER.md](../docs/LEDGER.md#proposal-audit)) |
@@ -83,8 +83,8 @@ install at `$QUOTH_PREFIX` and the state at `$QUOTH_HOME`, the same absolute pat
 the container as `install-release.sh` and the sidecar use, never at fixed container paths.
 When the host directories behind those paths differ (the install ran inside the Hermes
 container, which sees a host directory under another path), set `QUOTH_PREFIX_SOURCE` and
-`QUOTH_HOME_SOURCE` to the host directories. The WebUI gets the same install mount and reads
-the extension through `quoth-current`; after a repoint, restart `quoth-control`.
+`QUOTH_HOME_SOURCE` to the host directories. The page files come from the installed wheel
+through `quoth-current`; after a repoint, restart `quoth-control`.
 
 ## Health
 

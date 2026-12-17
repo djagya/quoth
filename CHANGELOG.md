@@ -3,6 +3,29 @@
 Notable changes, newest first. Versions follow `version` in `pyproject.toml`; releases are
 the `v*` tags.
 
+## Unreleased — the memory panel becomes its own page behind Cloudflare Access
+
+### Memory page
+
+- **The memory panel is a standalone page.** `python -m quoth.control` serves it at `/` (`index.html`, `boot.js`,
+  `control.css` from `web/memory-page/`, packaged as `quoth/_memory_page`) with its API under `/api/memory/v1`.
+  Every view stays as it was: overview and health, review queue, memories, core with the nightly picks, recall,
+  what the assistant said, refresh history, and the retrieval lab with a frozen snapshot. Light or dark follows
+  the operating system; phones get the tab strip and card tables.
+- **Cloudflare Access at the origin.** With `--access-team-domain <team>.cloudflareaccess.com` and
+  `--access-aud <tag>`, every request except `GET /health` needs a valid `Cf-Access-Jwt-Assertion` (RS256, a
+  current team key, your audience and issuer, inside its validity window): no header 401, a bad token 403, keys
+  that cannot be fetched 503. Without the flags the page binds loopback only; a non-loopback `--host` without
+  them refuses to start.
+- **Strict headers on every response**: a self-only Content-Security-Policy, no framing, no referrer, no-store.
+
+### Removed
+
+- **The Hermes WebUI extension.** `web/control-surface/extensions.json`, the `hermesExt` registration and
+  launcher, the WebUI token file (`--token-file`) and `quoth hermes-plugin path --webui-extension` are gone. The
+  Compose template runs the page on the Compose network for a Cloudflare tunnel, with the Access flags from
+  `QUOTH_ACCESS_TEAM_DOMAIN` and `QUOTH_ACCESS_AUD`, and no WebUI mounts.
+
 ## 0.20.4 — the core fills itself from a nightly pick; evidence_bundle searches memory; use counting removed
 
 ### Memory

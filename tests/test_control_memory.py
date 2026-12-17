@@ -243,7 +243,7 @@ def test_ledger_is_opened_read_only_and_never_blocks_the_writer(control, ledger_
             reader.execute("UPDATE claims SET use_count = 99")
         reader.execute("BEGIN")
         reader.execute("SELECT count(*) FROM claims").fetchone()
-        # The live sidecar keeps writing while a WebUI read transaction is open (WAL).
+        # The live sidecar keeps writing while a page read transaction is open (WAL).
         ledger.propose(conn, text="Synthetic write during a read.", kind="pointer", origin="assistant_proposal",
                        proposer="assistant")
         reader.execute("COMMIT")

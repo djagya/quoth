@@ -1,7 +1,7 @@
-"""Read-only memory views for the WebUI extension: ledger, review queue, core, recall,
+"""Read-only memory views for the memory page: ledger, review queue, core, recall,
 episodes and refresh history.
 
-Two sources, one owner each, so the WebUI and the assistant never disagree:
+Two sources, one owner each, so the page and the assistant never disagree:
 
 - The ledger (claims, events, presort suggestions, core versions) is opened per request
   with a ``mode=ro`` URI and ``PRAGMA query_only``. The ledger is WAL-mode and live; a
@@ -157,7 +157,7 @@ class MemoryViews:
         self.heartbeat = Path(heartbeat) if heartbeat else None
         self.sidecar_timeout = sidecar_timeout
         # One recall/episode call at a time: the sidecar has a single evidence worker
-        # shared with the assistant's turns, so the WebUI must not queue work behind it.
+        # shared with the assistant's turns, so the page must not queue work behind it.
         self.sidecar_slot = threading.BoundedSemaphore(1)
 
     # ------------------------------------------------------------ plumbing

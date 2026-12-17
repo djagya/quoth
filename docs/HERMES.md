@@ -35,7 +35,7 @@ quoth sidecar --db "$QUOTH_HOME/staging/serving.db" \
 
 Then set `memory.provider: quoth` in the Hermes config. `hermes-plugin install` copies the
 plugin and its skills into `$HERMES_HOME/plugins/quoth/`; `quoth hermes-plugin path
-[--skills | --webui-extension]` prints where the packaged copies live.
+[--skills]` prints where the packaged copies live.
 
 The plugin ships two skills:
 
@@ -729,40 +729,66 @@ quoth episodes health --interval 300               # exit 1 when red
 `ingest` embeds every pending chunk unless `--max-chunks N` is given (`0` = ingest only).
 `--max-age-days N` embeds only the last N days.
 
-## WebUI memory panel
+## Memory page
 
-`web/control-surface/` is an extension for the Hermes WebUI: an overview (what waits for
-review, what the assistant knows, health), the ledger, the review queue, the core block and
-its versions, a recall playground, episode search and refresh history. It has no decision
-buttons: the queue view drafts the reply the owner sends in chat ("ok, drop 3 5"), and that
-reply stays the approval.
+`web/memory-page/` is a private page over your memory: an overview (what waits for review,
+what the assistant knows, health), the ledger, the review queue, the core block with its
+versions and the nightly picks, a recall playground that shows exactly what the assistant
+gets, a search over what the assistant said, and refresh history. With a frozen snapshot
+configured it adds the retrieval lab. It has no decision buttons: the queue view drafts the
+reply you send in chat ("ok, drop 3 5"), and that reply stays the approval. It keeps nothing
+in browser storage.
 
-It is served by a loopback control process:
+`python -m quoth.control` serves the page at `/` and its read-only API under
+`/api/memory/v1`:
 
 ```sh
-python -m quoth.control --token-file <webui sidecar-auth>/quoth.token \
-  --quoth-socket "$QUOTH_HOME/quoth.sock" \
+# development: loopback only, no sign-in
+python -m quoth.control --quoth-socket "$QUOTH_HOME/quoth.sock" \
   --nightly-receipts "$QUOTH_HOME/refresh/receipts" [--port 17889]
+
+# behind Cloudflare Access, on any address
+python -m quoth.control --host 0.0.0.0 \
+  --access-team-domain <team>.cloudflareaccess.com --access-aud <application AUD tag> \
+  --quoth-socket "$QUOTH_HOME/quoth.sock" --nightly-receipts "$QUOTH_HOME/refresh/receipts"
 ```
 
-- It binds `127.0.0.1` (port 17889) inside the WebUI's network namespace; the WebUI proxies
-  the extension to it and checks the WebUI's per-extension token file on every request.
-  Token bytes never go on a command line.
+- Without the two Access flags it binds loopback only and admits every local request: run it
+  this way on your own machine and nowhere else. A non-loopback `--host` without them refuses
+  to start.
+- With them, every request except `GET /health` must carry the `Cf-Access-Jwt-Assertion`
+  header that Cloudflare Access adds: an RS256 token signed by a current key of your team
+  (fetched from `https://<team>.cloudflareaccess.com/cdn-cgi/access/certs`, kept for an hour),
+  for your application's audience tag, issued by your team, and inside its validity window.
+  No header is 401, a bad token 403, and keys it cannot fetch 503 (fail closed; the fetch
+  gives up after 5 seconds). The page itself is gated too; `/health` shows no memory.
+- Every response is `Cache-Control: no-store` with a self-only Content-Security-Policy, no
+  framing and no referrer.
 - With `--quoth-socket` alone, ledger and core views come from the sidecar's
-  `/v1/ledger-view`, so the control process never opens `ledger.db`. Recall uses
-  `/v1/prefetch` with `dry_run: true`, and episode search `/v1/episodes`, so the panel shows
-  exactly what the assistant gets.
+  `/v1/ledger-view`, so the page never opens `ledger.db`. Recall uses `/v1/prefetch` with
+  `dry_run: true`, and episode search `/v1/episodes`, so the page shows exactly what the
+  assistant gets.
 - `--nightly-receipts DIR` and `--heartbeat FILE` (default `<receipts>/../heartbeat.json`)
   add refresh history: outcomes, timings and reasons only.
 - `--ledger` and `--core-dir` read the files directly, for development.
 
-A Compose template is in [`deploy/compose/quoth-control.yaml`](../deploy/compose/quoth-control.yaml);
-`quoth hermes-plugin path --webui-extension` prints the extension directory inside the wheel.
-The template mounts the install at `$QUOTH_PREFIX` and the state at `$QUOTH_HOME`, the same
-absolute paths inside the containers as where they were installed: a venv's interpreter
-links are absolute, so a venv mounted at another path does not start. When the host
-directories sit elsewhere (the install ran inside the Hermes container), set
-`QUOTH_PREFIX_SOURCE` and `QUOTH_HOME_SOURCE` to them.
+### Putting it behind Cloudflare Access
+
+1. In Cloudflare Zero Trust, add a self-hosted Access application for the page's hostname,
+   with a policy that admits only you (for example your email, with a one-time PIN). Copy
+   the application's AUD tag; your team domain is `<team>.cloudflareaccess.com`.
+2. Run a Cloudflare tunnel connector that can reach the page, and route the hostname to it
+   (for example `http://quoth-control:17889` on a shared Docker network). Publish no host
+   port.
+3. Start the page with `--access-team-domain` and `--access-aud`. A request that reaches it
+   around the tunnel still needs a valid Access token.
+
+A Compose template is in [`deploy/compose/quoth-control.yaml`](../deploy/compose/quoth-control.yaml).
+It mounts the install at `$QUOTH_PREFIX` and the state at `$QUOTH_HOME`, the same absolute
+paths inside the container as where they were installed: a venv's interpreter links are
+absolute, so a venv mounted at another path does not start. When the host directories sit
+elsewhere (the install ran inside the Hermes container), set `QUOTH_PREFIX_SOURCE` and
+`QUOTH_HOME_SOURCE` to them.
 
 ## Operations
 

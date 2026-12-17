@@ -22,7 +22,7 @@ Everything runs locally on CPU. Nothing listens on the network.
 | Episode lanes | `episodes.py` | Two searchable records of earlier chats: what the assistant said, and what the owner wrote |
 | Sidecar | `sidecar.py`, `recall_defaults.py`, `relevance.py`, `rerank.py`, `claim_index.py`, `prefetch_log.py` | The long-running process: loads the model once and serves core, recall, evidence, review and lanes over a Unix socket |
 | Hermes plugin | `hermes_plugin/quoth/` | A stdlib-only memory provider for the Hermes agent that talks to the sidecar |
-| WebUI panel | `control/`, `web/control-surface/` | Read-only memory views for the Hermes WebUI: overview, ledger, review queue, core, recall playground, episodes, refresh history |
+| Memory page | `control/`, `web/memory-page/` | A private read-only page: overview, ledger, review queue, core, recall playground, episodes, refresh history. Every request but `/health` needs a valid Cloudflare Access token; without Access it binds loopback only |
 | MCP server | `mcp_server.py` | `quoth mcp`: one read-only tool, `evidence_bundle`, over stdio |
 | Evals | `evals/` | Eval set v1, a harness that scores the real prefetch path, receipts, compare, threshold sweeps, online log readout |
 
@@ -40,7 +40,7 @@ flowchart LR
   SC -->|Unix socket| PL["Hermes plugin"]
   PL --> A["assistant"]
   M --> A
-  SC -->|ledger-view, prefetch dry run| W["WebUI panel"]
+  SC -->|ledger-view, prefetch dry run| W["memory page"]
 ```
 
 1. `quoth ingest` and `quoth embed` index the vault into a development database. The
