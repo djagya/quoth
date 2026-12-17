@@ -13,12 +13,13 @@ the `v*` tags.
   always wait for the owner's review.
 - **The core fills itself from a nightly pick.** A scheduled job reads the memories that may fill the core
   (`review_claims action=core_input`, pages with a total, the room left and a stamp of the newest change) and
-  picks ids best first (`action=core_pick` with that stamp). quoth accepts a pick only from a scheduled-job
+  picks ids best first (`action=core_pick`, up to 200 ids). quoth accepts a pick only from a scheduled-job
   context (Hermes cron), refuses bad ids one by one and stores the rest (a `core_picked` ledger event; no
   migration). The core is now the consent claims (never cut), reviewed corrections, then the picked claims, each
   exactly as stored with its date (`(since YYYY-MM-DD)`) and `[unreviewed]` when the owner has not reviewed it;
   a claim that stops being current leaves at the next compile. Before the first pick it is the reviewed-only
-  core, as before. The default budget is 6,000 at 0.2 headroom: 4,800 characters (was 3,200).
+  core; what changed there: consent first, each line dated, and 4,800 characters instead of 3,200 (a budget of
+  6,000 at 0.2 headroom). A picked claim that is edited or replaced stays picked as its successor.
 - **`/v1/health` reports the pick** (`core_picks`): red with `core_picks_behind` when a change to accepted
   memory has waited more than two days for a new pick.
 - **Every `evidence_bundle` query searches memory.** The reply carries `memories`: up to 6 accepted current

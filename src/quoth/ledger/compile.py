@@ -16,8 +16,7 @@ import os
 from pathlib import Path
 import uuid
 
-from .core import (AUTHORITY, _CURRENT, LedgerRejected, _event, _fmt, _now, _parse, _tx, parse_time,
-                   spans)
+from .core import AUTHORITY, _CURRENT, _event, _now, _parse, _tx, spans
 
 # Section order of the core block, consent first; episodes stay in recall, never in the core.
 CORE_KINDS = ("consent", "correction", "identity", "preference", "environment", "person",
@@ -30,7 +29,7 @@ HEADER = ("Core memory (accepted by the owner or stated in the owner's own words
           " the owner's review; entries marked [inferred] are your inferences that the owner reviewed,"
           " not the owner's words.")
 CORE_BUDGET = 6000  # 4,800 characters at the default 0.2 headroom
-PICKED = "core_picked"  # ledger event of a scheduled job's pick: {ids, stamp, refused}
+PICKED = "core_picked"  # ledger event of a scheduled job's pick: {ids, refused}
 PICKS_MAX_BEHIND_DAYS = 2
 _IN_CORE = (f"review_status = 'accepted' AND {_CURRENT}"
             f" AND kind IN ({','.join(repr(k) for k in CORE_KINDS)})")
@@ -53,7 +52,7 @@ def _order(rows) -> list:
 
 
 def picks(conn) -> dict | None:
-    """The newest pick (`pick`): {at, ids, stamp, refused}, or None before the first."""
+    """The newest pick (`pick`): {at, ids, refused}, or None before the first."""
     row = conn.execute("SELECT at, detail FROM ledger_events WHERE action = ? ORDER BY id DESC LIMIT 1",
                        (PICKED,)).fetchone()
     return None if row is None else {"at": row[0], **json.loads(row[1])}
@@ -70,7 +69,8 @@ def compile_core(conn, budget_chars: int = CORE_BUDGET, headroom: float = 0.2, *
 
     `picked` defaults to the stored picks (`picks`). Consent claims always go in, past the limit
     if they must; then reviewed corrections, then the picked claims in pick order (only those
-    still accepted and current), or without picks the other reviewed claims by (kind, id). A
+    still accepted and current; an edited or replaced pick goes in as its successor), or without
+    picks the other reviewed claims by (kind, id). A
     claim that does not fit is dropped (`dropped_ids`). Lines are grouped by kind.
     """
     if budget_chars <= 0 or not 0 <= headroom < 1:
@@ -84,7 +84,15 @@ def compile_core(conn, budget_chars: int = CORE_BUDGET, headroom: float = 0.2, *
     if picked is None:  # before the first pick: every reviewed claim
         rest = [r for r in reviewed if not _always(r)]
     else:
-        rest = [rows[i] for i in dict.fromkeys(picked) if i in rows and not _always(rows[i])]
+        next_of = dict(conn.execute("SELECT id, superseded_by FROM claims WHERE superseded_by IS NOT NULL"))
+        current = []
+        for claim_id in picked:  # an edited or replaced pick stays picked through its successor
+            for _ in range(len(next_of) + 1):
+                if claim_id not in next_of:
+                    break
+                claim_id = next_of[claim_id]
+            current.append(claim_id)
+        rest = [rows[i] for i in dict.fromkeys(current) if i in rows and not _always(rows[i])]
     since = spans(conn, [r["id"] for r in first + rest])
     chosen: dict[str, list] = {}
     dropped = []
@@ -123,8 +131,8 @@ def core_input(conn, *, offset: int = 0, limit: int = 100, budget_chars: int = C
     `items`: the accepted current claims of the core kinds that do not go in by themselves
     (consent and reviewed corrections do), by (kind, id), each {id, kind, since, reviewed, text};
     `total` counts them all. `room`: characters left for picks after the header, consent and
-    corrections. `stamp`: when accepted memory last changed (`memory_stamp`), to send back
-    with the pick. `picked`: the stored pick, or None.
+    corrections. `stamp`: when accepted memory last changed (`memory_stamp`); a job whose
+    `picked.at` is not before it has nothing new to pick. `picked`: the stored pick, or None.
     """
     rows = _order(r for r in conn.execute(f"SELECT * FROM claims WHERE {_IN_CORE}") if not _always(r))
     page = rows[offset:offset + limit]
@@ -137,18 +145,13 @@ def core_input(conn, *, offset: int = 0, limit: int = 100, budget_chars: int = C
                        "reviewed": _reviewed(r), "text": r["text"]} for r in page]}
 
 
-def pick(conn, claim_ids: list[int], stamp: str, *, actor: str, now: str | None = None) -> dict:
+def pick(conn, claim_ids: list[int], *, actor: str, now: str | None = None) -> dict:
     """Store which claims fill the core after consent and corrections, best first.
 
-    `stamp` is the `core_input` stamp the picker read. Each id that is not an accepted current
-    claim of a core kind, or that goes in by itself, is refused on its own ({id, error}); the
-    rest are stored as the newest pick (a `core_picked` ledger event). Nothing is stored when
-    every id is refused. Returns {picked, refused, stamp}.
+    Each id that is not an accepted current claim of a core kind, or that goes in by itself, is
+    refused on its own ({id, error}); the rest are stored as the newest pick (a `core_picked`
+    ledger event). Nothing is stored when every id is refused. Returns {picked, refused}.
     """
-    try:
-        stamp = _fmt(parse_time(stamp))
-    except (TypeError, ValueError):
-        raise LedgerRejected("invalid_stamp") from None
     picked, refused = [], []
     for claim_id in dict.fromkeys(claim_ids):
         row = conn.execute(f"SELECT *, (review_status = 'accepted' AND {_CURRENT}) AS live FROM claims"
@@ -162,27 +165,27 @@ def pick(conn, claim_ids: list[int], stamp: str, *, actor: str, now: str | None 
             picked.append(claim_id)
     if picked:
         with _tx(conn):
-            _event(conn, None, PICKED, actor, now or _now(), ids=picked, stamp=stamp, refused=len(refused))
-    return {"picked": picked, "refused": refused, "stamp": stamp}
+            _event(conn, None, PICKED, actor, now or _now(), ids=picked, refused=len(refused))
+    return {"picked": picked, "refused": refused}
 
 
 def picks_health(conn, now: str | None = None) -> dict:
     """Whether the stored pick keeps up with accepted memory.
 
     Red (`behind_days` above PICKS_MAX_BEHIND_DAYS) when a change to accepted memory after the
-    pick's stamp has waited more than two days for a new pick. Green before the first pick (an
+    pick's own time has waited more than two days for a new pick. Green before the first pick (an
     install without the job keeps the reviewed-only core). Counts and times only.
     """
     now = now or _now()
     stored = picks(conn)
-    out = {"status": "green", "picked_at": None, "age_days": None, "stamp": None, "behind_days": 0.0,
+    out = {"status": "green", "picked_at": None, "age_days": None, "behind_days": 0.0,
            "picked": 0, "refused": 0}
     if stored is None:
         return out
     unseen = conn.execute(f"SELECT min(at) FROM ledger_events WHERE action NOT IN {_NOT_MEMORY} AND at > ?",
-                          (stored["stamp"],)).fetchone()[0]
+                          (stored["at"],)).fetchone()[0]
     days = lambda since: round((_parse(now) - _parse(since)) / timedelta(days=1), 2)  # noqa: E731
-    out.update(picked_at=stored["at"], age_days=days(stored["at"]), stamp=stored["stamp"],
+    out.update(picked_at=stored["at"], age_days=days(stored["at"]),
                behind_days=max(0.0, days(unseen)) if unseen else 0.0,
                picked=len(stored["ids"]), refused=stored["refused"])
     if out["behind_days"] > PICKS_MAX_BEHIND_DAYS:

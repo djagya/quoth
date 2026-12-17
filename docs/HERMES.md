@@ -596,7 +596,7 @@ or `evidence.status` is anything but `ok` or
 `disabled`. `ledger.dropped_copies` counts pending copies of memories the owner already
 dropped (the review's `dropped_copies` bucket); `ledger.unreviewed` counts auto-added memories
 the owner has not reviewed yet. `core_picks` reports the scheduled job's stored core pick
-(`picked_at`, `age_days`, `stamp`, `behind_days`, `picked`, `refused`; [LEDGER.md](LEDGER.md#health)):
+(`picked_at`, `age_days`, `behind_days`, `picked`, `refused`; [LEDGER.md](LEDGER.md#health)):
 red with `ledger.reasons` `core_picks_behind` when a change to accepted memory has waited more
 than 2 days for a new pick.
 

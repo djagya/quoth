@@ -10,7 +10,7 @@ here, behind JSON over HTTP on a Unix socket. One process serves:
 - ``POST /v1/review``      ``review_claims``: reading is free; decisions need the owner's words
   or a card ``tap`` (the plugin's Telegram handler checks who pressed; the sidecar trusts a ``tap``
   as it trusts any caller of its socket)
-- ``POST /v1/evidence``    ``evidence_bundle``, identical to the read-only MCP tool (``include_history`` adds past values)
+- ``POST /v1/evidence``    ``evidence_bundle``: the read-only MCP tool's reply plus ``memories`` (``include_history`` adds their past values)
 - ``POST /v1/mirror``      Hermes built-in MEMORY/USER writes, kept as pending ``imported`` claims
 - ``POST /v1/view``        read-only text views for the ``/quoth`` chat command
 - ``POST /v1/episodes``    earlier chat messages: what the assistant said, or what the owner wrote
@@ -85,7 +85,7 @@ REVIEW_ACTIONS = ("queue", "summary", "digest", "card", "assist", "suggest", "ap
                   "edit", "forget", "undo_auto", "undo", "core_input", "core_pick")
 # Only a scheduled job (Hermes cron: agent_context "cron") picks what fills the core.
 CORE_PICK_CONTEXT = "cron"
-CORE_INPUT_PAGE, MAX_CORE_INPUT_PAGE = 100, 200
+CORE_INPUT_PAGE, MAX_CORE_INPUT_PAGE = 100, ledger.BUCKET_CAP  # a page, and the most ids one core_pick takes
 # A button tap on the owner's review card (the plugin's Telegram handler): `tap:<card>:<n>`. It
 # approves one decision instead of `approval_quote`; only the plugin sends it, never a model tool.
 TAP_RE = re.compile(r"^tap:[0-9a-f]{12}:[0-9]{1,6}$")
@@ -133,10 +133,11 @@ def default_socket() -> Path:
 class SidecarError(Exception):
     """A refused request; `code` is stable and safe to show (no paths, no content)."""
 
-    def __init__(self, code: str, status: int = 400):
+    def __init__(self, code: str, status: int = 400, extra: dict | None = None):
         super().__init__(code)
         self.code = code
         self.status = status
+        self.extra = extra or {}  # fields sent with the error (a failed search's `memories`)
 
 
 # ------------------------------------------------------------------ request fields
@@ -1211,13 +1212,13 @@ class Quoth:
         if action == "core_pick":
             if context != CORE_PICK_CONTEXT:
                 raise SidecarError("core_pick_requires_scheduled_job")
-            ids, stamp = _ids(body, single=False), _opt_str(body, "stamp")
-            if not ids or len(ids) > ledger.BUCKET_CAP:
+            ids = _ids(body, single=False)
+            if not ids:
                 raise SidecarError("ids_required")
-            if not stamp:
-                raise SidecarError("stamp_required")
+            if len(ids) > MAX_CORE_INPUT_PAGE:
+                raise SidecarError("too_many_ids")
             with self.lock:
-                out = core_compile.pick(self.conn, ids, stamp, actor=_opt_str(body, "proposer") or "assistant")
+                out = core_compile.pick(self.conn, ids, actor=_opt_str(body, "proposer") or "assistant")
             return self._with_core({"action": action, **out}, bool(out["picked"]))
         if action == "suggest":
             # Presort is non-binding, so the assistant (any context) may record it without approval.
@@ -1344,8 +1345,6 @@ class Quoth:
         return reply | {"core": core} if core is not None else reply
 
     def evidence_bundle(self, body: dict) -> dict:
-        if self.evidence is None:
-            raise SidecarError("evidence_unconfigured", 503)
         query, k = _opt_str(body, "query"), _opt_int(body, "k")
         path, prefix = _opt_str(body, "path"), _opt_str(body, "path_prefix")
         include_explicit = body.get("include_explicit", False)
@@ -1357,22 +1356,29 @@ class Quoth:
         from .evidence_service import NoteNotFound
         from .retrieval import RetrievalInputError
         from .serving import SnapshotUnavailable
+        found = None if query is None else self.memories(query)  # a search also searches memory, first
+        shown = {} if found is None else {"memories": [_memory_item(c) for c in found]}
         try:
-            result = self.evidence.bundle(query, D.EVIDENCE_K if k is None else k, self.model, path=path,
-                                          path_prefix=prefix, include_explicit=include_explicit, now=_now(body))
-        except SnapshotUnavailable as exc:
-            raise SidecarError("evidence_unavailable", 503) from exc
-        except NoteNotFound as exc:
-            raise SidecarError("not_found", 404) from exc
-        except RetrievalInputError as exc:
-            raise SidecarError(exc.code) from exc
-        except ValueError as exc:
-            raise SidecarError("invalid_evidence_request") from exc
-        if query is not None:  # a search also searches memory
-            found = self.memories(query)
-            result = {**result, "memories": [_memory_item(c) for c in found]}
-            if include_history:
-                result["memory_history"] = self.memory_history(found)
+            if self.evidence is None:
+                raise SidecarError("evidence_unconfigured", 503)
+            try:
+                result = self.evidence.bundle(query, D.EVIDENCE_K if k is None else k, self.model, path=path,
+                                              path_prefix=prefix, include_explicit=include_explicit,
+                                              now=_now(body))
+            except SnapshotUnavailable as exc:
+                raise SidecarError("evidence_unavailable", 503) from exc
+            except NoteNotFound as exc:
+                raise SidecarError("not_found", 404) from exc
+            except RetrievalInputError as exc:
+                raise SidecarError(exc.code) from exc
+            except ValueError as exc:
+                raise SidecarError("invalid_evidence_request") from exc
+        except SidecarError as exc:
+            exc.extra = shown  # the memories come back with the vault's error
+            raise
+        result = {**result, **shown}
+        if include_history and found is not None:
+            result["memory_history"] = self.memory_history(found)
         if not body.get("dry_run"):  # eval runs are not the assistant's searches
             self._log_tool("evidence_bundle", body, result)
             if query is not None and self.miss_capture is not None:  # a search, not a path fetch
@@ -2141,7 +2147,7 @@ class _Handler(BaseHTTPRequestHandler):
         except SidecarError as exc:
             if exc.code in ("invalid_length", "body_too_large"):
                 self.close_connection = True  # the body was not read: do not reuse the stream
-            self._send(exc.status, {"ok": False, "error": exc.code})
+            self._send(exc.status, {"ok": False, "error": exc.code, **exc.extra})
         except ledger.LedgerRejected as exc:
             self._send(400, {"ok": False, "error": exc.code})
         except Exception:

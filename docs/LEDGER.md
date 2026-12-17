@@ -358,12 +358,14 @@ first), up to `budget × (1 − headroom)` characters (default 6000 × 0.8 = 4,8
 
 1. consent claims (permissions and boundaries), never cut, even past the limit;
 2. reviewed corrections;
-3. the claims a scheduled job picked, in pick order (below), cut from the end at the limit
-   (`dropped_ids`); before the first pick, the other reviewed claims by (kind, id) instead.
+3. the claims a scheduled job picked, in pick order (below); before the first pick, the other
+   reviewed claims by (kind, id) instead.
 
-A picked claim that is no longer accepted and current (rejected, forgotten, replaced by a
-newer value, reworded by the owner's edit, its auto-add undone) leaves the core at the next
-compile. Unreviewed claims carry `[unreviewed]`, the assistant's reviewed inferences
+Picks are added one by one against the limit: a pick that does not fit is skipped
+(`dropped_ids`), and a later, shorter pick may still go in. A picked claim that the owner
+edits, or that a newer value replaces, stays picked through its successor (the edit, or the
+new value) while that is accepted and current; a claim that is rejected, forgotten or has its
+auto-add undone leaves the core at the next compile. Unreviewed claims carry `[unreviewed]`, the assistant's reviewed inferences
 `[inferred]`. `--publish DIR` writes immutable `core-<sha12>.md` and `.json` (mode 0444),
 atomically repoints `core.md` and `core.json`, and records the version in `core_versions`. The
 sidecar serves `core.md` from `--core-dir` and republishes it after a review changes accepted
@@ -376,13 +378,13 @@ nightly memory job), never by hand and never in a chat; quoth only renders what 
 `{id, kind, since, reviewed, text}` by (kind, id), with `total`, `room` (characters left after
 the header, consent and corrections), `stamp` (when accepted memory last changed: the newest
 ledger event other than a proposal, a suggestion, pending expiry or a pick) and the stored
-pick. `action=core_pick` takes `ids` (best first, at most 200) and the `stamp` the job read;
-the sidecar accepts it only from a scheduled-job context (Hermes cron, `agent_context`
+pick with its `at` (a job skips when `stamp` is not after `picked.at`). `action=core_pick`
+takes `ids` only (best first, up to 200; more is `too_many_ids`); the sidecar accepts it only from a scheduled-job context (Hermes cron, `agent_context`
 `cron`) and refuses it everywhere else, the owner's own chat included
 (`core_pick_requires_scheduled_job`). Each id that is not an accepted current claim of a core
 kind, or that goes in by itself, is refused on its own (`not_found`, `not_current`,
 `not_core_kind`, `always_in`); the rest are stored as a `core_picked` ledger event
-`{ids, stamp, refused}` (the newest wins; nothing is stored when every id is refused).
+`{ids, refused}` (the newest wins; nothing is stored when every id is refused).
 
 ## Health
 
@@ -423,11 +425,11 @@ the sidecar that changes accepted memory) turns it green.
 
 ```json
 "core_picks": {"status": "green", "picked_at": "2026-12-17T03:00:00.000Z", "age_days": 0.3,
-               "stamp": "2026-12-17T02:58:41.120Z", "behind_days": 0.0, "picked": 52, "refused": 1}
+               "behind_days": 0.0, "picked": 52, "refused": 1}
 ```
 
-`behind_days` is how long the oldest change to accepted memory after the pick's `stamp` has
-waited for a new pick; above 2 days the check is red (`core_picks_behind`). Before the first
+`behind_days` is how long the oldest change to accepted memory after the pick's own time
+(`picked_at`) has waited for a new pick; above 2 days the check is red (`core_picks_behind`). Before the first
 pick it is green: the core is then the reviewed-only core.
 
 ## Proposal audit

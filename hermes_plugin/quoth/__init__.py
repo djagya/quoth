@@ -57,8 +57,7 @@ MAX_LOCATOR_CHARS = 300
 MAX_QUERY_CHARS = 2048
 MAX_PATH_CHARS = 512
 MAX_IDS = 50
-MAX_APPLY_IDS = 200  # one approving reply decides at most this many; also the most core_pick ids
-MAX_CORE_INPUT_PAGE = 200
+MAX_APPLY_IDS = 200  # one approving reply decides at most this many; also the most core_pick ids and core_input rows
 
 GUIDE = """\
 ## Quoth memory
@@ -170,8 +169,8 @@ REVIEW_SCHEMA = {
         "verbatim: apply (ids, or a junk bucket with the digest's bucket_stamp), accept/reject "
         "(ids), edit (one id; text and/or kind), forget (one accepted id, reason), undo_auto "
         "(one id), undo (reverts what the owner's message before the undo decided). Scheduled job "
-        "only: core_input (pages of the memories that may fill the core, with total, room and stamp), "
-        "core_pick (ids best first, with the stamp read; refused in chats)."),
+        "only: core_input (pages of the memories that may fill the core, with total, room, stamp and the last pick), "
+        "core_pick (up to 200 ids, best first; refused in chats)."),
     "parameters": {
         "type": "object",
         "properties": {
@@ -180,7 +179,7 @@ REVIEW_SCHEMA = {
                                                   "core_input", "core_pick"]},
             "id": {"type": "integer", "minimum": 1},
             "ids": {"type": "array", "items": {"type": "integer", "minimum": 1}, "maxItems": MAX_APPLY_IDS,
-                    "description": f"Claim ids: at most {MAX_IDS} per call, or {MAX_APPLY_IDS} for apply."},
+                    "description": f"Claim ids: at most {MAX_IDS} per call, or {MAX_APPLY_IDS} for apply and core_pick."},
             "suggestion": {"type": "string",
                            "enum": ["accept", "reject", "duplicate", "stale", "keep", "covered"]},
             "duplicate_of": {"type": "integer", "minimum": 1},
@@ -205,9 +204,8 @@ REVIEW_SCHEMA = {
             "reason": {"type": "string", "description": "Why it is forgotten (forget only)."},
             "approval_quote": {"type": "string", "minLength": 1,
                                "description": "The owner's whole reply in this turn, verbatim."},
-            "stamp": {"type": "string", "maxLength": 32, "description": "core_pick: the stamp core_input returned."},
-            "limit": {"type": "integer", "minimum": 1, "maximum": MAX_CORE_INPUT_PAGE,
-                      "description": f"Page size: at most 50, or {MAX_CORE_INPUT_PAGE} for core_input."},
+            "limit": {"type": "integer", "minimum": 1, "maximum": MAX_APPLY_IDS,
+                      "description": f"Page size: at most 50, or {MAX_APPLY_IDS} for core_input."},
         },
         "required": ["action"],
     },
@@ -455,7 +453,7 @@ class QuothMemoryProvider(MemoryProvider):
             body = {k: args.get(k) for k in ("action", "id", "ids", "suggestion", "duplicate_of", "topic",
                                              "evidence_locator", "bucket", "bucket_stamp", "suggested",
                                              "offset", "text", "kind", "note", "reason", "approval_quote",
-                                             "stamp", "limit")
+                                             "limit")
                     if args.get(k) is not None}
             body.update(session_id=self._session_id, context=self._context, proposer=self._proposer())
             route = "/v1/review"

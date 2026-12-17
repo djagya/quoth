@@ -258,6 +258,30 @@ def test_evidence_tool_adds_past_values_only_when_asked(provider, served):
     assert schema["type"] == "boolean"
 
 
+def test_memories_come_back_when_vault_evidence_is_unavailable(provider, served, monkeypatch):
+    from quoth.serving import SnapshotUnavailable
+    app, _ = served
+    with app.lock:
+        cid = core.propose(app.conn, text="Alex keeps the bike in the cellar.", kind="environment",
+                           origin="assistant_proposal", proposer="t")["claim"]["id"]
+        core.accept(app.conn, cid, actor="t")
+
+    def down(*args, **kwargs):
+        raise SnapshotUnavailable("no snapshot")
+
+    monkeypatch.setattr(app.evidence, "bundle", down)
+    out = _call(provider, "evidence_bundle", query="Where does Alex keep the bike?")
+    assert out["ok"] is False and out["error"] == "evidence_unavailable"  # the code the plugin handles
+    assert [m["id"] for m in out["memories"]] == [cid]
+    with pytest.raises(sidecar.SidecarError) as err:  # and the status stays 503
+        app.evidence_bundle({"query": "Where does Alex keep the bike?"})
+    assert err.value.status == 503 and [m["id"] for m in err.value.extra["memories"]] == [cid]
+    monkeypatch.setattr(app, "evidence", None)  # evidence not configured at all
+    out = _call(provider, "evidence_bundle", query="bike")
+    assert out["error"] == "evidence_unconfigured" and [m["id"] for m in out["memories"]] == [cid]
+    assert "memories" not in _call(provider, "evidence_bundle", path="a.md")  # a note read searches nothing
+
+
 def test_core_block_and_mirror(provider, served):
     app, _ = served
     assert "Quoth memory" in provider.system_prompt_block()
