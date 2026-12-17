@@ -523,6 +523,15 @@ class QuietHandler(WSGIRequestHandler):
         except TimeoutError:  # an idle or stalled client: its connection is closed, quietly
             pass
 
+    def parse_request(self):
+        if not super().parse_request():
+            return False
+        if self.request_version < "HTTP/1.0":  # HTTP/0.9, and a bare `GET /`: no status line or headers to send
+            self.request_version = "HTTP/1.0"
+            self.send_error(HTTPStatus.HTTP_VERSION_NOT_SUPPORTED, "HTTP/0.9 is not supported")
+            return False
+        return True
+
     def end_headers(self):
         # Only http.server's own error pages (400, 414, 431, 505) pass here; the app sends HEADERS itself.
         for name, value in HEADERS:

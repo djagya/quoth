@@ -423,6 +423,8 @@ MALFORMED = {400: b"GARBAGE\r\n",
              414: b"GET /" + b"a" * 65532,
              431: b"GET / HTTP/1.1\r\n" + b"".join(b"X-%d: y\r\n" % i for i in range(101)),
              505: b"GET / HTTP/9.9\r\n"}
+# Pre-HTTP/1.0 shapes: the server answers with a status line (as HTTP/1.0), so the headers can follow.
+OLD_SHAPES = {"three words": b"GET / HTTP/0.9\r\n\r\n", "two words": b"GET /\r\n"}
 
 
 @pytest.mark.parametrize("status", sorted(MALFORMED))
@@ -432,6 +434,17 @@ def test_the_servers_own_error_pages_carry_the_strict_headers(live_port, status)
     assert fields["content-security-policy"] == CSP and fields["cache-control"] == "no-store"
     assert fields["x-content-type-options"] == "nosniff" and fields["referrer-policy"] == "no-referrer"
     assert b"ledger" not in body
+
+
+@pytest.mark.parametrize("shape", sorted(OLD_SHAPES))
+def test_an_http_0_9_request_is_refused_with_the_strict_headers(live_port, shape, capfd):
+    """`GET / HTTP/0.9` was answered with no status line and no headers; a bare `GET /` crashed the handler."""
+    got, fields, body = raw(live_port, OLD_SHAPES[shape])
+    assert got == 505
+    assert fields["content-security-policy"] == CSP and fields["cache-control"] == "no-store"
+    assert fields["x-content-type-options"] == "nosniff" and fields["referrer-policy"] == "no-referrer"
+    assert b"ledger" not in body
+    assert capfd.readouterr().err == ""  # no traceback on stderr
 
 
 def test_an_idle_connection_is_closed(live_port, monkeypatch):
