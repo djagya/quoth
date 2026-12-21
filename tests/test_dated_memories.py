@@ -1606,7 +1606,7 @@ def test_a_forgotten_memory_does_not_come_back_unreviewed_from_a_copy_of_its_mes
     copy = _propose(app, text="Ari's home gets afternoon sun.", quote="gets sun all afternoon",
                     locator="hermes:tg4:202", auto=True)
     assert not copy["auto_accepted"] and copy["auto_refused"] == "has_history"
-    # Both copies show the claim cited from the lowest one, on a page of their own or whole.
+    # Both copies show the claim, whichever copy it cites, on a page of their own or whole.
     listed = app.owner_messages({**DAY, "limit": 10})["messages"]
     assert {m["locator"]: [c["id"] for c in m["cited_by"]] for m in listed} == {
         "hermes:tg3:201": [copy["claim"]["id"]], "hermes:tg4:202": [copy["claim"]["id"]]}

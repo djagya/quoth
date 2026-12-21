@@ -7,7 +7,7 @@ import unicodedata
 import pytest
 
 from quoth.ledger import core
-from quoth.ledger.authored import StateDbVerifier, _authored, authored_text
+from quoth.ledger.authored import StateDbVerifier, _authored, authored_text, message_copies
 from quoth.ledger.compile import HEADER, compile_core, publish_core
 
 T0 = "2026-10-01T09:00:00.000Z"
@@ -155,6 +155,21 @@ _FILE = "[The user sent a document: notes.txt. Its content is below.]\n\n[Conten
 def test_a_forwarded_file_holding_a_fake_machine_block_holds_no_owner_words(content):
     # Anyone can write a gateway image note or a compaction end marker into a file the owner forwards.
     assert _authored(content, "telegram") is None
+
+
+def test_message_copies_are_the_rows_with_its_time_and_owner_words(state_db, tmp_path):
+    db = sqlite3.connect(state_db)
+    db.executemany("INSERT INTO messages(id, session_id, role, active, timestamp, content, compacted)"
+                   " VALUES (?, 'tg1', 'user', ?, ?, ?, 0)", [
+                       (9, 0, 1.0, "I moved to Quendorf last spring."),  # a row Hermes hid: still a copy
+                       (10, 1, 1.0, "I moved to Quendorf this spring."),  # same time, other words
+                       (11, 1, 2.0, "[Ari] I moved to Quendorf last spring.")])  # same words, another time
+    db.commit()
+    db.close()
+    assert message_copies(state_db, "hermes:tg1:9") == ["hermes:tg1:9", "hermes:tg1:1"]
+    for locator in ("hermes:tg1:2", "hermes:tg1:4", "tap:abc:1", "notes/a.md"):  # assistant, runtime, not chat
+        assert message_copies(state_db, locator) == [locator]
+    assert message_copies(tmp_path / "missing.db", "hermes:tg1:1") == ["hermes:tg1:1"]
 
 
 def test_a_restated_task_does_not_make_the_assistants_quoted_words_the_owners(state_db):
