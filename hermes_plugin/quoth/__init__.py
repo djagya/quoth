@@ -520,34 +520,36 @@ class QuothMemoryProvider(MemoryProvider):
                              and self._platform in _auto_recall_platforms(kwargs.get("hermes_home")))
         start_core_watch(self._socket, self._home)
 
-    def _core(self) -> str | None:
-        """The core block the sidecar serves now; when it does not answer, the last one it served
-        (None before the first good answer)."""
+    def _core(self) -> tuple[str | None, bool]:
+        """The core block the sidecar serves now, and True; when it does not answer, the last one it
+        served (None before the first good answer), and False."""
         if self._client is None:
-            return None
+            return None, False
         try:
             reply = self._client.get("/v1/core", timeout=PREFETCH_TIMEOUT)
         except SidecarUnavailable:
-            return self._last_core
-        if reply.get("ok"):
-            self._last_core = reply.get("text") or ""
-        return self._last_core
+            return self._last_core, False
+        if not reply.get("ok"):
+            return self._last_core, False
+        self._last_core = reply.get("text") or ""
+        return self._last_core, True
 
     def on_session_switch(self, new_session_id: str, **kwargs) -> None:
         self._session_id = new_session_id or self._session_id
 
     def system_prompt_block(self) -> str:
         global _coreless
-        core = self._core()
-        if core is None:
-            # This prompt has no core (the sidecar never answered). Forget the last request, so the next check
-            # that finds the sidecar answering asks Hermes to rebuild it. Only a chat's own prompt does this:
-            # a cron or subagent prompt is never kept, and must not make every chat rebuild.
-            if self._home and self._context == "primary":
-                _coreless += 1
-                (Path(self._home) / CORE_SEEN_FILE).unlink(missing_ok=True)
+        core, fresh = self._core()
+        if not fresh and self._home and self._context == "primary":
+            # This prompt holds no core or the last one served, which may predate a forget. Forget the last
+            # request, so the next check that finds the sidecar answering asks Hermes to rebuild it. Only a
+            # chat's own prompt does this: a cron or subagent prompt is never kept, and must not make every
+            # chat rebuild.
+            _coreless += 1
+            (Path(self._home) / CORE_SEEN_FILE).unlink(missing_ok=True)
+        if not core or not core.strip():
             return GUIDE
-        return core.strip() + "\n\n" + GUIDE if core.strip() else GUIDE
+        return core.strip() + "\n\n" + GUIDE
 
     def prefetch(self, query: str, *, session_id: str = "") -> str:
         if session_id:

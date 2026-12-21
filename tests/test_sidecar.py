@@ -1122,6 +1122,25 @@ def test_a_failed_fetch_keeps_the_last_core_and_an_empty_one_replaces_it(monkeyp
     assert p.system_prompt_block() == plugin.GUIDE
 
 
+def test_a_rebuild_while_the_sidecar_is_down_asks_again_once_it_answers(monkeypatch, tmp_path):
+    """A forget published v2 and Hermes took the refresh; the chat rebuilt while the sidecar was down
+    and kept v1 (with the forgotten line). The next look with the sidecar back must ask once more."""
+    plugin, p = _plugin_provider(monkeypatch, tmp_path)
+    p._home, p._context = str(tmp_path), "primary"
+    seen = tmp_path / plugin.CORE_SEEN_FILE
+    fake = p._client = _FakeClient(plugin.SidecarUnavailable, core="v1 lines")
+    fake.down = False
+    p.system_prompt_block()
+    calls = _refreshes(monkeypatch, plugin)
+    plugin.note_core(str(tmp_path), _digest("v2"))
+    assert len(calls) == 1 and seen.read_text().strip() == _digest("v2")
+    fake.down = True
+    assert p.system_prompt_block().startswith("v1 lines")  # the last core, kept
+    assert not seen.exists()  # so the next look asks again
+    plugin.note_core(str(tmp_path), _digest("v2"))
+    assert len(calls) == 2
+
+
 def test_a_failed_refresh_is_not_recorded_and_is_retried_by_the_next_look(monkeypatch, tmp_path):
     plugin, _ = _plugin_provider(monkeypatch, tmp_path)
     seen = tmp_path / plugin.CORE_SEEN_FILE

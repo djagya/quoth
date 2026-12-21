@@ -276,8 +276,32 @@ def test_a_well_known_name_still_finds_its_memories_when_meaning_finds_none(tmp_
         for query in ("Elena", "What do we know about Elena?"):
             found = [m["id"] for m in app.memories(query)]
             assert len(found) == sidecar.PREFETCH_CLAIMS and set(found) < set(ids), query
-        app.claim_index = _Index([])  # a warm but empty index finds nothing either
+        app.claim_index = _Index([])  # an index with no claims yet is a cold one
         assert len(app.memories("Elena")) == sidecar.PREFETCH_CLAIMS
+    finally:
+        app.close()
+
+
+class _NoMatch(_Index):
+    """A warm claim index in which no memory reaches the similarity floor."""
+
+    def rank(self, vector, k):
+        return []
+
+
+def test_an_off_topic_search_on_a_warm_index_is_not_padded_by_a_common_word(tmp_path, state_db):  # noqa: F811
+    """Meaning was asked and found nothing: "Alex passport renewal deadline" gets no "Alex likes ..." memories
+    (eight hold "Alex"); a rare word still finds its memory."""
+    app = _app(tmp_path, state_db)
+    try:
+        with app.lock:
+            for w in ("tea", "jazz", "rain", "chess", "figs", "trains", "maps", "snow"):
+                _accept(app.conn, f"Alex likes {w} a lot.")
+            quendorf = _accept(app.conn, "Alex grew up in Quendorf.")
+        app.evidence.queries = types.SimpleNamespace(vector=lambda model, embedder, q: None, embedder=lambda model: None)
+        app.claim_index = _NoMatch([quendorf])
+        assert app.memories("Alex passport renewal deadline") == []
+        assert [m["id"] for m in app.memories("Alex in Quendorf")] == [quendorf]
     finally:
         app.close()
 
@@ -291,8 +315,15 @@ def test_the_owners_searches_are_not_logged_as_the_assistants(tmp_path, state_db
         assert "#%d [preference]" % cid in sidecar.render_view(app, "recall green tea tin")  # /quoth recall
         lane = types.SimpleNamespace(episodes=types.SimpleNamespace(search=lambda query, k: {"hits": []}))
         monkeypatch.setattr(app, "assistant_lane", lane)
-        app.episodes_search({"query": "green tea", "dry_run": True})  # the memory page
+        app.episodes_search({"query": "green tea", "dry_run": True})  # what the memory page sends
         assert records == []
+        from quoth.control.memory import MemoryViews
+        sent = []
+        monkeypatch.setattr(MemoryViews, "_sidecar", lambda self, method, route, body=None, **kw:
+                            sent.append(body) or {"hits": []})
+        MemoryViews(sidecar_socket=tmp_path / "s").episodes({"query": "green tea"})
+        app.episodes_search(sent[0])  # the page's own request, as it reaches the sidecar
+        assert sent[0]["dry_run"] is True and records == []
         app.episodes_search({"query": "green tea", "session_id": "s"})  # the assistant's tool call
         assert [r["tool"] for r in records] == ["episode_search"]
         monkeypatch.setattr(app, "assistant_lane", None)

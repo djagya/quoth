@@ -1287,16 +1287,17 @@ class Quoth:
         """
         with self.lock:
             lexical = ledger.recall(self.conn, query, k=sys.maxsize)
-        dense = []
+        dense, ranked = [], False
         queries = getattr(self.evidence, "queries", None)
         if self.claim_index is not None and len(self.claim_index) and queries is not None:
             try:  # the bundle that follows reuses this vector from the same query cache
                 dense = self.claim_index.rank(queries.vector(self.model, queries.embedder(self.model), query),
                                               CLAIM_POOL)
+                ranked = True
             except Exception:
                 dense = []
         scores = dict(dense)
-        if dense:
+        if ranked:  # meaning was asked: words add only through a rare word. Cold or failed: words as on main
             lexical = _rare_word_matches(lexical, query)
         lexical = lexical[:CLAIM_POOL]
         with self.lock:
