@@ -3,7 +3,23 @@ from __future__ import annotations
 
 import http.client
 import json
+from pathlib import Path
 import socket
+
+
+def _version() -> str:
+    """This plugin's version, from its plugin.yaml (the same wheel as the sidecar's)."""
+    try:
+        for line in Path(__file__).with_name("plugin.yaml").read_text(encoding="utf-8").splitlines():
+            if line.startswith("version:"):
+                return line.split(":", 1)[1].strip()
+    except OSError:
+        pass
+    return "unknown"
+
+
+# Every request names the plugin's version; the sidecar's health warns when it differs from its own.
+USER_AGENT = f"quoth-plugin/{_version()}"
 
 
 class SidecarUnavailable(RuntimeError):
@@ -37,7 +53,9 @@ class SidecarClient:
         conn = _UnixConnection(self.socket_path, timeout or self.timeout)
         try:
             payload = None if body is None else json.dumps(body, ensure_ascii=False).encode("utf-8")
-            headers = {"Content-Type": "application/json"} if payload is not None else {}
+            headers = {"User-Agent": USER_AGENT}
+            if payload is not None:
+                headers["Content-Type"] = "application/json"
             conn.request(method, path, body=payload, headers=headers)
             raw = conn.getresponse().read()
         except (OSError, http.client.HTTPException) as exc:

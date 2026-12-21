@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import hashlib
 import importlib.util
 import json
 import time
@@ -307,7 +308,6 @@ def test_core_block_and_mirror(provider, served):
 def test_sidecar_down_degrades_quietly(monkeypatch, tmp_path):
     plugin = _load_plugin(monkeypatch, REPO / "hermes_plugin" / "quoth")
     p = plugin.QuothMemoryProvider(socket_path=str(tmp_path / "missing.sock"))
-    assert not p.is_available()
     p.initialize("tg1", hermes_home=str(tmp_path))
     assert p.prefetch("anything at all", session_id="tg1") == ""
     assert json.loads(p.handle_tool_call("evidence_bundle", {"query": "x"})) == {
@@ -925,26 +925,99 @@ def _plugin_provider(monkeypatch, tmp_path):
     return plugin, p
 
 
-def test_plugin_refetches_an_empty_core_at_most_once_a_minute(monkeypatch, tmp_path):
+def _refreshes(monkeypatch, plugin, ok=True):
+    """Hermes's prompt refresh, stubbed: the requests made, each answered `ok`; threads run inline."""
+    calls = []
+
+    def request(home):
+        calls.append(home)
+        return ok
+
+    monkeypatch.setattr(plugin, "_request_prompt_refresh", request)
+    monkeypatch.setattr(plugin, "spawn_context_thread",
+                        lambda target, *, name: types.SimpleNamespace(start=target))
+    return calls
+
+
+def test_plugin_fetches_the_core_at_each_prompt_build(monkeypatch, tmp_path):
     plugin, p = _plugin_provider(monkeypatch, tmp_path)
-    assert p._core == "" and p.system_prompt_block() == plugin.GUIDE  # sidecar was down
-    fake = p._client = _FakeClient(plugin.SidecarUnavailable, core="Alex lives in Quendorf.",
-                                   reply={"text": "x", "claims": 1})
+    fake = p._client = _FakeClient(plugin.SidecarUnavailable, core="Alex lives in Quendorf.")
+    assert p.system_prompt_block() == plugin.GUIDE  # sidecar down: no core in this build
     fake.down = False
-    assert p.system_prompt_block() == plugin.GUIDE and fake.gets == 0  # tried under a minute ago
-    p._core_tried -= plugin.CORE_RETRY_SECONDS + 1
+    assert p.system_prompt_block().startswith("Alex lives in Quendorf.\n\n## Quoth memory")
+    fake.core = "Alex lives in Berlin."
+    assert p.system_prompt_block().startswith("Alex lives in Berlin.")  # no cached copy
+    assert fake.gets == 3
+
+
+def test_plugin_asks_hermes_to_refresh_prompts_once_per_core_change(monkeypatch, tmp_path):
+    plugin, p = _plugin_provider(monkeypatch, tmp_path)
+    calls = _refreshes(monkeypatch, plugin)
+    fake = p._client = _FakeClient(plugin.SidecarUnavailable, core="Alex lives in Quendorf.")
+    seen = tmp_path / plugin.CORE_SEEN_FILE
+    p.on_turn_start(1, "hi")
+    assert calls == []  # sidecar down: nothing known about the core
+    fake.down = False
+    p.on_turn_start(2, "hi")
+    assert calls == [str(tmp_path)]  # never requested before: prompts may hold an older core
+    assert seen.read_text().strip() == hashlib.sha256(b"Alex lives in Quendorf.").hexdigest()
+    p.on_turn_start(3, "hi")
+    p.handle_tool_call("review_claims", {"action": "queue"})
+    assert len(calls) == 1  # unchanged core: no refresh, the prompt cache stays warm
+    fake.core = "Alex lives in Berlin."  # a forget or a review in this chat
+    p.handle_tool_call("review_claims", {"action": "forget", "id": 3})
+    assert len(calls) == 2  # asked right after the tool call: this chat's next turn has it too
+    p.handle_tool_call("evidence_bundle", {"query": "Alex"})
+    fake.core = "Alex lives in Lisbon."  # a CLI write: seen at the next turn of any chat
+    p.handle_tool_call("evidence_bundle", {"query": "Alex"})
+    assert len(calls) == 2  # searches never change the core
+    p.on_turn_start(4, "hi")
+    assert len(calls) == 3
+
+
+def test_plugin_retries_a_refused_refresh_and_a_core_less_prompt(monkeypatch, tmp_path):
+    plugin, p = _plugin_provider(monkeypatch, tmp_path)
+    calls = _refreshes(monkeypatch, plugin, ok=False)
+    fake = p._client = _FakeClient(plugin.SidecarUnavailable, core="Alex lives in Quendorf.")
+    fake.down = False
+    seen = tmp_path / plugin.CORE_SEEN_FILE
+    p.on_turn_start(1, "hi")
+    assert len(calls) == 1 and not seen.exists()  # Hermes did not take it: not recorded
+    calls = _refreshes(monkeypatch, plugin, ok=True)
+    p.on_turn_start(2, "hi")
+    assert len(calls) == 1 and seen.exists()
     fake.down = True
-    p.prefetch("where does Alex live these days?")
-    assert fake.gets == 1 and p._core == ""  # still down: the next try waits another minute
-    p.prefetch("where does Alex live now?")
-    assert fake.gets == 1
-    p._core_tried -= plugin.CORE_RETRY_SECONDS + 1
+    assert p.system_prompt_block() == plugin.GUIDE  # a prompt built while the sidecar is down
+    assert not seen.exists()
+    p.on_turn_start(3, "hi")
     fake.down = False
-    assert p.system_prompt_block().startswith("Alex lives in Quendorf.") and fake.gets == 2
-    p._core_tried -= plugin.CORE_RETRY_SECONDS + 1
-    p.system_prompt_block()
-    assert fake.gets == 2  # a core in hand is never refetched
-    assert plugin.CORE_RETRY_SECONDS == 60.0
+    p.on_turn_start(4, "hi")
+    assert len(calls) == 2  # the first turn it answers rebuilds the core-less prompt
+
+
+def test_plugin_is_available_once_configured_before_the_sidecar_listens(monkeypatch, tmp_path):
+    plugin = _load_plugin(monkeypatch, REPO / "hermes_plugin" / "quoth")
+    assert plugin.QuothMemoryProvider(socket_path=str(tmp_path / "quoth.sock")).is_available()
+    assert not plugin.QuothMemoryProvider(socket_path=str(tmp_path / "none" / "quoth.sock")).is_available()
+
+
+def test_review_claims_offers_only_the_actions_of_its_context(monkeypatch):
+    plugin = _load_plugin(monkeypatch, REPO / "hermes_plugin" / "quoth")
+
+    def actions(context):
+        p = plugin.QuothMemoryProvider("/nonexistent.sock")
+        p._context = context
+        schema = next(s for s in p.get_tool_schemas() if s["name"] == "review_claims")
+        return schema["parameters"]["properties"]["action"]["enum"], schema["description"]
+
+    read = ["queue", "summary", "digest", "assist", "suggest"]
+    primary, text = actions("primary")
+    assert primary == read + ["apply", "accept", "reject", "edit", "forget", "undo_auto", "undo"]
+    assert "approval_quote" in text and "core_pick" not in text
+    cron, text = actions("cron")
+    assert cron == read + ["core_input", "core_pick"] and "approval_quote" not in text
+    assert actions("subagent")[0] == read
+    assert set(sidecar.REVIEW_ACTIONS) >= set(primary + cron)
 
 
 def test_plugin_recall_count_includes_the_owner_lane(monkeypatch, tmp_path):
