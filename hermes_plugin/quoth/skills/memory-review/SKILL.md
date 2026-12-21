@@ -1,7 +1,7 @@
 ---
 name: memory-review
 description: "Use when the owner asks to review memory, or answers a memory-review nudge: presort the Quoth queue yourself, then walk the owner through it topic by topic in short numbered rounds and apply exactly what they answer."
-version: 3.9.0
+version: 3.10.0
 author: quoth
 ---
 
@@ -100,8 +100,9 @@ duplicate (+ what stays: `duplicate_of_text`), in notes (covered),
 outdated (stale), drop (reject). End with: "ok / ok, drop 3 5 / 3: new text
 / skip / stop".
 
-The owner's reply grammar, applied exactly. Their numbers are item numbers `n`;
-map each to its `id` from the same digest. The sidecar checks the reply
+The owner's reply grammar, applied exactly. Their bare numbers are item numbers `n`;
+map each to its `id` from the same digest. A number with a `#` (`#12`) is never an
+item number: it is the memory id 12 (section 4c). The sidecar checks the reply
 against this grammar: an assent ("ok", "yes", "да", "👍", "yes please",
 "да, давай", "go ahead", "ok all"), optionally
 ", drop <numbers>", then any "N: text" edits (one per line, or after ";").
@@ -161,6 +162,22 @@ value)". End with "ok / ok, drop 3 5 / 3: new text / stop". Same grammar:
 | "3: new text" | `action=edit id=<id of 3> text=<new text>` (current items only; a past value can be kept or dropped) |
 
 Report "Done: 18 kept, 2 dropped. 40 left." and send the next page.
+
+## 4c. Memory ids: `#N`
+
+`#N` always means memory id N, in a review round or outside one (`/quoth` views and
+the memory page print memories as `#N`); it is never a round's item number. The
+memory page offers the owner two phrases to paste into this chat. Apply them at any
+time, review round or not, with the owner's message as `approval_quote`:
+
+| The owner says | You do |
+|---|---|
+| "forget #12" | `action=forget id=12 reason=<their words, or "owner asked">`; then say what was forgotten (read it back from the result) |
+| "#12: new text" | `action=edit id=12 text=<new text>`; then say how the line now reads (from the result) |
+
+If the call refuses (no such id, not current), say so and change nothing. Inside a round
+the same message still means memory 12, not item 12; "forget 12" without `#`
+means item 12 of the round. Do not ask which is meant for a `#`.
 
 ## 5. After the review
 

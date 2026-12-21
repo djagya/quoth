@@ -36,6 +36,9 @@ QUERY_MAX_CHARS = 1000    # the search text is cut to this
 # a weak candidate leaves is refilled by the next one (gate before the cut).
 VAULT_POOL = 10           # vault hits a turn retrieves and judges
 CLAIM_POOL = 12           # claims per path (meaning, words) a turn retrieves and judges
+# A word is rare when at most this many accepted memories hold it: a memory search fills with
+# word matches only through a rare word, so a common shared word never pads the list.
+RARE_WORD_CLAIMS = PREFETCH_CLAIMS
 MAX_CANDIDATES = 20       # deepest list per store (dry runs, the evidence bundle's k)
 MAX_WIDEN = 20            # most vault hits a rerank widen may score (= MAX_CANDIDATES)
 

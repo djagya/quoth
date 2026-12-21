@@ -76,17 +76,17 @@ def build_verified(root, *, dist_ver='0.1.0', tag='v0.1.0',
     (verified / 'artifacts' / 'source-commit.txt').write_text(
         (source_sha if source_file is None else source_file) + '\n')
     if sums != 'omit':
-        reqs_sum = (f'dist/{reqs.name}', rg._sha256(reqs))
-        entries = {'compute': [(f'dist/{wheel.name}', rg._sha256(wheel)),
-                               (f'dist/{sdist.name}', rg._sha256(sdist)), reqs_sum],
-                   'only-wheel': [(f'dist/{wheel.name}', rg._sha256(wheel))],
-                   'no-reqs': [(f'dist/{wheel.name}', rg._sha256(wheel)),
-                               (f'dist/{sdist.name}', rg._sha256(sdist))],
-                   'corrupt': [(f'dist/{wheel.name}', '0' * 64),
-                               (f'dist/{sdist.name}', rg._sha256(sdist)), reqs_sum],
-                   'extra': [(f'dist/{wheel.name}', rg._sha256(wheel)),
-                             (f'dist/{sdist.name}', rg._sha256(sdist)), reqs_sum,
-                             ('dist/evil.bin', 'c' * 64)]}[sums]
+        reqs_sum = (f'{reqs.name}', rg._sha256(reqs))
+        entries = {'compute': [(f'{wheel.name}', rg._sha256(wheel)),
+                               (f'{sdist.name}', rg._sha256(sdist)), reqs_sum],
+                   'only-wheel': [(f'{wheel.name}', rg._sha256(wheel))],
+                   'no-reqs': [(f'{wheel.name}', rg._sha256(wheel)),
+                               (f'{sdist.name}', rg._sha256(sdist))],
+                   'corrupt': [(f'{wheel.name}', '0' * 64),
+                               (f'{sdist.name}', rg._sha256(sdist)), reqs_sum],
+                   'extra': [(f'{wheel.name}', rg._sha256(wheel)),
+                             (f'{sdist.name}', rg._sha256(sdist)), reqs_sum,
+                             ('evil.bin', 'c' * 64)]}[sums]
         (verified / 'artifacts' / 'SHA256SUMS').write_text(
             ''.join(f'{d}  {p}\n' for p, d in entries))
     return verified

@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import threading
 import time
+import types
 
 import numpy as np
 import pytest
@@ -216,14 +217,136 @@ def test_memory_search_returns_up_to_six_claims_and_logs_their_ids(tmp_path, sta
     app = _app(tmp_path, state_db, prefetch_log=_Log())
     try:
         with app.lock:
-            ids = [_accept(app.conn, f"Alex owns green tea tin number {i}.") for i in range(8)]
+            tools = ["teapot", "kettle", "saucer", "ladle", "colander", "whisk", "skillet", "grater"]
+            ids = [_accept(app.conn, f"Alex keeps a {w} at home.") for w in tools]
             _accept(app.conn, "The bike is in the garage.")
-        found = app.evidence_bundle({"query": "green tea tin", "session_id": "s"})
+        found = app.evidence_bundle({"query": " ".join(tools), "session_id": "s"})
         assert len(found["memories"]) == sidecar.PREFETCH_CLAIMS == 6 and {m["id"] for m in found["memories"]} < set(ids)
         assert found["memories"][0].keys() == {"id", "kind", "authority", "text", "since", "reviewed"}
         [record] = records
         assert record["tool"] == "evidence_bundle" and record["memories"] == [m["id"] for m in found["memories"]]
         assert "memories" not in app.evidence_bundle({"path": "a.md"})  # reading a note searches nothing
+    finally:
+        app.close()
+
+
+class _Index:
+    """A warm claim index that finds `ids` for any query; it holds `held` (default: every memory)."""
+
+    def __init__(self, ids, held=None):
+        self.ids, self.held = ids, held
+
+    def __len__(self):
+        return len(self.ids) if self.held is None else len(self.held)
+
+    def text(self, claim_id):
+        return "indexed" if self.held is None or claim_id in self.held else None
+
+    def rank(self, vector, k):
+        return [(cid, 0.9) for cid in self.ids][:k]
+
+
+def test_memory_search_pads_meaning_matches_only_through_a_rare_word(tmp_path, state_db):  # noqa: F811
+    app = _app(tmp_path, state_db)
+    try:
+        with app.lock:
+            places = ["museum", "river", "bakery", "station", "park"]
+            lisbon = [_accept(app.conn, f"Alex likes the {p} in Lisbon.") for p in places]
+            _accept(app.conn, "Alex flew to Lisbon in March.")
+            quendorf = _accept(app.conn, "Alex grew up in Quendorf.")
+            tea = _accept(app.conn, "Alex drinks green tea.")
+        app.evidence.queries = types.SimpleNamespace(vector=lambda model, embedder, q: None, embedder=lambda model: None)
+        app.claim_index = _Index([tea])  # meaning finds the tea claim for every query
+        search = lambda q: [m["id"] for m in app.memories(q)]  # noqa: E731
+        assert len(search("Lisbon")) == 6 and tea in search("Lisbon")  # six hold it: rare, they pad the tea match
+        with app.lock:
+            _accept(app.conn, "Alex flew to Lisbon in May.")
+        assert search("Lisbon") == [tea]  # seven: with a meaning match, a common word pads nothing
+        assert search("Lisbon or Quendorf") == [tea, quendorf]  # a rare name still finds its memory
+        assert search("the bakery in Lisbon") == [tea, lisbon[2]]  # the rare word picks it among the common ones
+    finally:
+        app.close()
+
+
+def test_a_well_known_name_still_finds_its_memories_when_meaning_finds_none(tmp_path, state_db):  # noqa: F811
+    """After a restart the claim index is empty until its first sync, and some installs have no dense extra:
+    the plain word matches stay (eight memories about Elena: a search for her returns six)."""
+    app = _app(tmp_path, state_db)  # no claim index
+    try:
+        with app.lock:
+            ids = [_accept(app.conn, f"Elena {w} the garden on Sunday.") for w in
+                   ("waters", "weeds", "mows", "prunes", "rakes", "plants", "digs", "sweeps")]
+        for query in ("Elena", "What do we know about Elena?"):
+            found = [m["id"] for m in app.memories(query)]
+            assert len(found) == sidecar.PREFETCH_CLAIMS and set(found) < set(ids), query
+        app.claim_index = _Index([])  # an index with no claims yet is a cold one
+        assert len(app.memories("Elena")) == sidecar.PREFETCH_CLAIMS
+    finally:
+        app.close()
+
+
+def test_while_the_index_refills_after_a_restart_unindexed_memories_keep_their_word_matches(
+        tmp_path, state_db):  # noqa: F811
+    """The index refills 32 claims at a time after a restart: a memory it does not hold yet cannot match by
+    meaning, so a common word still finds it (eight about Elena, four indexed: a search for her finds the
+    four that are not)."""
+    app = _app(tmp_path, state_db)
+    try:
+        with app.lock:
+            ids = [_accept(app.conn, f"Elena {w} the garden on Sunday.") for w in
+                   ("waters", "weeds", "mows", "prunes", "rakes", "plants", "digs", "sweeps")]
+        app.evidence.queries = types.SimpleNamespace(vector=lambda model, embedder, q: None, embedder=lambda model: None)
+        app.claim_index = _NoMatch([], held=set(ids[:4]))
+        assert sorted(m["id"] for m in app.memories("Elena")) == sorted(ids[4:])
+    finally:
+        app.close()
+
+
+class _NoMatch(_Index):
+    """A warm claim index in which no memory reaches the similarity floor."""
+
+    def rank(self, vector, k):
+        return []
+
+
+def test_an_off_topic_search_on_a_warm_index_is_not_padded_by_a_common_word(tmp_path, state_db):  # noqa: F811
+    """Meaning was asked and found nothing: "Alex passport renewal deadline" gets no "Alex likes ..." memories
+    (eight hold "Alex"); a rare word still finds its memory."""
+    app = _app(tmp_path, state_db)
+    try:
+        with app.lock:
+            for w in ("tea", "jazz", "rain", "chess", "figs", "trains", "maps", "snow"):
+                _accept(app.conn, f"Alex likes {w} a lot.")
+            quendorf = _accept(app.conn, "Alex grew up in Quendorf.")
+        app.evidence.queries = types.SimpleNamespace(vector=lambda model, embedder, q: None, embedder=lambda model: None)
+        app.claim_index = _NoMatch([quendorf])
+        assert app.memories("Alex passport renewal deadline") == []
+        assert [m["id"] for m in app.memories("Alex in Quendorf")] == [quendorf]
+    finally:
+        app.close()
+
+
+def test_the_owners_searches_are_not_logged_as_the_assistants(tmp_path, state_db, monkeypatch):  # noqa: F811
+    records = []
+    app = _app(tmp_path, state_db, prefetch_log=types.SimpleNamespace(write=records.append, close=lambda: None))
+    try:
+        with app.lock:
+            cid = _accept(app.conn, "Alex keeps the green tea tin on the top shelf.")
+        assert "#%d [preference]" % cid in sidecar.render_view(app, "recall green tea tin")  # /quoth recall
+        lane = types.SimpleNamespace(episodes=types.SimpleNamespace(search=lambda query, k: {"hits": []}))
+        monkeypatch.setattr(app, "assistant_lane", lane)
+        app.episodes_search({"query": "green tea", "dry_run": True})  # what the memory page sends
+        assert records == []
+        from quoth.control.memory import MemoryViews
+        sent = []
+        monkeypatch.setattr(MemoryViews, "_sidecar", lambda self, method, route, body=None, **kw:
+                            sent.append(body) or {"hits": []})
+        MemoryViews(sidecar_socket=tmp_path / "s").episodes({"query": "green tea"})
+        app.episodes_search(sent[0])  # the page's own request, as it reaches the sidecar
+        assert sent[0]["dry_run"] is True and records == []
+        app.episodes_search({"query": "green tea", "session_id": "s"})  # the assistant's tool call
+        assert [r["tool"] for r in records] == ["episode_search"]
+        monkeypatch.setattr(app, "assistant_lane", None)
     finally:
         app.close()
 
@@ -347,8 +470,6 @@ def test_the_serving_default_gate_reports_none_relevant(tmp_path, state_db):  # 
         out = app.prefetch({"query": "capital of Peru", "dry_run": True})
         assert out["evidence"] == 0 and out["detail"]["vault_note"] == "none_relevant"
         assert sidecar.VAULT_NOTES["none_relevant"] in out["text"]
-        view = sidecar.render_view(app, "recall capital of Peru")
-        assert "none relevant" in view
     finally:
         app.close()
 

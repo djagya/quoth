@@ -1,6 +1,7 @@
 """Health says when the published core no longer matches the ledger. Synthetic claims only."""
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 
@@ -182,3 +183,12 @@ def test_sidecar_health_reports_core_freshness(provider, served, state_db, tmp_p
     assert green["status"] == "green" and green["ledger"]["reasons"] == []
     assert green["core"]["published_sha"] == out["core"]["published"]
     assert (green["core"]["missing"], green["core"]["extra"]) == (0, 0)
+
+
+def test_the_published_core_text_hashes_to_its_manifest_even_with_a_carriage_return(ledger, tmp_path):
+    from quoth.ledger.compile import published_core
+
+    _accepted(ledger, "Likes tea\r\nwith lemon.")
+    manifest = publish_core(ledger, tmp_path / "core")
+    text = published_core(tmp_path / "core")["text"]
+    assert "\r" in text and hashlib.sha256(text.encode("utf-8")).hexdigest() == manifest["sha256"]

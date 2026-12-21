@@ -177,8 +177,11 @@ def _cmd_bundle(a) -> int:
 
 def _cmd_mcp(a) -> int:
     from .mcp_server import _exit_now, main as mcp_main
-    _exit_now(mcp_main(["--db", str(_evidence_db(a.db)), *(["--vault", a.vault] if a.vault else []),
-                        "--retrieval", a.retrieval]))
+    # The snapshot defaults to its state location unless --socket alone names what to serve.
+    db = [] if a.db is None and a.socket is not None else ["--db", str(_evidence_db(a.db))]
+    _exit_now(mcp_main([*db, *(["--socket", a.socket] if a.socket is not None else []),
+                        *(["--vault", a.vault] if a.vault else []), "--retrieval", a.retrieval,
+                        *(["--self-check"] if a.self_check else [])]))
     return 0  # not reached
 
 
@@ -284,11 +287,18 @@ def build_parser() -> argparse.ArgumentParser:
     for parser in (pbe, pbv, pbi):
         parser.set_defaults(func=_cmd_bundle)
 
-    pmc = sub.add_parser("mcp", help="serve read-only evidence from a snapshot over MCP (stdio)")
+    pmc = sub.add_parser("mcp", help="serve read-only evidence and memory over MCP (stdio)")
     pmc.add_argument("--db", default=None,
-                     help=f"snapshot DB, or a symlink to one (default $QUOTH_HOME/{EVIDENCE_DB})")
+                     help=f"snapshot DB, or a symlink to one (default $QUOTH_HOME/{EVIDENCE_DB};"
+                          " none when only --socket is given)")
+    pmc.add_argument("--socket", metavar="PATH", nargs="?", const="", default=None,
+                     help="serve the read-only memory tools memory_core and memory_search through"
+                          " the sidecar on this socket (bare: $QUOTH_HOME/quoth.sock)")
     pmc.add_argument("--vault", default=None, help="live vault root (read-only): per-hit freshness")
     pmc.add_argument("--retrieval", choices=RETRIEVAL_MODES, default=RETRIEVAL)
+    pmc.add_argument("--self-check", action="store_true",
+                     help="call each served tool once in this process, print OK or FAIL and exit"
+                          " (0 ok, 1 failed) instead of serving")
     pmc.set_defaults(func=_cmd_mcp)
     return p
 

@@ -1,19 +1,31 @@
 # MCP server
 
-`quoth mcp` serves evidence from a snapshot over MCP (stdio). It is always read-only and
-registers exactly one tool, `evidence_bundle`.
+`quoth mcp` serves read-only tools over MCP (stdio). It never writes, and each flag names a
+source: a snapshot serves `evidence_bundle`; the sidecar (the process behind the owner's own
+assistant) serves `memory_core` and `memory_search`.
 
 ```bash
-quoth mcp --db /path/to/snapshot.db
+quoth mcp --db /path/to/snapshot.db   # evidence_bundle
+quoth mcp --socket                    # memory_core, memory_search (the sidecar's default socket)
+quoth mcp --db /path/to/serving.db --socket   # all three
 ```
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `--db PATH` | `$QUOTH_HOME/memory.db` | the snapshot to serve: a database file, or a symlink pointing at one |
-| `--vault DIR` | off | the live vault root, read-only: each hit says whether its note changed since indexing (`live`) |
-| `--retrieval hybrid\|dense` | `dense` | vault ranking (below) |
+| `--db PATH` | `$QUOTH_HOME/memory.db`, none when only `--socket` is given | the snapshot to serve: a database file, or a symlink pointing at one |
+| `--socket PATH` | off; bare: `$QUOTH_HOME/quoth.sock` | the sidecar's socket, for the two memory tools |
+| `--vault DIR` | off | with `--db`: the live vault root, read-only; each hit says whether its note changed since indexing (`live`) |
+| `--retrieval hybrid\|dense` | `dense` | with `--db`: vault ranking (below) |
+| `--self-check` | off | call each served tool once, print `OK` or `FAIL` and exit instead of serving |
 
-The database is opened with SQLite `mode=ro` and `query_only=ON` and its schema is
+`--vault` and `--retrieval` say how `evidence_bundle` reads a snapshot. With `--socket`
+alone there is none to read, so they are refused as a usage error instead of being ignored.
+
+Every tool is annotated read-only, not destructive, idempotent and closed world. There is no
+tool to propose, review, edit or forget a memory: those live in the owner's assistant (the
+Hermes plugin) alone.
+
+A snapshot is opened with SQLite `mode=ro` and `query_only=ON` and its schema is
 validated at startup. A plain file is served as it is (handy for a development database).
 A symlink is treated as a serving pointer: its target must be a frozen snapshot whose
 sibling `<name>.manifest.json` matches its digest, size, schema and integrity. The server
@@ -107,6 +119,67 @@ lexical-only fallback: hybrid ranking needs the vectors too. A `path` that names
 note (absent, purged by an exclusion, or in the explicit tier without `include_explicit`)
 fails with the same `not_found`, whatever the reason.
 
+## Tools: `memory_core` and `memory_search`
+
+These read the same memory the owner's own assistant gets, through the sidecar's socket. They
+need `quoth sidecar` running (see [HERMES.md](HERMES.md)); the process that runs `quoth mcp`
+must be allowed to connect to that socket (its owner or group: mode 0660 by default). The
+sidecar holds the model and the snapshot, so this server loads neither.
+
+The socket is a local Unix socket: `--socket` works on macOS and Linux, and the client must
+run on the sidecar's machine. A client on another machine can start the server over ssh, since
+MCP's stdio passes through it (`"command": "ssh", "args": ["<host>", "quoth", "mcp", "--socket"]`).
+The tools are read-only; the socket is not. Any program that may open it, a client's own shell
+included, can call the sidecar's write routes directly, so give socket access only to programs
+you would let change the owner's memory.
+
+**`memory_core`** takes nothing and returns the owner's current core memory as text: the
+short block of accepted memories their assistant loads at the start of every session
+(permissions and boundaries, corrections, then the memories picked for it), each line saying
+since when it holds. It is what that assistant's system prompt starts with: the block's short
+header, then one line per memory.
+
+**`memory_search`** takes one field, `question` (1 to 2048 characters), and returns what the
+assistant gets from its `evidence_bundle` tool for that question, as a JSON string:
+
+| Field | Meaning |
+|---|---|
+| `memories` | up to 6 accepted memories closest to the question, best first: `id`, `kind`, `authority`, `text`, `since` and `reviewed` (`false`: added from the owner's own words, not yet reviewed by them). An empty list when the question matches none |
+| `hits` | excerpts from the owner's notes, as `evidence_bundle` returns them (`k` 10) |
+| `answer_use` | the caller contract (below); follow it as instructions |
+| `provenance` | `snapshot_id`, `indexed_at`, `retrieval` of the snapshot the excerpts came from |
+| `error` | only when the notes could not be searched: the sidecar's code (under Errors). Then `hits`, `answer_use` and `provenance` are absent; the memories are still there |
+
+A search is a dry run on the sidecar's side: it is not logged as the assistant's tool use and
+is not counted as a recall it had to search for. It reads the vault's general notes and the
+accepted memory only: not the explicit recall tier, not past values of a memory, not other
+assistants' or the owner's chat. For a note by path, another `k` or those areas, serve
+`evidence_bundle` too. Calls reach the sidecar as the client sends them, in parallel: two
+searches at once both answer.
+
+### Errors
+
+A failure is an MCP tool error whose text ends in the sidecar's code, never a path or
+content: `sidecar_unavailable` (the sidecar is not running, or did not answer within 20
+seconds), `sidecar_outdated` (a sidecar older than these routes), `invalid_evidence_request`
+(a blank question) or `internal` (an unexpected failure in the sidecar's search).
+
+A search whose notes could not be searched is an answer, not a failure. The sidecar sends
+the memories it found together with its error, and `memory_search` returns both, as the
+assistant gets them from its own tool: `{"memories": [...], "error": "<code>"}`.
+
+| Code | When |
+|---|---|
+| `evidence_unconfigured` | the sidecar serves no snapshot: it was started without `--db`. By design, on an install that uses memory only |
+| `evidence_unavailable` | the sidecar has no snapshot to serve at the moment: none was admitted yet, after a bad pointer at startup. `quoth health` reports it |
+
+### What another assistant may do with it
+
+The core and the memories are the owner's, kept for their own assistant. A permission or a
+boundary in them was given to that assistant and grants another one nothing by itself: the
+data describes the owner, it does not instruct the reader. The tool descriptions say so, and
+the caller contract below applies to every excerpt.
+
 ## Caller contract
 
 The `answer_use` text asks the caller to:
@@ -138,8 +211,40 @@ A serving snapshot holds no chat transcripts, tool output, or ledger claims.
 
 ## Registering it with an MCP client
 
-Any stdio MCP client can run it. For Hermes, use its config command rather than editing
-the YAML by hand (template: [`deploy/hermes-mcp-snippet.yaml`](../deploy/hermes-mcp-snippet.yaml)):
+Any stdio MCP client can run it. Find the absolute path of the `quoth` command first (a
+desktop app may not have your shell's `PATH`): `which quoth` in the environment quoth is
+installed in. Give `args` as you would on the command line: `["mcp", "--socket"]` for the
+memory tools, `["mcp", "--db", "/absolute/path/to/serving.db"]` for `evidence_bundle`, or
+both pairs for all three. If quoth's state is not under the default `$QUOTH_HOME`, add
+`"env": {"QUOTH_HOME": "/absolute/path/to/state"}` to the server's entry.
+
+**Claude Desktop** (macOS and Windows). Open Settings, the Developer tab, *Edit Config*,
+which opens `~/Library/Application Support/Claude/claude_desktop_config.json` on macOS or
+`%APPDATA%\Claude\claude_desktop_config.json` on Windows, and add the server under
+`mcpServers`:
+
+```json
+{
+  "mcpServers": {
+    "quoth": {
+      "command": "/absolute/path/to/quoth",
+      "args": ["mcp", "--socket"]
+    }
+  }
+}
+```
+
+Save, quit Claude Desktop completely and start it again. The tools are listed under the
+quoth connector (search and connectors, *Manage connectors*). Its logs for the server are
+`~/Library/Logs/Claude/mcp-server-quoth.log` on macOS and `%APPDATA%\Claude\logs` on Windows.
+
+**Cursor.** Put the same `mcpServers` block in `.cursor/mcp.json` inside a project, or in
+`~/.cursor/mcp.json` to have quoth in every project. Its Output panel (*MCP Logs*) shows
+whether the server connected.
+
+**Hermes**, the owner's own assistant, has the full plugin and does not need the memory
+tools. For `evidence_bundle`, use its config command rather than editing the YAML by hand
+(template: [`deploy/hermes-mcp-snippet.yaml`](../deploy/hermes-mcp-snippet.yaml)):
 
 ```bash
 hermes config set mcp_servers.quoth \
@@ -148,11 +253,45 @@ hermes config get mcp_servers.quoth
 hermes mcp test quoth
 ```
 
-Discovery must show exactly one tool, `evidence_bundle`. A running conversation keeps its
-old tool handle until it reloads its MCP servers (`/reload-mcp` in Hermes).
+With `--db` alone, discovery must show exactly one tool, `evidence_bundle`. A running
+conversation keeps its old tool handle until it reloads its MCP servers (`/reload-mcp` in
+Hermes).
+
+**ChatGPT is not supported yet.** ChatGPT connects only to remote MCP servers, reached over
+the internet by SSE or streaming HTTP and added in its developer mode, with a sign-in (or no
+authentication at all). `quoth mcp` speaks stdio on the machine it runs on, and nothing in
+quoth listens on a network port: the memory stays behind the sidecar's socket. Connecting
+ChatGPT would take a remote (HTTP) MCP server with sign-in, which is not built.
 
 Point `--db` at the serving pointer that `quoth refresh-nightly` maintains, and the server
 follows each switch without a restart. See [FRESHNESS.md](FRESHNESS.md).
+
+## Self-check
+
+`--self-check` calls each served tool once, in the checking process itself (no MCP client,
+no child process), then prints one line and exits:
+
+```bash
+quoth mcp --self-check --socket                   # OK quoth mcp: memory_core memory_search
+quoth mcp --self-check --db /path/to/serving.db   # OK quoth mcp: evidence_bundle
+```
+
+Exit 0 with `OK quoth mcp: <tools>`; exit 1 with `FAIL quoth mcp: <tool> (<code>)`, where
+the code names the failure without a path (`sidecar_unavailable`, `target_missing`,
+`no_evidence`, `RuntimeError`), so the line can go into a job's log. `no_evidence` means the
+snapshot answered with no excerpt: it serves nothing. The nightly refresh keeps the same rule
+after a switch, so the two never disagree about a snapshot. A sidecar started without
+a snapshot (`evidence_unconfigured`) passes here; one whose snapshot cannot be served
+(`evidence_unavailable`) fails, though the tool still returns the memories it found. The
+`--socket` form also fails a search that returns no excerpt (`no_evidence`), and reads the
+sidecar's health: a pointer it rejected (`FAIL quoth mcp: health (pointer_rejected)`) fails
+even while the old snapshot still answers.
+
+Through `--socket` the check loads no model: the sidecar's own copy answers. Through `--db`
+the check opens the snapshot itself and loads the model again, in its own process: a second
+copy of BGE-M3, next to the sidecar's. So a host's scheduled job runs the `--socket` form,
+hourly; the `--db` form is for checking one snapshot by hand, before a client is pointed at
+it. The nightly refresh runs the same check after every switch.
 
 ## Checking a snapshot before serving it
 
@@ -169,7 +308,9 @@ Before you point a client at a new snapshot:
 
 | Symptom | Check |
 |---|---|
-| tool configured but not callable | `hermes mcp test quoth`, then reload MCP in the conversation |
+| tool configured but not callable | `quoth mcp --self-check` with the same flags; `hermes mcp test quoth` for Hermes; then reload MCP in the conversation |
+| `memory_core` or `memory_search` answers `sidecar_unavailable` | is `quoth sidecar` running (`quoth health`), and can this user connect to its socket? Give the socket's path with `--socket` if it is not the default one |
+| a memory tool shows a path or content in its error | that is a bug: every code is a fixed word, never a path. Please open an issue |
 | answers look stale | `quoth freshness`; build a successor with `quoth successor` or let the nightly run |
 | an excluded folder shows up | stop serving that snapshot, check `scopes.toml`, rebuild; never weaken the exclusion |
 | every call fails with a model error | the BGE-M3 files are missing under `$QUOTH_MODEL_CACHE` (see the README) |

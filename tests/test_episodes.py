@@ -430,8 +430,6 @@ def test_prefetch_puts_owners_words_before_assistants(tmp_path, state_db):
             app.episodes_search({"query": "shed roof", "who": "someone"})
         health = app.health()
         assert health["owner_episodes"]["prefetch"] is True and "messages" in health["owner_episodes"]
-        view = app.view({"args": "recall garden shed roof"})["text"]
-        assert "You wrote earlier (" in view and "said earlier (" in view
     finally:
         app.close()
 

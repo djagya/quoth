@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import hashlib
 import importlib.util
 import json
 import time
@@ -15,6 +16,8 @@ import threading
 import types
 
 import pytest
+
+import quoth
 
 from quoth import relevance, hermes_install, sidecar
 from quoth.db import open_db
@@ -104,7 +107,8 @@ def _load_plugin(monkeypatch, plugin_dir: Path):
     mp = types.ModuleType("agent.memory_provider")
 
     class MemoryProvider(ABC):
-        pass
+        def on_turn_start(self, turn_number, message, **kwargs):  # Hermes's base class does nothing
+            pass
 
     mp.MemoryProvider = MemoryProvider
     mp.RecallStatus = RecallStatus
@@ -121,6 +125,9 @@ def _load_plugin(monkeypatch, plugin_dir: Path):
     module = importlib.util.module_from_spec(spec)
     monkeypatch.setitem(sys.modules, name, module)
     spec.loader.exec_module(module)
+    module.watch_core_loop = module._watch_core  # for the test of the loop itself
+    monkeypatch.setattr(module, "_watch_core", lambda *args: None)  # the background check runs nothing here
+    monkeypatch.setattr(module._client, "NOTES", [])  # the client module outlives the package in sys.modules
     return module
 
 
@@ -307,7 +314,6 @@ def test_core_block_and_mirror(provider, served):
 def test_sidecar_down_degrades_quietly(monkeypatch, tmp_path):
     plugin = _load_plugin(monkeypatch, REPO / "hermes_plugin" / "quoth")
     p = plugin.QuothMemoryProvider(socket_path=str(tmp_path / "missing.sock"))
-    assert not p.is_available()
     p.initialize("tg1", hermes_home=str(tmp_path))
     assert p.prefetch("anything at all", session_id="tg1") == ""
     assert json.loads(p.handle_tool_call("evidence_bundle", {"query": "x"})) == {
@@ -483,6 +489,35 @@ def test_dense_claim_recall_finds_meaning_without_shared_words(provider, served)
     assert len(app.claim_index) == 0
 
 
+def test_claim_sync_waits_for_quiet_and_catches_up_in_batches(monkeypatch):
+    """Busy (live turns running): a pass embeds nothing. Quiet: batches until one embeds none."""
+    waits, batches = iter([False, True, True, False]), iter([2, 0])  # busy; quiet: a batch of 2, then 0; busy
+    synced, passes = [], []
+
+    class App:
+        recently_queried = staticmethod(lambda: True)
+
+        def sync_claims(self):
+            synced.append(1)
+            return next(batches)
+
+    def wait(seconds):  # the clock: the idle wait between passes, three passes in all
+        passes.append(seconds)
+        if len(passes) >= 3:
+            raise KeyboardInterrupt  # ends the loop, which has no other end
+
+    app = App()
+
+    def quiet(busy):
+        assert busy == app.recently_queried
+        return next(waits)
+
+    monkeypatch.setattr(sidecar, "_wait_quiet", quiet)
+    with pytest.raises(KeyboardInterrupt):
+        sidecar._claim_sync_loop(app, 60.0, wait)
+    assert passes == [60.0, 60.0, 60.0] and len(synced) == 2
+
+
 def test_memory_command_views(provider, served, monkeypatch):
     app, server = served
     plugin = sys.modules["_quoth_test_plugin"]
@@ -563,7 +598,7 @@ def test_prefetch_log_records_turns_and_tool_calls_without_text(provider, served
     assert len(files) == 1 and oct(files[0].stat().st_mode & 0o777) == "0o600"
     raw = files[0].read_text()
     assert "tomatoes" not in raw and "basil" not in raw and "tg1" not in raw
-    turn, tool = [r for r in map(json.loads, raw.splitlines()) if r["type"] in ("prefetch", "tool")]
+    turn, tool, outcome = [r for r in map(json.loads, raw.splitlines()) if r["type"] in ("prefetch", "tool")]
     assert turn["type"] == "prefetch" and turn["session"] == session_hash("tg1")
     assert turn["query_len"] == len(query) and len(turn["query_sha256"]) == 64
     assert set(turn["stores"]) >= {"claims", "vault"} and turn["status"]["vault"] == "ok"
@@ -571,6 +606,7 @@ def test_prefetch_log_records_turns_and_tool_calls_without_text(provider, served
     assert {"total", "claims_lexical", "vault"} <= set(turn["ms"])
     assert tool["type"] == "tool" and tool["tool"] == "evidence_bundle"
     assert tool["session"] == turn["session"] and tool["k"] == 3 and tool["results"]
+    assert (outcome["tool"], outcome["outcome"], outcome["session"]) == ("propose_claim", "add", turn["session"])
     report = online(log_dir)
     assert report["turns"] == 1 and report["probable_miss_rate"] == 1.0
     assert report["injected_rate"]["vault"] == 1.0 and "tomatoes" not in json.dumps(report)
@@ -925,26 +961,315 @@ def _plugin_provider(monkeypatch, tmp_path):
     return plugin, p
 
 
-def test_plugin_refetches_an_empty_core_at_most_once_a_minute(monkeypatch, tmp_path):
+def _refreshes(monkeypatch, plugin, status=0):
+    """Hermes's prompt refresh, stubbed: the requests made, each answered with exit `status`; threads run inline."""
+    calls = []
+
+    def request(home):
+        calls.append(home)
+        return status
+
+    monkeypatch.setattr(plugin, "_request_prompt_refresh", request)
+    monkeypatch.setattr(plugin, "spawn_context_thread",
+                        lambda target, *, name: types.SimpleNamespace(start=target))
+    return calls
+
+
+def _digest(text):
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def test_plugin_fetches_the_core_at_each_prompt_build(monkeypatch, tmp_path):
     plugin, p = _plugin_provider(monkeypatch, tmp_path)
-    assert p._core == "" and p.system_prompt_block() == plugin.GUIDE  # sidecar was down
-    fake = p._client = _FakeClient(plugin.SidecarUnavailable, core="Alex lives in Quendorf.",
-                                   reply={"text": "x", "claims": 1})
+    fake = p._client = _FakeClient(plugin.SidecarUnavailable, core="Alex lives in Quendorf.")
+    assert p.system_prompt_block() == plugin.GUIDE  # sidecar down: no core in this build
     fake.down = False
-    assert p.system_prompt_block() == plugin.GUIDE and fake.gets == 0  # tried under a minute ago
-    p._core_tried -= plugin.CORE_RETRY_SECONDS + 1
-    fake.down = True
-    p.prefetch("where does Alex live these days?")
-    assert fake.gets == 1 and p._core == ""  # still down: the next try waits another minute
-    p.prefetch("where does Alex live now?")
-    assert fake.gets == 1
-    p._core_tried -= plugin.CORE_RETRY_SECONDS + 1
+    assert p.system_prompt_block().startswith("Alex lives in Quendorf.\n\n## Quoth memory")
+    fake.core = "Alex lives in Berlin."
+    assert p.system_prompt_block().startswith("Alex lives in Berlin.")  # no cached copy
+    assert fake.gets == 3
+
+
+def test_a_tool_reply_that_changed_the_core_asks_hermes_to_refresh_once(monkeypatch, tmp_path):
+    plugin, p = _plugin_provider(monkeypatch, tmp_path)
+    calls = _refreshes(monkeypatch, plugin)
+    replies = [{"ok": True, "core": {"published": _digest("v1"), "claims": 1}},
+               {"ok": True, "core": {"published": _digest("v1"), "claims": 1}},  # republished, same core
+               {"ok": True},  # no core change
+               {"ok": True, "core": {"error": "publish_failed"}},  # nothing published
+               {"ok": True, "core": {"published": _digest("v2"), "claims": 0}}]
+    p._client = types.SimpleNamespace(post=lambda path, body, timeout=None:
+                                      replies.pop(0) if path != "/v1/evidence" else {"ok": True})
+    for _ in range(5):
+        p.handle_tool_call("review_claims", {"action": "forget", "id": 3})
+    assert calls == [str(tmp_path)] * 2  # v1 once, then v2
+    assert (tmp_path / plugin.CORE_SEEN_FILE).read_text().strip() == _digest("v2")
+    p.handle_tool_call("evidence_bundle", {"query": "Alex"})  # searches never change the core
+    assert len(calls) == 2
+
+
+def test_an_outside_core_change_is_noticed_by_the_background_check_without_a_turn(monkeypatch, tmp_path):
+    plugin, _ = _plugin_provider(monkeypatch, tmp_path)
+    calls = _refreshes(monkeypatch, plugin)
+    fake = _FakeClient(plugin.SidecarUnavailable, core="Alex lives in Quendorf.")
+    plugin.check_core(fake, str(tmp_path))
+    assert calls == []  # sidecar down: nothing known about the core
     fake.down = False
-    assert p.system_prompt_block().startswith("Alex lives in Quendorf.") and fake.gets == 2
-    p._core_tried -= plugin.CORE_RETRY_SECONDS + 1
+    plugin.check_core(fake, str(tmp_path))
+    assert len(calls) == 1  # never requested: prompts may hold an older core
+    plugin.check_core(fake, str(tmp_path))
+    assert len(calls) == 1  # unchanged: the prompt cache stays warm
+    fake.core = "Alex lives in Berlin."  # compile-core on the CLI, the nightly pick, a sidecar restart
+    plugin.check_core(fake, str(tmp_path))
+    assert len(calls) == 2
+    looks = []
+    plugin.check_core = lambda client, home: looks.append(home)  # the loop looks, waits a minute, looks again
+
+    def wait(seconds):
+        looks.append(seconds)
+        if len(looks) > 3:
+            raise KeyboardInterrupt  # ends the loop, which has no other end
+
+    with pytest.raises(KeyboardInterrupt):
+        plugin.watch_core_loop(fake, "home", wait)
+    assert looks == ["home", plugin.CORE_CHECK_SECONDS, "home", plugin.CORE_CHECK_SECONDS]
+
+
+def test_the_background_check_starts_once_per_process(monkeypatch, tmp_path):
+    plugin = _load_plugin(monkeypatch, REPO / "hermes_plugin" / "quoth")
+    started = []
+    monkeypatch.setattr(plugin, "_watch_core", lambda client, home: started.append((client.socket_path, home)))
+    p = plugin.QuothMemoryProvider(socket_path=str(tmp_path / "quoth.sock"))
+    p.initialize("s1", hermes_home=str(tmp_path), platform="telegram", agent_context="primary")
+    p.initialize("s2", hermes_home=str(tmp_path), platform="telegram", agent_context="primary")
+    plugin._watcher.join(5)
+    assert started == [(str(tmp_path / "quoth.sock"), str(tmp_path))]
+
+
+def test_a_hermes_without_the_refresh_command_is_asked_once_and_reported(monkeypatch, tmp_path, caplog):
+    plugin, p = _plugin_provider(monkeypatch, tmp_path)
+    calls = _refreshes(monkeypatch, plugin, status=plugin.EXIT_NO_COMMAND)
+    fake = _FakeClient(plugin.SidecarUnavailable, core="Alex lives in Quendorf.")
+    fake.down = False
+    p._client = fake
+    for _ in range(5):  # five turns' worth of checks
+        plugin.check_core(fake, str(tmp_path))
+    p._client.post = lambda path, body, timeout=None: {"ok": True, "core": {"published": _digest("v2")}}
+    p.handle_tool_call("review_claims", {"action": "forget", "id": 3})
+    assert len(calls) == 1
+    assert plugin._client.NOTES == [plugin.UNSUPPORTED]
+    assert [r.getMessage() for r in caplog.records if "refresh-prompts" in r.getMessage()] != []
+    assert len([r for r in caplog.records if "refresh-prompts" in r.getMessage()]) == 1
+
+
+def test_a_change_during_a_running_refresh_gets_one_follow_up_at_once(monkeypatch, tmp_path):
+    plugin, _ = _plugin_provider(monkeypatch, tmp_path)
+    calls = _refreshes(monkeypatch, plugin)
+    inner = plugin._request_prompt_refresh
+    running = []
+
+    def request(home):
+        running.append(1)
+        if len(running) == 1:
+            plugin.note_core(home, _digest("v2"))  # a second change while the first request runs
+            plugin.note_core(home, _digest("v2"))  # noted again: still one follow-up
+        return inner(home)
+
+    monkeypatch.setattr(plugin, "_request_prompt_refresh", request)
+    plugin.note_core(str(tmp_path), _digest("v1"))  # no background check runs here
+    assert len(calls) == 2  # v1, then v2 straight after it: one subprocess at a time
+    assert (tmp_path / plugin.CORE_SEEN_FILE).read_text().strip() == _digest("v2")
+    plugin.note_core(str(tmp_path), _digest("v2"))
+    assert len(calls) == 2  # recorded: nothing more to ask
+
+
+def test_a_refresh_finishing_after_a_core_less_prompt_does_not_record_the_core(monkeypatch, tmp_path):
+    plugin, p = _plugin_provider(monkeypatch, tmp_path)
+    seen = tmp_path / plugin.CORE_SEEN_FILE
+    p._client = _FakeClient(plugin.SidecarUnavailable)  # down, and never answered: no core to fall back on
+    _refreshes(monkeypatch, plugin)
+    monkeypatch.setattr(plugin, "_request_prompt_refresh", lambda home: p.system_prompt_block() and 0)  # built mid-refresh
+    plugin.note_core(str(tmp_path), _digest("v1"))
+    assert not seen.exists()  # that prompt has no core: the next look asks again
+    monkeypatch.setattr(plugin, "_request_prompt_refresh", lambda home: 0)
+    plugin.note_core(str(tmp_path), _digest("v1"))
+    assert seen.read_text().strip() == _digest("v1")
+
+
+def test_a_core_less_prompt_between_the_check_and_the_write_is_not_recorded_over(monkeypatch, tmp_path):
+    """The prompt thread can bump the counter and remove the file after the refresh checked the counter
+    but before it wrote: the write is then undone, so the next look asks again."""
+    plugin, _ = _plugin_provider(monkeypatch, tmp_path)
+    seen = tmp_path / plugin.CORE_SEEN_FILE
+    _refreshes(monkeypatch, plugin)
+    write = Path.write_text
+
+    def write_then_prompt(self, *args, **kwargs):
+        out = write(self, *args, **kwargs)
+        if self == seen:
+            plugin._coreless += 1  # a core-less chat prompt, landing right after the check
+        return out
+
+    monkeypatch.setattr(Path, "write_text", write_then_prompt)
+    plugin.note_core(str(tmp_path), _digest("v1"))
+    assert not seen.exists()
+
+
+def test_the_refresh_names_its_profile(monkeypatch, tmp_path):
+    plugin, _ = _plugin_provider(monkeypatch, tmp_path)
+    commands = []
+    monkeypatch.setattr(plugin.subprocess, "run",
+                        lambda command, **kw: commands.append(command) or types.SimpleNamespace(returncode=0))
+    for home in (tmp_path, tmp_path / "profiles" / "coder"):
+        plugin._request_prompt_refresh(str(home))
+    assert [c[c.index("--profile") + 1] for c in commands] == ["default", "coder"]
+    assert all(c[-3:] == ["sessions", "refresh-prompts", "--json"] for c in commands)
+
+
+def test_a_failed_fetch_keeps_the_last_core_and_an_empty_one_replaces_it(monkeypatch, tmp_path):
+    plugin, p = _plugin_provider(monkeypatch, tmp_path)
+    fake = p._client = _FakeClient(plugin.SidecarUnavailable, core="Alex says no photos.")
+    fake.down = False
+    assert p.system_prompt_block().startswith("Alex says no photos.")
+    fake.down = True  # a restart, a refused connection, a slow reply
+    assert p.system_prompt_block().startswith("Alex says no photos.")
+    fake.get = lambda path, timeout=None: {"ok": False, "error": "busy"}
+    assert p.system_prompt_block().startswith("Alex says no photos.")
+    fake.get = lambda path, timeout=None: {"ok": True, "text": ""}  # a good reply: nothing in the core now
+    assert p.system_prompt_block() == plugin.GUIDE
+    fake.get = lambda path, timeout=None: (_ for _ in ()).throw(plugin.SidecarUnavailable("down"))
+    assert p.system_prompt_block() == plugin.GUIDE
+
+
+def test_a_rebuild_while_the_sidecar_is_down_asks_again_once_it_answers(monkeypatch, tmp_path):
+    """A forget published v2 and Hermes took the refresh; the chat rebuilt while the sidecar was down
+    and kept v1 (with the forgotten line). The next look with the sidecar back must ask once more."""
+    plugin, p = _plugin_provider(monkeypatch, tmp_path)
+    p._home, p._context = str(tmp_path), "primary"
+    seen = tmp_path / plugin.CORE_SEEN_FILE
+    fake = p._client = _FakeClient(plugin.SidecarUnavailable, core="v1 lines")
+    fake.down = False
     p.system_prompt_block()
-    assert fake.gets == 2  # a core in hand is never refetched
-    assert plugin.CORE_RETRY_SECONDS == 60.0
+    calls = _refreshes(monkeypatch, plugin)
+    plugin.note_core(str(tmp_path), _digest("v2"))
+    assert len(calls) == 1 and seen.read_text().strip() == _digest("v2")
+    fake.down = True
+    assert p.system_prompt_block().startswith("v1 lines")  # the last core, kept
+    assert not seen.exists()  # so the next look asks again
+    plugin.note_core(str(tmp_path), _digest("v2"))
+    assert len(calls) == 2
+
+
+def test_a_failed_refresh_is_not_recorded_and_is_retried_by_the_next_look(monkeypatch, tmp_path):
+    plugin, _ = _plugin_provider(monkeypatch, tmp_path)
+    seen = tmp_path / plugin.CORE_SEEN_FILE
+    for status in (1, None):  # Hermes failed; the process did not run
+        calls = _refreshes(monkeypatch, plugin, status=status)
+        plugin.note_core(str(tmp_path), _digest("v1"))
+        assert len(calls) == 1 and not seen.exists()
+    calls = _refreshes(monkeypatch, plugin)
+    plugin.note_core(str(tmp_path), _digest("v1"))
+    assert len(calls) == 1 and seen.exists()
+    assert plugin._client.NOTES == []  # a failure is not "unsupported"
+
+
+def test_only_a_chats_own_core_less_prompt_forgets_the_last_request(monkeypatch, tmp_path):
+    plugin, p = _plugin_provider(monkeypatch, tmp_path)
+    seen = tmp_path / plugin.CORE_SEEN_FILE
+    p._client = _FakeClient(plugin.SidecarUnavailable)  # down
+    seen.write_text("x\n")
+    p._context = "cron"
+    assert p.system_prompt_block() == plugin.GUIDE and seen.exists()  # a cron prompt is never kept
+    p._context = "primary"
+    assert p.system_prompt_block() == plugin.GUIDE and not seen.exists()
+
+
+def test_the_sidecar_reports_the_version_of_the_plugin_that_calls_it(served, provider):
+    app, _ = served
+    app.plugin_version = None
+    provider.system_prompt_block()
+    assert app.health()["plugin_version"] == quoth.__version__
+
+
+def test_a_plugin_that_sends_no_version_is_recorded_as_unknown(served, provider):
+    app, _ = served
+    app.plugin_version = None
+    conn = sys.modules["_quoth_test_plugin"]._client._UnixConnection(provider._client.socket_path, 5)
+    conn.request("POST", "/v1/prefetch", body=b'{"query": "tea"}', headers={"Content-Type": "application/json"})
+    conn.getresponse().read()
+    conn.close()
+    assert app.health()["plugin_version"] == "unknown"
+    provider.system_prompt_block()  # a current plugin names its version again
+    assert app.health()["plugin_version"] == quoth.__version__
+
+
+def test_a_memory_page_search_leaves_the_plugin_version_alone(served, provider):
+    """The page and evals post to /v1/prefetch too, under their own names: an owner's search
+    must not make health tell the owner to reinstall the plugin."""
+    from quoth.control.memory import MemoryViews
+
+    app, _ = served
+    provider.system_prompt_block()
+    MemoryViews(sidecar_socket=provider._client.socket_path).recall({"text": "tea"})
+    assert app.health()["plugin_version"] == quoth.__version__
+
+
+def test_each_memory_tool_call_writes_one_outcome_line(served, provider):
+    app, _ = served
+    records = []
+    app.prefetch_log = types.SimpleNamespace(write=records.append, close=lambda: None)
+    added = _call(provider, "propose_claim", text="Alex likes sorrel soup.", kind="taste", reason="said so")
+    _call(provider, "review_claims", action="accept", ids=[added["claim"]["id"]], approval_quote="yes")
+    _call(provider, "review_claims", action="summary")
+    lines = [r for r in records if r["type"] == "tool"]
+    assert [(r["tool"], r["action"], r["outcome"]) for r in lines] == [
+        ("propose_claim", None, "add"), ("review_claims", "accept", "approval_quote_not_found"),
+        ("review_claims", "summary", "ok")]
+    assert "sorrel" not in json.dumps(records) and "tg1" not in json.dumps(records)
+
+
+def test_review_card_posts_are_not_logged_as_the_assistants_tool_use(served, provider):
+    app, _ = served
+    records = []
+    app.prefetch_log = types.SimpleNamespace(write=records.append, close=lambda: None)
+    card = provider._client.post("/v1/review", {"action": "card", "context": "primary"})  # what a card sends
+    assert card["ok"]
+    _call(provider, "review_claims", action="summary")
+    assert [(r["tool"], r["action"]) for r in records if r["type"] == "tool"] == [("review_claims", "summary")]
+
+
+def test_the_sidecar_reports_a_plugin_that_cannot_refresh_prompts(served, provider, monkeypatch):
+    app, _ = served
+    provider.system_prompt_block()
+    assert app.health()["plugin_refresh"] is None
+    monkeypatch.setattr(sys.modules["_quoth_test_plugin"]._client, "NOTES", ["refresh-unsupported"])
+    provider.system_prompt_block()
+    assert app.health()["plugin_refresh"] == "unsupported" and app.health()["plugin_version"] == quoth.__version__
+
+
+def test_plugin_is_available_once_configured_before_the_sidecar_listens(monkeypatch, tmp_path):
+    plugin = _load_plugin(monkeypatch, REPO / "hermes_plugin" / "quoth")
+    assert plugin.QuothMemoryProvider(socket_path=str(tmp_path / "quoth.sock")).is_available()
+    assert not plugin.QuothMemoryProvider(socket_path=str(tmp_path / "none" / "quoth.sock")).is_available()
+
+
+def test_review_claims_offers_only_the_actions_of_its_context(monkeypatch):
+    plugin = _load_plugin(monkeypatch, REPO / "hermes_plugin" / "quoth")
+
+    def actions(context):
+        p = plugin.QuothMemoryProvider("/nonexistent.sock")
+        p._context = context
+        schema = next(s for s in p.get_tool_schemas() if s["name"] == "review_claims")
+        return schema["parameters"]["properties"]["action"]["enum"], schema["description"]
+
+    read = ["queue", "summary", "digest", "assist", "suggest"]
+    primary, text = actions("primary")
+    assert primary == read + ["apply", "accept", "reject", "edit", "forget", "undo_auto", "undo"]
+    assert "approval_quote" in text and "core_pick" not in text
+    cron, text = actions("cron")
+    assert cron == read + ["core_input", "core_pick"] and "approval_quote" not in text
+    assert actions("subagent")[0] == read
+    assert set(sidecar.REVIEW_ACTIONS) >= set(primary + cron)
 
 
 def test_plugin_recall_count_includes_the_owner_lane(monkeypatch, tmp_path):
@@ -990,7 +1315,7 @@ def test_sigterm_stops_the_sidecar_cleanly(tmp_path):
         shutil.rmtree(short, ignore_errors=True)
     assert "stopping" in "".join(err)
     lines = [json.loads(line) for f in plog.glob("*") for line in f.read_text().splitlines()]
-    assert [r["reason"] for r in lines if r["type"] == "counters"][-1] == "close"
+    assert [r["type"] for r in lines] == ["instance"]  # the log opened; no turn, nothing else
 
 
 def test_guide_asks_for_same_turn_proposals_with_the_owners_words(monkeypatch):

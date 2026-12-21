@@ -64,7 +64,7 @@ jobs:
           SOURCE_SHA: ${{ github.sha }}
         run: |
           printf '%s\n' "$SOURCE_SHA" > artifacts/source-commit.txt
-          sha256sum dist/*.whl dist/*.tar.gz dist/*-requirements.txt > artifacts/SHA256SUMS
+          (cd dist && sha256sum *.whl *.tar.gz *-requirements.txt) > artifacts/SHA256SUMS
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: verified-${{ github.sha }}

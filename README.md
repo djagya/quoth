@@ -35,7 +35,7 @@
 *Quoth the raven:* an assistant should remember what you actually wrote and said, and
 show its sources. quoth turns a Markdown vault (Obsidian-style) into an **immutable,
 verifiable snapshot**, searches it with **local dense vectors**, and serves bounded,
-cited excerpts through **one read-only MCP tool**. A reviewed **core-memory ledger**
+cited excerpts through **read-only MCP tools**. A reviewed **core-memory ledger**
 holds the few facts the assistant should always know, and nothing reaches it
 without the owner's approval.
 
@@ -44,7 +44,8 @@ without the owner's approval.
 - **Cited, not guessed.** Each result carries its vault path, heading path and line range.
 - **Immutable snapshots.** You build, verify and then activate a new snapshot. The
   previous one stays as the rollback target. Frozen outputs are never overwritten.
-- **Read-only serving.** `quoth mcp` registers `evidence_bundle` and nothing else. It
+- **Read-only serving.** `quoth mcp` registers `evidence_bundle` over a snapshot and, with
+  `--socket`, `memory_core` and `memory_search` over the sidecar, and nothing that writes. It
   opens SQLite read-only with `query_only=ON`, downloads no models and has no silent
   lexical fallback.
 - **Local embeddings.** BGE-M3 runs on ONNX Runtime from a local model cache. A synthetic
@@ -96,8 +97,11 @@ uv run quoth search "sourdough starter" --db ./memory.db -k 10 --json   # lexica
 # Freeze a first snapshot of the vault (ingest, embed, validate, manifest).
 uv run quoth snapshot --vault /abs/vault --target /abs/snapshots/first.db
 
-# Serve it over MCP (read-only, one tool).
+# Serve it over MCP (read-only).
 uv run quoth mcp --db /abs/snapshots/first.db
+
+# Or serve the memory tools from the running sidecar (core, memory search), read-only.
+uv run quoth mcp --socket
 
 # Later: build a successor from the frozen source and the current vault.
 uv run quoth refresh --source /abs/accepted.db --target /abs/staging/unique-name.db \
@@ -148,7 +152,9 @@ flowchart LR
   S --> SC["quoth sidecar"]
   L[("ledger.db<br/>reviewed claims")] --> SC
   SC -->|core block · recall · review| H["assistant<br/>(Hermes plugin)"]
+  SC -->|core · memory search, read-only| M2["quoth mcp --socket<br/>memory_core · memory_search"]
   M --> H
+  M2 --> O["other assistants<br/>(Claude Desktop, Cursor)"]
   W["memory page<br/>(behind Cloudflare Access)"] -->|read-only views| SC
 ```
 
@@ -157,7 +163,7 @@ flowchart LR
 | **Evidence engine** | Incremental, idempotent ingest by path and SHA-256. Heading-aware chunks with line locators. Dense top-k with bounded excerpts. |
 | **Snapshots and bundles** | Immutable snapshots with a manifest, freshness checks, and portable full or scoped bundles. A nightly job builds a successor and switches only when it passes a quality gate. |
 | **Core-memory ledger** | Typed claims with origin and authority, quote-verified against chat history, reviewed by the owner, compiled into a short always-loaded core block. |
-| **Sidecar and Hermes plugin** | One local process owns the model and the stores; a stdlib plugin talks to it over a Unix socket for the core block, recall, review tools and episode search. |
+| **Sidecar and Hermes plugin** | One local process owns the model and the stores; a stdlib plugin talks to it over a Unix socket for the core block, recall, review tools and episode search. Other assistants read the same memory through two read-only MCP tools on that socket. |
 | **Memory page** | A private, read-only web page over your memory: overview, review queue, core, recall playground. Runs behind Cloudflare Access, or on loopback for development. |
 
 The full picture, trust boundaries and design reasons: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
@@ -200,8 +206,9 @@ Flags always override these. `--vault` has no default.
 |---|---|
 | `quoth/venv` | the install's interpreter is missing, dangling or cannot import quoth |
 | `quoth/heartbeat` | `$QUOTH_HOME/refresh/heartbeat.json` is missing, not `quoth-heartbeat/v1`, older than 30 hours, or not green |
-| `quoth/sidecar` | no answer on the socket, or evidence not ok, or quote verification off |
+| `quoth/sidecar` | no answer on the socket, or evidence not ok, or quote verification off (WARN when the Hermes plugin runs another version, or its Hermes cannot refresh running chats) |
 | `quoth/review-queue` | the sidecar does not answer (a large or old queue is only WARN) |
+| `quoth/core` | the scheduled core pick is behind, or the published core is stale, missing or unreadable |
 | `quoth/episodes`, `quoth/owner-episodes` | the lane is disabled or red, or the sidecar does not answer |
 
 Exit 0 when no row fails (WARN allowed), 1 when any row fails, 2 on a usage error, 3 with
@@ -213,7 +220,7 @@ status tokens only.
 | Doc | Topic |
 |---|---|
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Components, data flow, trust boundaries, design decisions |
-| [`docs/MCP.md`](docs/MCP.md) | The MCP server and the `evidence_bundle` caller contract |
+| [`docs/MCP.md`](docs/MCP.md) | The MCP server: `evidence_bundle`, the read-only memory tools, connecting a client, the self-check |
 | [`docs/HERMES.md`](docs/HERMES.md) | Hermes plugin, sidecar HTTP API, episode lanes, the memory page |
 | [`docs/LEDGER.md`](docs/LEDGER.md) | Core-memory ledger: origins, reconcile, guided review, core compile |
 | [`docs/FRESHNESS.md`](docs/FRESHNESS.md) | Snapshots, freshness, successors, the nightly refresh and heartbeat |

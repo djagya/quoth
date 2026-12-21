@@ -26,6 +26,10 @@ You should get a first reply within a week.
 - Access by a local process that can already connect to the sidecar's Unix socket. The
   socket's file permissions are the sidecar's trust boundary by design; see
   [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md#trust-boundaries).
+- An assistant whose own shell runs as the same user as the gateway and the sidecar. It can
+  write the agent's `state.db` (where the owner's replies are checked) and the ledger, so it
+  could record a claim or a review decision as the owner's. This is accepted for a one-user
+  install and documented in the same section; the fix is to run that shell as another user.
 
 ## Supported versions
 
