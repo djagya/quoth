@@ -1096,6 +1096,25 @@ def test_a_refresh_finishing_after_a_core_less_prompt_does_not_record_the_core(m
     assert seen.read_text().strip() == _digest("v1")
 
 
+def test_a_core_less_prompt_between_the_check_and_the_write_is_not_recorded_over(monkeypatch, tmp_path):
+    """The prompt thread can bump the counter and remove the file after the refresh checked the counter
+    but before it wrote: the write is then undone, so the next look asks again."""
+    plugin, _ = _plugin_provider(monkeypatch, tmp_path)
+    seen = tmp_path / plugin.CORE_SEEN_FILE
+    _refreshes(monkeypatch, plugin)
+    write = Path.write_text
+
+    def write_then_prompt(self, *args, **kwargs):
+        out = write(self, *args, **kwargs)
+        if self == seen:
+            plugin._coreless += 1  # a core-less chat prompt, landing right after the check
+        return out
+
+    monkeypatch.setattr(Path, "write_text", write_then_prompt)
+    plugin.note_core(str(tmp_path), _digest("v1"))
+    assert not seen.exists()
+
+
 def test_the_refresh_names_its_profile(monkeypatch, tmp_path):
     plugin, _ = _plugin_provider(monkeypatch, tmp_path)
     commands = []

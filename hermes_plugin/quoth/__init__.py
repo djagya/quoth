@@ -429,6 +429,8 @@ def _refresh(home: str, seen: Path) -> None:
             # that one has nothing to "see", so the next look must ask again.
             if status == 0 and _coreless == coreless:
                 seen.write_text(asked + "\n", encoding="utf-8")
+                if _coreless != coreless:  # a core-less prompt landed between the check and the write
+                    seen.unlink(missing_ok=True)
             elif status == EXIT_NO_COMMAND:
                 _client.NOTES.append(UNSUPPORTED)
         except OSError:
