@@ -70,7 +70,7 @@ const STEPS = {
     await goView(page, 'Ask');
     await page.fill('textarea[data-private]', 'Where did I leave the kayak paddles?');
     await page.click('text=Show what the assistant gets');
-    await page.waitForSelector('.quoth-said li', {state: 'attached'}); await page.waitForTimeout(100);
+    await page.waitForSelector('.quoth-said', {state: 'attached'}); await page.waitForTimeout(100);
   },
 };
 const PLAN = [

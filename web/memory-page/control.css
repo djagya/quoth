@@ -314,6 +314,11 @@ details[open] > summary > .quoth-chevron { transform:rotate(180deg); }
 .quoth-quotation-small { padding:1.1rem 1.25rem 1rem 3rem; margin:0; }
 .quoth-quotation-small::before { font-size:3rem; left:.8rem; top:.45rem; }
 .quoth-quotation-small blockquote { font-size:1.05rem; }
+.quoth-words { margin-bottom:1.5rem; }
+.quoth-words[data-none="true"] { padding:.9rem 1.25rem; }
+.quoth-words[data-none="true"]::before { content:none; }
+.quoth-unreviewed { margin-top:1.1rem; padding-top:1rem; border-top:1px solid var(--q-line); display:grid; gap:.5rem; justify-items:start; }
+.quoth-unreviewed .quoth-plan { margin:0; }
 .quoth-nevermore { margin:-.5rem 0 1.75rem; padding:1rem 1.25rem; border-inline-start:3px solid var(--q-claret); border-radius:0 8px 8px 0;
   background:color-mix(in oklab, var(--q-claret) 7%, transparent); }
 .quoth-nevermore p { margin:.1rem 0; }

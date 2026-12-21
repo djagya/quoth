@@ -553,7 +553,8 @@
     if (place.startsWith('hermes:')) return 'A message in your chat';
     if (c.origin === 'owner_note' || /\.md\b/.test(place)) return 'One of your notes';
     if (c.origin === 'imported') return 'Imported from the assistant\'s built-in memory';
-    return 'Found by the assistant (' + actor(c.proposer) + ')';
+    const job = String(c.proposer ?? '').startsWith('assistant:') ? String(c.proposer).slice(10) : '';
+    return 'Found by the assistant' + (job ? ' (' + job + ')' : '');
   }
   // A memory's page: what it says, your words, where it came from, last used, and what to say to change it.
   async function memoryDetail(pane, id) {
