@@ -17,6 +17,8 @@ import types
 
 import pytest
 
+import quoth
+
 from quoth import relevance, hermes_install, sidecar
 from quoth.db import open_db
 from quoth.embed.backends import get_embedder
@@ -993,6 +995,13 @@ def test_plugin_retries_a_refused_refresh_and_a_core_less_prompt(monkeypatch, tm
     fake.down = False
     p.on_turn_start(4, "hi")
     assert len(calls) == 2  # the first turn it answers rebuilds the core-less prompt
+
+
+def test_the_sidecar_reports_the_version_of_the_plugin_that_calls_it(served, provider):
+    app, _ = served
+    app.plugin_version = None
+    provider.system_prompt_block()
+    assert app.health()["plugin_version"] == quoth.__version__
 
 
 def test_plugin_is_available_once_configured_before_the_sidecar_listens(monkeypatch, tmp_path):

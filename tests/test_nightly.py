@@ -96,7 +96,7 @@ def test_failed_probe_rolls_back_no_retention(tmp_path):
     assert r['rollback'] == 'restored_previous'
     assert pointer.resolve() == src
     assert Path(r['candidate']).exists()
-    assert r['reasons'] == ['self_check_failed']
+    assert r['reasons'] == ['self_check_failed'] and r['error_class'] == 'RuntimeError'
     assert 'private sentinel' not in Path(r['receipt']).read_text()
 
 
@@ -198,11 +198,12 @@ def test_retention_preserves_f4_current_previous_last_hold_and_foreign(tmp_path)
     for name in ['nightly-current', 'nightly-previous', 'nightly-held', 'nightly-old', 'f4-rollback', 'foreign']:
         candidate = tmp_path / (name + '.db')
         successor(src, candidate, vault, embedder=FakeEmbedder())
+        candidate.with_suffix('.lock').touch()  # the build lock each nightly target leaves
         files.append(candidate)
     replace_pointer(pointer, files[0])
     assert nightly.retention(tmp_path, pointer, files[1], str(files[2])) == ['nightly-old.db']
-    assert all(p.exists() for p in files if p != files[3])
-    assert not files[3].with_suffix('.manifest.json').exists()
+    assert all(p.exists() and p.with_suffix('.lock').exists() for p in files if p != files[3])
+    assert not files[3].with_suffix('.manifest.json').exists() and not files[3].with_suffix('.lock').exists()
 
 
 def test_cli_help_exposes_command(capsys):

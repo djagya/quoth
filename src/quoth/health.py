@@ -6,7 +6,10 @@ Rows (each PASS, WARN or FAIL):
 - ``quoth/heartbeat``      the nightly refresh heartbeat (``quoth-heartbeat/v1``)
 - ``quoth/sidecar``        ``/v1/health`` answers on the socket, evidence ok (the pointer's target
                            admitted), quotes verifiable; WARN while a configured reranker is unavailable
+                           or the Hermes plugin runs another version than the sidecar
 - ``quoth/review-queue``   pending review backlog (WARN, never FAIL: a backlog is not an outage)
+- ``quoth/core``           the core the assistant loads: FAIL when the scheduled pick is behind or the
+                           published core is stale, missing or unreadable
 - ``quoth/episodes``       the assistant lane's background tick
 - ``quoth/owner-episodes`` the owner lane's background tick
 
@@ -45,7 +48,7 @@ from . import paths
 HEARTBEAT_SCHEMA = "quoth-heartbeat/v1"
 SIDECAR_SCHEMA = "quoth-sidecar/v1"
 HEARTBEAT_MAX_AGE_HOURS = 30.0
-ROWS = ("quoth/venv", "quoth/heartbeat", "quoth/sidecar", "quoth/review-queue",
+ROWS = ("quoth/venv", "quoth/heartbeat", "quoth/sidecar", "quoth/review-queue", "quoth/core",
         "quoth/episodes", "quoth/owner-episodes")
 LANES = (("episodes", "quoth/episodes", "--episodes"),
          ("owner_episodes", "quoth/owner-episodes", "--owner-episodes"))
@@ -185,15 +188,27 @@ def check_sidecar(sock_path: Path, *, timeout: float = 5.0) -> list[dict]:
                          f" retry in {_count(reranker.get('retry_in_s'))} s; turns keep the cosine gate)"))
     else:
         rows.append(_row("PASS", "quoth/sidecar", f"v{version} evidence ok"))
+    plugin = health.get("plugin_version")
+    if isinstance(plugin, str) and plugin != health.get("version") and rows[0]["status"] == "PASS":
+        rows[0].update(status="WARN", detail=rows[0]["detail"] + (
+            f"; the Hermes plugin runs {plugin if _VERSION.fullmatch(plugin) else '?'}: reinstall it"
+            " (quoth hermes-plugin install --force) and restart the gateway"))
     rows[0]["version"] = version if version != "?" else None
     ledger = health.get("ledger") if isinstance(health.get("ledger"), dict) else {}
+    known = ledger.get("status") in ("green", "red")
+    reasons = ledger.get("reasons") if isinstance(ledger.get("reasons"), list) else []
+    core = [r for r in reasons if isinstance(r, str) and r.startswith("core_")]
+    backlog = [r for r in reasons if r not in core]
     detail = (f"{_count(ledger.get('pending'))} pending, oldest {_count(ledger.get('oldest_pending_age_days'))} d, "
               f"{_count(ledger.get('accepted_current'))} accepted")
-    if ledger.get("status") == "green":
+    if known and not backlog:
         rows.append(_row("PASS", "quoth/review-queue", detail))
     else:
-        rows.append(_row("WARN", "quoth/review-queue",
-                         f"{_reasons(ledger.get('reasons')) or 'no ledger status'}: {detail}"))
+        rows.append(_row("WARN", "quoth/review-queue", f"{_reasons(backlog) or 'no ledger status'}: {detail}"))
+    if known and not core:
+        rows.append(_row("PASS", "quoth/core", "picks and published core current"))
+    else:
+        rows.append(_row("FAIL", "quoth/core", _reasons(core) or "no ledger status"))
     for key, name, flag in LANES:
         lane = health.get(key) if isinstance(health.get(key), dict) else {"status": "disabled"}
         if lane.get("status") == "green":

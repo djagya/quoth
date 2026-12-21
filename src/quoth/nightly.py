@@ -501,6 +501,7 @@ def retention(staging, pointer, previous, held):
             continue
         db.unlink()
         db.with_suffix('.manifest.json').unlink()
+        db.with_suffix('.lock').unlink(missing_ok=True)  # its build lock: no build targets it again
         removed.append(db.name)
     return removed
 
@@ -688,6 +689,7 @@ def _run(pointer: Path, vault: Path, staging: Path, receipts: Path, gate_set=Non
         except (Exception, DeadlineReached) as error:
             receipt['outcome'] = 'INCOMPLETE' if isinstance(error, DeadlineReached) else 'FAIL'
             receipt['reasons'] = ['internal_deadline'] if isinstance(error, DeadlineReached) else [stage + '_failed']
+            receipt['error_class'] = type(error).__name__
             if isinstance(error, ProbeError):
                 receipt['self_check_error'] = {'code': error.code, 'class': error.error_class}
             if isinstance(error, SuiteGateError):

@@ -63,7 +63,7 @@ from .ledger import core as ledger
 from .ledger.authored import (StateDbVerifier, approval, find_authored, is_assent, is_undo,
                               message_time, owner_message, owner_messages, previous_authored)
 from .claim_index import ClaimIndex
-from .episodes import MAX_QUERY
+from .episodes import MAX_QUERY, _wait_quiet
 from .ledger import compile as core_compile
 from .ledger.compile import CORE_BUDGET, compile_core, core_freshness, publish_core, published_core
 from . import history
@@ -319,6 +319,7 @@ class Quoth:
         self.model = model
         self.core_budget = core_budget
         self.last_core_publish = None  # the review's last core publish: {at, published, claims} or {at, error}
+        self.plugin_version = None  # the Hermes plugin's, from its last request (User-Agent)
         self.evidence_budget = evidence_budget
         self._evidence_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="quoth-evidence")
         self._evidence_lock = threading.Lock()
@@ -402,6 +403,7 @@ class Quoth:
                "quote_verification": self.state_db is not None,
                "episodes": self._lane_health(self.assistant_lane),
                "owner_episodes": self._lane_health(self.owner_lane),
+               "plugin_version": self.plugin_version,
                "relevance_gate": self.gate.status(), "retrieval": self.retrieval,
                "live_check": getattr(self.evidence, "live", None) is not None}
         if self.reranker is not None:
@@ -2088,6 +2090,9 @@ _HTTP_ERRORS = {400: "bad_request", 404: "not_found", 405: "method_not_allowed",
                 505: "http_version_not_supported"}
 
 
+PLUGIN_AGENT = "quoth-plugin/"  # the Hermes plugin's User-Agent prefix, then its version
+
+
 class _Handler(BaseHTTPRequestHandler):
     server_version = "quoth-sidecar"
     timeout = 30  # a client that stops mid-request does not hold a thread forever
@@ -2160,6 +2165,9 @@ class _Handler(BaseHTTPRequestHandler):
                 self.close_connection = True
                 self._send(404, {"ok": False, "error": "not_found"}, {"Connection": "close"})
             return
+        agent = self.headers.get("User-Agent") or ""
+        if agent.startswith(PLUGIN_AGENT):
+            self.server.app.plugin_version = agent[len(PLUGIN_AGENT):][:40]
         try:
             body = self._read_body() if method == "POST" else {}
             result = getattr(self.server.app, name)(body)
@@ -2249,8 +2257,9 @@ def _claim_sync_loop(app: Quoth, interval: float) -> None:
     """Keep the claim index current: embed new accepted claims, drop retired ones."""
     while True:
         try:
-            # Catch up in consecutive batches after a restart, then idle until the next pass.
-            while app.sync_claims() > 0:
+            # Catch up in consecutive batches after a restart, each once live turns go quiet,
+            # then idle until the next pass.
+            while _wait_quiet(app.recently_queried) and app.sync_claims() > 0:
                 pass
         except Exception:
             log.warning("claim index sync failed")
