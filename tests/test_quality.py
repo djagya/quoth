@@ -1,10 +1,8 @@
-"""Synthetic source-diversity counterexamples and honest metric semantics (lab scorers)."""
+"""Synthetic source-diversity counterexamples and the candidate search envelope."""
 from unittest.mock import patch
 
 import pytest
 
-from quoth.control.lab import path_metrics
-from quoth.control.lab_suites import facet_results
 from quoth.embed.backends import get_embedder
 from quoth.embed.store import embed_chunks
 from quoth.evidence import ANSWER_USE, evidence_bundle
@@ -27,22 +25,6 @@ def test_diversity_can_lose_decisive_third_excerpt():
     chosen = diversify(ranked, {1: 'lease', 2: 'lease', 3: 'lease', 4: 'other'}, 3)
     assert 3 not in {cid for cid, _ in chosen}  # decisive appendix correction
     assert 3 in {cid for cid, _ in ranked[:3]}
-
-
-def test_metric_empty_gold_is_unjudged_not_abstention():
-    assert path_metrics([{'path': 'unrelated'}], []) is None
-    m = path_metrics([{'path': 'a'}, {'path': 'a'}, {'path': 'b'}], ['a', 'b', 'c'])
-    assert m is not None
-    assert m['recall@5'] == pytest.approx(2/3)
-    assert m['mrr@10'] == 1
-    assert m['hit@10'] == 1
-
-
-def test_facet_requires_actual_bounded_text_not_just_chunk_identity():
-    control = [{'name': 'explicit zero', 'requires': [[7, 'Current index count: 0.']]}]
-    assert not facet_results([{'chunk_id': 7, 'snippet': 'x'*1800 + 'Current index count: 0.'}], control)['explicit zero']
-    assert facet_results([{'chunk_id': 7, 'snippet': 'Current index count: 0.'}], control)['explicit zero']
-    assert not facet_results([], control)['explicit zero']
 
 
 def test_candidate_real_search_envelope_preserves_bounds(conn, vault):

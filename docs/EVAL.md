@@ -1041,15 +1041,3 @@ terminal prints a note on stderr; a scheduled run stays silent.
 Receipts: `quoth-nightly/v1` (switch decision, both gates), `quoth-serving-quality/v1`
 (daily quality, legacy gate), `quoth-heartbeat/v1`. They hold aggregates and item ids only.
 The legacy gate's rules are in [FRESHNESS.md](FRESHNESS.md#the-gate).
-
-## Control lab
-
-`control/lab.py` scores retrieval pipeline specs (`quoth.pipeline`) for the memory page's retrieval
-lab, not the served prefetch path, so it does not run on `eval run`. Its ordinary-suite path
-metrics come from the harness (`evals.gate.path_scores`); the temporal/abstention and
-protected-facet scorers it also needs live in `control/lab_suites.py`. Its suites keep their
-own formats (`eval/golden.jsonl`, `eval/q2-controls.json`, `eval/e1-temporal.json`) because
-they express chronological answers and snapshot-bound excerpt facets that eval set v1 does
-not. The two JSON files are synthetic placeholders (the facet suite is bound to an all-zero
-snapshot digest), so a lab evaluation cannot pass on a real snapshot until they are
-regenerated for it.

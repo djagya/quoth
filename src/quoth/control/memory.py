@@ -1,5 +1,5 @@
-"""Read-only memory views for the memory page: ledger, review queue, core, recall,
-episodes and refresh history.
+"""Read-only memory views for the memory page: ledger, review queue, core, ask,
+episodes, health and refresh history.
 
 Two sources, one owner each, so the page and the assistant never disagree:
 
@@ -7,11 +7,11 @@ Two sources, one owner each, so the page and the assistant never disagree:
   with a ``mode=ro`` URI and ``PRAGMA query_only``. The ledger is WAL-mode and live; a
   WAL reader never blocks the sidecar's writer. The views call the same
   ``ledger.core``/``ledger.compile`` read functions the sidecar's ``/quoth`` command uses.
-- Recall and episode search go to the running Quoth sidecar over its Unix socket
-  (``POST /v1/prefetch`` with ``dry_run``, ``POST /v1/episodes``). Meaning-based claim
-  recall needs the sidecar's in-memory claim index and its bge-m3 query embedder, so a
-  second copy here could drift from what the assistant is actually given. ``dry_run`` never marks
-  claims used.
+- Ask and episode search go to the running Quoth sidecar over its Unix socket
+  (``POST /v1/evidence`` with ``dry_run``, ``POST /v1/episodes``). Meaning-based claim
+  search needs the sidecar's in-memory claim index and its bge-m3 query embedder, so a
+  second copy here could drift from what the assistant is actually given. ``dry_run`` is
+  not logged as the assistant's tool use.
 
 The deployed configuration is **socket mode**: no ``ledger_path``, only the sidecar socket. The
 ledger views then ask the sidecar (``POST /v1/ledger-view``), which runs these same read
@@ -35,11 +35,12 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import quote
 
-from ..history import span
+from .. import __version__
 from ..ledger import core as ledger
 from ..ledger.compile import CORE_BUDGET, compile_core, published_core
 
 AUTHORITY_FILTER = ("owner", "assistant", "imported")
+ADDED_SINCE = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-7 days')"  # the one "added" window: this week
 STATUS_FILTER = ("pending", "accepted", "rejected", "expired", "current")
 KIND_FILTER = (*ledger.KINDS, "unclassified")
 QUEUE_GROUPS = ("accept", "duplicate", "covered", "reject", "stale", "keep", "none")
@@ -193,7 +194,7 @@ class MemoryViews:
         return conn
 
     def _sidecar(self, method: str, route: str, body: dict | None = None, *,
-                 single_flight: bool = True, allow_unhealthy: bool = False) -> dict:
+                 single_flight: bool = True, allow_unhealthy: bool = False, partial: bool = False) -> dict:
         if self.sidecar_socket is None:
             raise MemoryViewError(503, "sidecar_unconfigured")
         # Ledger views are cheap SQLite reads; only recall/episodes share the evidence worker.
@@ -225,6 +226,8 @@ class MemoryViews:
             raise MemoryViewError(502, "sidecar_invalid_response")
         if allow_unhealthy and status == 503 and data.get("schema") == "quoth-sidecar/v1":
             return data  # a red sidecar still reports its full health
+        if partial and isinstance(data.get("memories"), list):
+            return data  # a failed vault search still carries the memories found
         if status != 200 or not data.get("ok"):
             code = data.get("error") if isinstance(data.get("error"), str) and TOKEN.fullmatch(data["error"]) \
                 else "sidecar_error"
@@ -240,8 +243,10 @@ class MemoryViews:
             return self._via_sidecar("claims", filters=body)
         status, kind, authority = body.get("status"), body.get("kind"), body.get("authority")
         q = body.get("q") or ""
+        added, review = body.get("added"), body.get("review")
         offset, limit = body.get("offset", 0), body.get("limit", 50)
-        if status not in (None, "", *STATUS_FILTER) or kind not in (None, "", *KIND_FILTER) \
+        if added not in (None, "", "week") or review not in (None, "", "unreviewed") \
+                or status not in (None, "", *STATUS_FILTER) or kind not in (None, "", *KIND_FILTER) \
                 or authority not in (None, "", *AUTHORITY_FILTER) or not isinstance(q, str) or len(q) > 200 \
                 or type(offset) is not int or not 0 <= offset <= 1_000_000 \
                 or type(limit) is not int or not 1 <= limit <= MAX_PAGE:
@@ -252,6 +257,10 @@ class MemoryViews:
         elif status:
             where.append("review_status = ?")
             args.append(status)
+        if added:
+            where.append(f"recorded_at >= {ADDED_SINCE}")
+        if review:
+            where.append(ledger._UNREVIEWED)
         if kind:
             where.append("kind = ?")
             args.append(kind)
@@ -266,16 +275,23 @@ class MemoryViews:
             if q.strip():
                 rows = [r for r in rows if ledger.text_matches(r["text"], q.strip())]
             page = [ledger._view(r) for r in rows[offset:offset + limit]]
+            unreviewed = {r[0] for r in conn.execute(
+                f"SELECT id FROM claims WHERE {ledger._UNREVIEWED} AND id IN ({','.join('?' * len(page))})",
+                [c["id"] for c in page])}
             items = []
             for c in page:
                 tip = ledger.current_suggestion(conn, c["id"]) if c["review_status"] == "pending" else None
-                items.append({**_row(c), "suggestion": tip["action"] if tip else None})
+                items.append({**_row(c), "suggestion": tip["action"] if tip else None,
+                              "unreviewed": c["id"] in unreviewed})
             totals = {s: n for s, n in conn.execute(
                 "SELECT review_status, count(*) FROM claims GROUP BY 1").fetchall()}
+            counts = {"unreviewed": conn.execute(f"SELECT count(*) FROM claims WHERE {ledger._UNREVIEWED}").fetchone()[0],
+                      "added_week": conn.execute(
+                          f"SELECT count(*) FROM claims WHERE recorded_at >= {ADDED_SINCE}").fetchone()[0]}
         finally:
             conn.close()
         return {"total": len(rows), "offset": offset, "limit": limit, "items": items,
-                "ledger_totals": totals,
+                "ledger_totals": totals, "counts": counts,
                 "filters": {"status": STATUS_FILTER, "kind": KIND_FILTER, "authority": AUTHORITY_FILTER}}
 
     def claim(self, claim_id: int) -> dict:
@@ -326,7 +342,8 @@ class MemoryViews:
                 groups[tip["action"] if tip else "none"].append(item)
         finally:
             conn.close()
-        return {"pending": health["pending"], "oldest_pending_age_days": health["oldest_pending_age_days"],
+        return {"pending": health["pending"], "unreviewed": health["unreviewed"],
+                "oldest_pending_age_days": health["oldest_pending_age_days"],
                 "status": health["status"], "reasons": health["reasons"],
                 "counts": {g: summary.get(g, 0) for g in QUEUE_GROUPS}, "groups": groups,
                 "truncated": len(queue) > QUEUE_MAX,
@@ -345,11 +362,18 @@ class MemoryViews:
                 published = published_core(self.core_dir)
             except (OSError, UnicodeError):
                 raise MemoryViewError(503, "core_unavailable") from None
-        live, versions = None, []
+        live, versions, claim_ids = None, [], None
         if self.ledger_path is not None:
             conn = self._ledger()
             try:
                 live = compile_core(conn, self.core_budget)
+                # The claims behind the lines shown, in line order: the published text's own version, else the live compile.
+                shown_ids = (conn.execute("SELECT claim_ids FROM core_versions WHERE content = ? ORDER BY id DESC LIMIT 1",
+                                          (published["text"],)).fetchone() if published else None)
+                try:
+                    claim_ids = json.loads(shown_ids[0]) if shown_ids else (None if published else live["claim_ids"])
+                except (ValueError, TypeError):
+                    claim_ids = None
                 for r in conn.execute("SELECT id, sha256, length(content), claim_ids, budget, compiled_at"
                                       " FROM core_versions ORDER BY id DESC LIMIT ?", (CORE_VERSIONS_MAX,)):
                     try:
@@ -363,7 +387,7 @@ class MemoryViews:
         if published is None and live is None:
             raise MemoryViewError(503, "core_unconfigured")
         shown = published or {"source": "live", "file": None, "text": live["text"]}
-        return {**shown, "live_differs": None if published is None or live is None
+        return {**shown, "claim_ids": claim_ids, "live_differs": None if published is None or live is None
                 else published["text"] != live["text"],
                 "live": None if live is None else {k: live[k] for k in ("claim_ids", "dropped_ids", "chars",
                                                                        "limit", "budget")},
@@ -401,24 +425,21 @@ class MemoryViews:
 
     # ------------------------------------------------------------ sidecar views
 
-    def recall(self, body: dict) -> dict:
+    def ask(self, body: dict) -> dict:
+        """What the assistant gets for a question: the memories and vault notes its evidence search returns.
+
+        One `/v1/evidence` dry run, the search the assistant's own tool runs. It is not logged as the assistant's
+        tool use. The core is always loaded on top; the page links to it."""
         text = body.get("text")
         if not isinstance(text, str) or not 1 <= len(text.strip()) <= 2048:
             raise MemoryViewError(400, "invalid_text")
-        out = self._sidecar("POST", "/v1/prefetch", {"query": text, "dry_run": True})
-        detail = out.get("detail") or {}
-        claims = [{**{k: c.get(k) for k in ("id", "kind", "authority", "text", "cosine")},
-                   "match": "cosine" if c.get("cosine") is not None else "words"}
-                  | ({"match": "history", "history_of": c.get("history_of"), "span": span(c)}
-                     if c.get("history_of") else {})
-                  for c in detail.get("claims", []) if isinstance(c, dict)]
-        return {"text": out.get("text", ""), "claims": claims,
-                "evidence": [{"locator": e.get("locator"), "note_date": e.get("note_date")}
-                             for e in detail.get("evidence", []) if isinstance(e, dict)],
-                "evidence_status": out.get("evidence_status"),
-                "episodes": [{"locator": e.get("locator"), "timestamp": e.get("timestamp"),
-                              "score": e.get("score")} for e in detail.get("episodes", []) if isinstance(e, dict)],
-                "episodes_status": out.get("episodes_status", "disabled")}
+        out = self._sidecar("POST", "/v1/evidence", {"query": text, "dry_run": True}, partial=True)
+        error = out.get("error") if not out.get("ok", True) else None
+        return {"notes_error": error if isinstance(error, str) and TOKEN.fullmatch(error) else None,
+                "memories": [{k: c.get(k) for k in ("id", "kind", "authority", "text", "since", "reviewed", "label")}
+                             for c in out.get("memories", []) if isinstance(c, dict)],
+                "notes": [{"locator": h.get("locator"), "note_date": h.get("note_date"), "text": str(h.get("text") or "")[:600]}
+                          for h in out.get("hits", []) if isinstance(h, dict)]}
 
     def episodes(self, body: dict) -> dict:
         query, k = body.get("query"), body.get("k", 10)
@@ -432,8 +453,9 @@ class MemoryViews:
 
     def sidecar_health(self) -> dict:
         out = self._sidecar("GET", "/v1/health", allow_unhealthy=True)
-        return {k: out.get(k) for k in ("version", "status", "ledger", "evidence", "quote_verification",
-                                        "episodes", "owner_episodes")}
+        return {**{k: out.get(k) for k in ("version", "status", "ledger", "core_picks", "evidence",
+                                           "quote_verification", "episodes", "owner_episodes")},
+                "page_version": __version__}
 
     # ------------------------------------------------------------ refresh history
 
