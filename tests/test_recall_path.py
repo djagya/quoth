@@ -216,14 +216,33 @@ def test_memory_search_returns_up_to_six_claims_and_logs_their_ids(tmp_path, sta
     app = _app(tmp_path, state_db, prefetch_log=_Log())
     try:
         with app.lock:
-            ids = [_accept(app.conn, f"Alex owns green tea tin number {i}.") for i in range(8)]
+            tools = ["teapot", "kettle", "saucer", "ladle", "colander", "whisk", "skillet", "grater"]
+            ids = [_accept(app.conn, f"Alex keeps a {w} at home.") for w in tools]
             _accept(app.conn, "The bike is in the garage.")
-        found = app.evidence_bundle({"query": "green tea tin", "session_id": "s"})
+        found = app.evidence_bundle({"query": " ".join(tools), "session_id": "s"})
         assert len(found["memories"]) == sidecar.PREFETCH_CLAIMS == 6 and {m["id"] for m in found["memories"]} < set(ids)
         assert found["memories"][0].keys() == {"id", "kind", "authority", "text", "since", "reviewed"}
         [record] = records
         assert record["tool"] == "evidence_bundle" and record["memories"] == [m["id"] for m in found["memories"]]
         assert "memories" not in app.evidence_bundle({"path": "a.md"})  # reading a note searches nothing
+    finally:
+        app.close()
+
+
+def test_memory_search_fills_with_word_matches_only_through_a_rare_word(tmp_path, state_db):  # noqa: F811
+    app = _app(tmp_path, state_db)  # no claim index: word matches only
+    try:
+        with app.lock:
+            places = ["museum", "river", "bakery", "station", "park", "harbour"]
+            lisbon = [_accept(app.conn, f"Alex likes the {p} in Lisbon.") for p in places]
+            quendorf = _accept(app.conn, "Alex grew up in Quendorf.")
+        search = lambda q: [m["id"] for m in app.evidence_bundle({"query": q, "dry_run": True})["memories"]]  # noqa: E731
+        assert sorted(search("Lisbon")) == lisbon  # six memories hold it: rare, all shown
+        with app.lock:
+            _accept(app.conn, "Alex flew to Lisbon in May.")
+        assert search("Lisbon") == []  # seven: a common word pads nothing
+        assert search("Lisbon or Quendorf") == [quendorf]  # a rare name still finds its memory
+        assert search("the bakery in Lisbon") == [lisbon[2]]  # the rare word picks it among the common ones
     finally:
         app.close()
 
@@ -347,8 +366,6 @@ def test_the_serving_default_gate_reports_none_relevant(tmp_path, state_db):  # 
         out = app.prefetch({"query": "capital of Peru", "dry_run": True})
         assert out["evidence"] == 0 and out["detail"]["vault_note"] == "none_relevant"
         assert sidecar.VAULT_NOTES["none_relevant"] in out["text"]
-        view = sidecar.render_view(app, "recall capital of Peru")
-        assert "none relevant" in view
     finally:
         app.close()
 

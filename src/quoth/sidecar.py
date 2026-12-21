@@ -1363,6 +1363,8 @@ class Quoth:
             raise SidecarError("invalid_evidence_request")  # checked before memory is searched
         found = None if query is None else self.memories(query)  # a search also searches memory, first
         shown = {} if found is None else {"memories": [_memory_item(c) for c in found]}
+        if include_history and found is not None:
+            shown["memory_history"] = self.memory_history(found)
         try:
             if self.evidence is None:
                 raise SidecarError("evidence_unconfigured", 503)
@@ -1384,8 +1386,6 @@ class Quoth:
                 self._log_tool("evidence_bundle", body, shown)
             raise
         result = {**result, **shown}
-        if include_history and found is not None:
-            result["memory_history"] = self.memory_history(found)
         if not body.get("dry_run"):  # eval runs are not the assistant's searches
             self._log_tool("evidence_bundle", body, result)
             if query is not None and self.miss_capture is not None:  # a search, not a path fetch
@@ -1397,11 +1397,12 @@ class Quoth:
         """The accepted current claims that match `query`, best first, up to PREFETCH_CLAIMS.
 
         Picked as prefetch picks them (meaning when the claim index is warm, then words), but
-        with no relevance gate: the assistant asked, so the push's floors do not apply. Each
-        claim carries `since` (when it holds, as recall shows it).
+        with no relevance gate: the assistant asked, so the push's floors do not apply. A word
+        match counts only through a rare word (`_rare_word_matches`). Each claim carries `since`
+        (when it holds, as recall shows it).
         """
         with self.lock:
-            lexical = ledger.recall(self.conn, query, k=CLAIM_POOL)
+            lexical = _rare_word_matches(ledger.recall(self.conn, query, k=sys.maxsize), query)[:CLAIM_POOL]
         dense = []
         queries = getattr(self.evidence, "queries", None)
         if self.claim_index is not None and len(self.claim_index) and queries is not None:
@@ -1517,7 +1518,8 @@ class Quoth:
             result = lane.episodes.search(query, 5 if k is None else k)
         except ValueError as exc:
             raise SidecarError("invalid_episodes_request") from exc
-        self._log_tool("episode_search", body, result)
+        if not body.get("dry_run"):  # the memory page's searches are not the assistant's
+            self._log_tool("episode_search", body, result)
         return result
 
     def owner_messages(self, body: dict) -> dict:
@@ -1771,6 +1773,15 @@ def _detail_candidates(stores: dict) -> dict:
     return out
 
 
+def _rare_word_matches(matches: list[dict], query: str) -> list[dict]:
+    """The word matches sharing a rare word with `query`: one at most RARE_WORD_CLAIMS of them hold.
+    `matches` is every accepted memory holding a query word, so it counts each word's memories."""
+    query_terms = relevance.terms(query)
+    shared = [relevance.terms(c["text"]) & query_terms for c in matches]
+    held = Counter(t for words in shared for t in words)
+    return [c for c, words in zip(matches, shared) if any(held[t] <= D.RARE_WORD_CLAIMS for t in words)]
+
+
 def _claim_candidates(dense: list[dict], lexical: list[dict], dense_pool: set,
                       lexical_pool: set) -> list[tuple[dict, str, bool]]:
     """(claim, via, in pool) in block order, each claim once: the pool first (meaning matches
@@ -1816,7 +1827,7 @@ VIEW_HELP = ("/quoth — health and review queue size\n"
              "/quoth queue <topic or suggestion> — the items of one group\n"
              "/quoth item <id> — one memory: origin, status, history\n"
              "/quoth find <words> — search all memories, any status\n"
-             "/quoth recall <text> — what would be recalled for this text\n"
+             "/quoth recall <text> — what a memory search for this text returns\n"
              "/quoth review — tap through the memories added without review (Telegram)")
 # Suggestions as the owner reads them; `/quoth queue <label>` accepts either form.
 SUGGESTION_LABELS = {"accept": "remember", "keep": "your call", "none": "not sorted yet",
@@ -1930,20 +1941,19 @@ def render_view(app: "Quoth", raw: str) -> str:
             found = ledger.find(app.conn, arg, limit=20)
         return "\n".join(_line(c) for c in found) or "Nothing found."
     if cmd == "recall" and arg:
-        out = app.prefetch({"query": arg, "dry_run": True})
-        d = out.get("detail", {"claims": [], "evidence": []})
-        lines = [f"Memories ({len(d['claims'])}):"] + [
-            f"  #{c['id']} previously ({history.span(c)}): {c['text']}" if c.get("history_of") else
-            f"#{c['id']} [{c['kind']}] {c['text']}" + (f"  (cosine {c['cosine']:.2f})" if c["cosine"] else "  (word match)")
-            for c in d["claims"]]
-        note = f", {d['vault_note'].replace('_', ' ')}" if d.get("vault_note") else ""
-        lines += [f"Vault ({len(d['evidence'])}, {out['evidence_status']}{note}):"] + [
-            f"{e['locator']}" + (f" (written {e['note_date']})" if e["note_date"] else "") for e in d["evidence"]]
-        for key, label in (("owner_episodes", "You wrote earlier"), ("episodes", "The assistant said earlier")):
-            if f"{key}_status" in out:
-                hits = d.get(key, [])
-                lines += [f"{label} ({len(hits)}, {out[key + '_status']}):"] + [
-                    f"{h['locator']} ({h['timestamp'][:10]}, cosine {h['score']:.2f})" for h in hits]
+        # What the assistant gets when it searches (evidence_bundle), not logged as its search.
+        try:
+            out, status = app.evidence_bundle({"query": arg, "dry_run": True, "include_history": True}), "ok"
+        except SidecarError as exc:
+            out, status = exc.extra, exc.code.replace("_", " ")
+        memories, hits = out.get("memories") or [], out.get("hits") or []
+        lines = [f"Memories ({len(memories)}):"] + [
+            f"#{c['id']} [{c['kind']}] {c['text']}" + ("" if c.get("reviewed", True) else "  (unreviewed)")
+            for c in memories]
+        lines += [f"  #{p['id']} {p['label']}: {p['text']}"
+                  for item in (out.get("memory_history") or {}).get("items", []) for p in item["previous"]]
+        lines += [f"Vault ({len(hits)}, {status}):"] + [
+            f"{h['locator']}" + (f" (written {h['note_date']})" if h.get("note_date") else "") for h in hits]
         return "\n".join(lines)
     return VIEW_HELP
 
@@ -1973,12 +1983,14 @@ def links_fragment(hit: dict) -> str:
     return f" (links: {', '.join(names)})" if names else ""
 
 
-CLAIMS_HEADER = ("Accepted memory (current; [inferred] = your reviewed inference; [unreviewed] = taken from"
-                 " your own words, not reviewed yet):")
-CLAIMS_HEADER_PAST = ("Accepted memory (current; [inferred] = your reviewed inference; [unreviewed] = taken from"
-                      " your own words, not reviewed yet; an indented"
-                      " \"previously\" line is a past value that a newer claim replaced, not a current fact;"
-                      " its dates are when it held):")
+# Whose words a line is: unmarked = the owner reviewed it; [unreviewed] = the assistant's summary
+# of the owner's words (the quote was checked, the wording was not); [inferred] = the assistant's
+# inference, reviewed.
+_CLAIMS_KEY = ("Accepted memory (current; unmarked = reviewed by the owner; [unreviewed] = your summary of"
+               " the owner's words, not reviewed yet; [inferred] = your reviewed inference")
+CLAIMS_HEADER = _CLAIMS_KEY + "):"
+CLAIMS_HEADER_PAST = _CLAIMS_KEY + ("; an indented \"previously\" line is a past value that a newer claim"
+                                    " replaced, not a current fact; its dates are when it held):")
 
 
 def format_recall(claims: list[dict], hits: list[dict], vault_note: str | None = None,
