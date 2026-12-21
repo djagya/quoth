@@ -556,7 +556,7 @@
     const job = String(c.proposer ?? '').startsWith('assistant:') ? String(c.proposer).slice(10) : '';
     return 'Found by the assistant' + (job ? ' (' + job + ')' : '');
   }
-  // A memory's page: what it says, your words, where it came from, last used, and what to say to change it.
+  // A memory's page: what it says, your words, where it came from, and what to say to change it.
   async function memoryDetail(pane, id) {
     const back = memoryState.back && memoryState.back !== 'Memories' ? memoryState.back : 'Memories';
     iconButton('back', 'Back to ' + back.toLowerCase(), () => { memoryState.detail = null; active = back; memoryState.back = null; renderFrame(true); }, pane, 'quoth-back');
@@ -594,7 +594,6 @@
     if (c.evidence_locator) field(dl, 'Locator', c.evidence_locator);
     field(dl, 'Said', day(c.since || c.valid_from || c.recorded_at));
     field(dl, 'Recorded', day(c.recorded_at));
-    field(dl, 'Last used', c.last_used_at ? day(c.last_used_at) + ' · ' + ago(c.last_used_at) : 'No record of use');
     const change = section(main, 'To change it, say');
     if (c.review_status === 'accepted' && c.current) {
       const forget = node('p', undefined, 'quoth-tell'); say(forget, 'forget #' + c.id); change.append(forget);

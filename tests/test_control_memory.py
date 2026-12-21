@@ -214,14 +214,14 @@ def test_queue_counts_what_was_added_without_review(control, ledger_db):
     assert call(app, PREFIX + "/memory/queue")[1]["unreviewed"] == 1
 
 
-def test_claim_detail_carries_the_quote_where_from_and_last_used(control, ledger_db):
+def test_claim_detail_carries_the_quote_and_where_from(control, ledger_db):
     app, ids, _ = control
     _, conn, _ = ledger_db
     claim_id = _unreviewed(conn, "Likes rye bread from the corner bakery.")
     c = call(app, PREFIX + f"/memory/claims/{claim_id}")[1]["claim"]
     assert c["evidence_quote"] == "my own words" and c["evidence_locator"] == "hermes:tg1:1"
     assert c["auto_accepted"] == 1 and c["reviewed_at"] is None and c["quote_verified"] == 1
-    assert "last_used_at" in c and c["last_used_at"] is None and c["valid_from"] and c["recorded_at"]
+    assert c["valid_from"] and c["recorded_at"]
 
 
 def test_queue_grouped_by_presort_with_counts(control):
@@ -283,7 +283,7 @@ def test_ledger_is_opened_read_only_and_never_blocks_the_writer(control, ledger_
     try:
         assert reader.execute("PRAGMA query_only").fetchone()[0] == 1
         with pytest.raises(sqlite3.OperationalError):
-            reader.execute("UPDATE claims SET use_count = 99")
+            reader.execute("UPDATE claims SET text = 'x'")
         reader.execute("BEGIN")
         reader.execute("SELECT count(*) FROM claims").fetchone()
         # The live sidecar keeps writing while a page read transaction is open (WAL).
@@ -373,6 +373,20 @@ def test_ask_is_the_sidecars_evidence_dry_run(control, quoth_socket, monkeypatch
     health = call(app, PREFIX + "/memory/sidecar")[1]
     assert health["ledger"]["pending"] == 3 and health["episodes"]["messages"] == 1
     assert health["page_version"] == __version__ and health["core_picks"]["status"] == "green"
+
+
+def test_the_pages_episode_search_is_a_dry_run(control, quoth_socket):
+    app, ids, _ = control
+    mn, socket_path = quoth_socket
+    app.memory.sidecar_socket = socket_path
+    seen = []
+
+    def fake_episodes(body):
+        seen.append(body)
+        return {"answer_use": "x", "hits": []}
+    mn.episodes_search = fake_episodes
+    assert call(app, PREFIX + "/memory/episodes", "POST", {"query": "kayak", "k": 3})[0]["status"] == 200
+    assert seen == [{"query": "kayak", "k": 3, "dry_run": True}], "the page's search must not count as the assistant's"
 
 
 def test_ask_projects_the_notes_the_assistant_would_get(control, quoth_socket):

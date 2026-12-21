@@ -735,7 +735,7 @@ quoth episodes health --interval 300               # exit 1 when red
 review, what the assistant knows, the sidecar's health and the nightly jobs), Review (the pending
 queue and the memories added without your review), Memories (opens on what was added this week,
 with a not-reviewed filter; each memory's page shows the assistant's summary, your own quote,
-where it came from, when it was last used, and the phrases to say in chat to forget or reword
+where it came from, and the phrases to say in chat to forget or reword
 it), Core (the block loaded at every session, each line linked to its memory) and Ask (what the
 assistant gets for a question, from one `/v1/evidence` dry run, and what it said before). It has
 no decision buttons: the review view drafts the reply you send in chat ("ok, drop 3 5"), and

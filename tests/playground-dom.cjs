@@ -67,7 +67,7 @@ const memory = {
   detail: id => ({claim: {...claim(id), proposer: 'assistant:cron', evidence_locator: 'hermes:tg1:1', evidence_quote: id === 2 ? 'I keep the kayak in the green shed.' : null,
       reason: 'synthetic', valid_from: '2026-10-01T10:00:00.000Z', since: '2026-10-01T10:00:00.000Z', until: null,
       reviewed_at: id === 2 ? null : '2026-10-01T11:00:00.000Z', review_note: 'approved via hermes:tg1:9',
-      last_used_at: id === 2 ? '2026-10-20T08:00:00.000Z' : null, ...(id === 2 ? {auto_accepted: 1, quote_verified: 1, origin: 'owner_statement', authority: 'owner'} : {}),
+      ...(id === 2 ? {auto_accepted: 1, quote_verified: 1, origin: 'owner_statement', authority: 'owner'} : {}),
       ...(id === 1 ? {superseded_by: 2, current: false} : {}), ...(id === 3 ? {review_status: 'pending', reviewed_at: null} : {})},
     suggestion: id === 3 ? {action: 'duplicate', duplicate_of: 2, suggested_kind: null, rewrite: null, note: 'same shed', suggested_by: 'assistant', suggested_at: '2026-10-03'} : null,
     events: [{at: '2026-10-01T10:00:00.000Z', action: 'proposed', actor: 'assistant', detail: {kind: 'environment'}}],
@@ -187,17 +187,17 @@ const lastClaimsBody = () => JSON.parse(calls.filter(([p]) => p === '/memory/cla
   const search = body.querySelectorAll('*').find(x => x.tag === 'input' && x.type === 'search');
   search.value = 'blue shed'; search.key('Enter'); await flush();
   assert.deepEqual(lastClaimsBody(), {status: 'pending', q: 'blue shed', offset: 0, limit: 50});
-  // A memory's page: what it says (the assistant's summary), your words, where from, last used, copy-ready phrases.
+  // A memory's page: what it says (the assistant's summary), your words, where from, copy-ready phrases.
   find('#2').click(); await flush();
   assert(find('Memory #2', 'h2') && find('The assistant\'s summary, not your words', 'span') && find('Synthetic memory 2 about the blue shed', 'blockquote'));
   assert(find('I keep the kayak in the green shed.', 'blockquote') && find('You wrote this · checked against your chat', 'span'));
-  assert(find('Where it came from', 'h3') && find('A message in your chat', 'dd') && find('hermes:tg1:1', 'dd') && find('2026-10-20', 'dd'));
+  assert(find('Where it came from', 'h3') && find('A message in your chat', 'dd') && find('hermes:tg1:1', 'dd') && find('2026-10-01', 'dd'));
   assert(find('forget #2', 'q') && find('#2: new text', 'q'), 'no copy-ready phrases: ' + text());
   assert(body.querySelectorAll('.quoth-tell .quoth-copy').length >= 2 && !find('Nevermore.', 'p'));
   noDecisions();
   find('Back to memories').click(); await flush(); assert(find('Memories', 'h2'));
   find('#1').click(); await flush();
-  assert(find('Memory #1', 'h2') && find('You reviewed this wording', 'span') && find('No quote of yours is on record', 'p') && find('No record of use', 'dd'));
+  assert(find('Memory #1', 'h2') && find('You reviewed this wording', 'span') && find('No quote of yours is on record', 'p'));
   assert(find('#1 (this memory)', 'strong') && find('Earlier and later versions', 'h3'));
   assert(find('Nevermore.', 'p') && find('Replaced by #2', 'p'), 'a replaced memory must say so plainly');
   assert(!find('forget #1', 'q'), 'a replaced memory offers no forget phrase');

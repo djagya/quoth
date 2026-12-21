@@ -116,7 +116,8 @@ function contrast() {
   console.log('phone reply bar height', covered.barHeight, 'px · items left under it after reveal:', covered.hits.length ? covered.hits.join(', ') : 'none');
   problems += covered.hits.length;
   const metaLines = await phone.evaluate(() => [...document.querySelectorAll('.quoth-topic[data-next] .quoth-slip-meta')].map(m => {
-    const tops = new Set([...m.children].filter(c => c.getClientRects().length).map(c => Math.round(c.getBoundingClientRect().top / 8)));
+    // Line = vertical centre (a 44 px touch target is taller than a chip but sits on the same line).
+    const tops = new Set([...m.children].filter(c => c.getClientRects().length).map(c => { const r = c.getBoundingClientRect(); return Math.round((r.top + r.height / 2) / 12); }));
     return tops.size;
   }));
   console.log('phone meta rows, lines per item:', metaLines.join(' '));

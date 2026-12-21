@@ -12,7 +12,7 @@ the `v*` tags.
   `observations.py`, `parity.py`, `quoth.pipeline`, their routes (`--snapshot`, `--model-cache`, `--receipts`,
   `--lab-state` flags too) and the two lab eval placeholders.
 - **A memory's page** shows what it says (marked as the assistant's summary unless you reviewed it), your own
-  quote, where it came from, last used, and `forget #N` / `#N: new text` ready to copy. Memories open on what was
+  quote, where it came from, and `forget #N` / `#N: new text` ready to copy. Memories open on what was
   added this week, with a not-reviewed count and filter; core lines link to their memories.
 - **Ask** shows what the assistant gets for a question (one `/v1/evidence` dry run, not logged as its own search)
   and what it said before. `POST /memory/recall` is replaced by `POST /memory/ask`.

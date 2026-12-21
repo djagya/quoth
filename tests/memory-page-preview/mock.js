@@ -147,7 +147,7 @@
       review_status: x.review_status, current: x.current, ...(x.id === c.id ? {self: true} : {})})) : [];
     return {claim: {...c, evidence_locator: c.origin === 'owner_statement' ? 'hermes:tg1:' + (4000 + c.id) : null,
         evidence_quote: c.origin === 'owner_statement' ? 'I ' + c.text.replace(/^The owner /, '').replace(/s\b/, '') : null,
-        last_used_at: c.id % 5 === 0 ? iso(30 + c.id) : null, since: c.recorded_at, until: null,
+        since: c.recorded_at, until: null,
         reason: c.origin === 'assistant_proposal' ? 'came up twice in conversation' : null, confidence: c.origin === 'assistant_proposal' ? 0.82 : null,
         subject_key: null, valid_from: c.review_status === 'accepted' ? c.recorded_at : null, reviewed_at: c.reviewed_at || null,
         review_note: c.review_note || (c.review_status === 'accepted' ? 'approved via hermes:tg1:' + (5000 + c.id) : null), forget_reason: null},
