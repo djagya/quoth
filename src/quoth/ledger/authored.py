@@ -174,7 +174,7 @@ def _live_turn(raw: str) -> str:
     text before the merged delimiter, or the tail after the summary's end marker; "" for a carrier with
     neither (a standalone handoff, or a format not parsed: fail closed), or with a second end marker (one is
     not Hermes's: a summary quoting it, or a forwarded file holding it). Hermes restates a still-running task
-    after the carrier's end marker or as its own row, behind a one-line header, at the time of the compaction:
+    after the carrier's end marker or as its own row, behind a one-line header:
     that is no message of the owner's (the original row, archived, still is), so "" for it. Any other text as it
     is."""
     turn = raw
