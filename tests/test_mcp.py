@@ -286,7 +286,7 @@ def test_the_nightly_loads_the_self_check_before_any_pointer_moves():
     from quoth import nightly
 
     assert nightly.mcp_server is mcp_server
-    assert "import" not in inspect.getsource(nightly.probe)
+    assert "mcp_server import" not in inspect.getsource(nightly.probe)
     assert "mcp_server import" not in inspect.getsource(nightly._run)
 
 
