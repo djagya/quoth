@@ -110,6 +110,7 @@ Every refresh target must be unique; `--resume` only continues the same unfinish
 
 ```bash
 # Browse the memory ledger read-only at http://127.0.0.1:17889 (loopback only, no sign-in; it answers only requests addressed to 127.0.0.1 or localhost).
+# ledger.db is created by any `quoth ledger --ledger ./ledger.db ...` command, e.g. `propose`; Overview health and Ask also need the sidecar (--quoth-socket).
 uv run python -m quoth.control --ledger ./ledger.db
 ```
 
@@ -158,7 +159,7 @@ flowchart LR
 | **Snapshots and bundles** | Immutable snapshots with a manifest, freshness checks, and portable full or scoped bundles. A nightly job builds a successor and switches only when it passes a quality gate. |
 | **Core-memory ledger** | Typed claims with origin and authority, quote-verified against chat history, reviewed by the owner, compiled into a short always-loaded core block. |
 | **Sidecar and Hermes plugin** | One local process owns the model and the stores; a stdlib plugin talks to it over a Unix socket for the core block, recall, review tools and episode search. |
-| **Memory page** | A private, read-only web page over your memory: overview, review queue, core, recall playground. Runs behind Cloudflare Access, or on loopback for development. |
+| **Memory page** | A private, read-only web page over your memory: overview (health and nightly jobs), review, memories, core, and an Ask box that shows what the assistant gets for a question. Runs behind Cloudflare Access, or on loopback for development. |
 
 The full picture, trust boundaries and design reasons: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 

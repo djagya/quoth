@@ -3,6 +3,21 @@
 Notable changes, newest first. Versions follow `version` in `pyproject.toml`; releases are
 the `v*` tags.
 
+## Unreleased
+
+### Memory page
+
+- **Five views.** Overview (with the sidecar's health and the nightly pick and refresh jobs), Review, Memories, Core
+  and Ask. The retrieval lab, Recall and Refresh history are gone, with `control/lab.py`, `lab_suites.py`,
+  `observations.py`, `parity.py`, `quoth.pipeline`, their routes (`--snapshot`, `--model-cache`, `--receipts`,
+  `--lab-state` flags too) and the two lab eval placeholders.
+- **A memory's page** shows what it says (marked as the assistant's summary unless you reviewed it), your own
+  quote, where it came from, last used, and `forget #N` / `#N: new text` ready to copy. Memories open on what was
+  added this week, with a not-reviewed count and filter; core lines link to their memories.
+- **Ask** shows what the assistant gets for a question (one `/v1/evidence` dry run, not logged as its own search)
+  and what it said before. `POST /memory/recall` is replaced by `POST /memory/ask`.
+- A blank request line now gets the 400 page with the strict headers, like every other malformed line.
+
 ## 0.20.5 — the memory panel becomes its own page behind Cloudflare Access
 
 ### Memory page
