@@ -126,6 +126,13 @@ need `quoth sidecar` running (see [HERMES.md](HERMES.md)); the process that runs
 must be allowed to connect to that socket (its owner or group: mode 0660 by default). The
 sidecar holds the model and the snapshot, so this server loads neither.
 
+The socket is a local Unix socket: `--socket` works on macOS and Linux, and the client must
+run on the sidecar's machine. A client on another machine can start the server over ssh, since
+MCP's stdio passes through it (`"command": "ssh", "args": ["<host>", "quoth", "mcp", "--socket"]`).
+The tools are read-only; the socket is not. Any program that may open it, a client's own shell
+included, can call the sidecar's write routes directly, so give socket access only to programs
+you would let change the owner's memory.
+
 **`memory_core`** takes nothing and returns the owner's current core memory as text: the
 short block of accepted memories their assistant loads at the start of every session
 (permissions and boundaries, corrections, then the memories picked for it), each line saying
@@ -154,7 +161,8 @@ searches at once both answer.
 
 A failure is an MCP tool error whose text ends in the sidecar's code, never a path or
 content: `sidecar_unavailable` (the sidecar is not running, or did not answer within 20
-seconds) or `sidecar_outdated` (a sidecar older than these routes).
+seconds), `sidecar_outdated` (a sidecar older than these routes), `invalid_evidence_request`
+(a blank question) or `internal` (an unexpected failure in the sidecar's search).
 
 A search whose notes could not be searched is an answer, not a failure. The sidecar sends
 the memories it found together with its error, and `memory_search` returns both, as the
