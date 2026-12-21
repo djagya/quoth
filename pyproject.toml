@@ -5,7 +5,7 @@ description = "Local evidence memory for a personal AI assistant: immutable vaul
 requires-python = ">=3.13"
 license = "MIT"
 license-files = ["LICENSE"]
-dependencies = ["mcp>=2.2,<3", "numpy>=2.5.5", "pyjwt[crypto]>=2.10.1"]
+dependencies = ["mcp>=2.2,<3", "numpy>=2.5.5", "pyjwt[crypto]>=2.15.1"]
 
 [project.optional-dependencies]
 dense = ["onnxruntime>=1.32.0", "tokenizers>=0.20"]
