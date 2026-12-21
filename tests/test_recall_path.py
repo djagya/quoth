@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import threading
 import time
+import types
 
 import numpy as np
 import pytest
@@ -243,6 +244,24 @@ def test_memory_search_fills_with_word_matches_only_through_a_rare_word(tmp_path
         assert search("Lisbon") == []  # seven: a common word pads nothing
         assert search("Lisbon or Quendorf") == [quendorf]  # a rare name still finds its memory
         assert search("the bakery in Lisbon") == [lisbon[2]]  # the rare word picks it among the common ones
+    finally:
+        app.close()
+
+
+def test_the_owners_searches_are_not_logged_as_the_assistants(tmp_path, state_db, monkeypatch):  # noqa: F811
+    records = []
+    app = _app(tmp_path, state_db, prefetch_log=types.SimpleNamespace(write=records.append, close=lambda: None))
+    try:
+        with app.lock:
+            cid = _accept(app.conn, "Alex keeps the green tea tin on the top shelf.")
+        assert "#%d [preference]" % cid in sidecar.render_view(app, "recall green tea tin")  # /quoth recall
+        lane = types.SimpleNamespace(episodes=types.SimpleNamespace(search=lambda query, k: {"hits": []}))
+        monkeypatch.setattr(app, "assistant_lane", lane)
+        app.episodes_search({"query": "green tea", "dry_run": True})  # the memory page
+        assert records == []
+        app.episodes_search({"query": "green tea", "session_id": "s"})  # the assistant's tool call
+        assert [r["tool"] for r in records] == ["episode_search"]
+        monkeypatch.setattr(app, "assistant_lane", None)
     finally:
         app.close()
 
