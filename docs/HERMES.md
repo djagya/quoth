@@ -550,7 +550,7 @@ query string.
 | POST | `/v1/view` | `{args}` | `{text}` for `/quoth` |
 | POST | `/v1/episodes` | `{query, k?, who?, session_id?}` | `{origin, answer_use, model, hits}` |
 | POST | `/v1/owner-messages` | `{since, until?, limit?, offset?}` or `{locator}` | `{since, until, messages, next_offset}`, or `{messages}` with the one message whole; each message has `cited_by` |
-| POST | `/v1/ledger-view` | `{view, ...}` | `{view}`: `claims`, `claim`, `queue`, `core` or `core_version`, over a separate read-only connection |
+| POST | `/v1/ledger-view` | `{view, ...}` | `{view}`: `claims`, `claim`, `queue`, `core` or `core_version`, over a separate read-only connection; `claim` adds `lookup: {at, days}` with `--prefetch-log` |
 
 Every success is `{"ok": true, ...}`. Every error is `{"ok": false, "error": "<code>"}` with
 a stable code that never contains paths or content.

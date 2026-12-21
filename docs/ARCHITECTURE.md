@@ -42,7 +42,7 @@ flowchart LR
   M --> A
   SC -->|core, evidence dry run| M2["quoth mcp --socket<br/>memory_core · memory_search"]
   M2 --> O["other assistants<br/>(Claude Desktop, Cursor)"]
-  SC -->|ledger-view, prefetch dry run| W["memory page"]
+  SC -->|ledger-view, evidence dry run| W["memory page"]
 ```
 
 1. `quoth ingest` and `quoth embed` index the vault into a development database. The

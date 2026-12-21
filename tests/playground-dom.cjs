@@ -215,7 +215,7 @@ const lastClaimsBody = () => JSON.parse(calls.filter(([p]) => p === '/memory/cla
   assert(find('I keep the kayak in the green shed.', 'blockquote') && find('You wrote this · checked against your chat', 'span'));
   assert(find('Where it came from', 'h3') && find('A message in your chat', 'dd') && find('hermes:tg1:1', 'dd') && find('2026-10-01', 'dd'));
   assert(find('forget #2', 'q') && find('#2: new text', 'q'), 'no copy-ready phrases: ' + text());
-  assert(find('Last looked up', 'dt') && find('The assistant looked it up on 2026-10-20', 'dd'), 'no last lookup: ' + text());
+  assert(find('Last looked up', 'dt') && find('A search by the assistant returned it on 2026-10-20 (the core and automatic recall are not counted)', 'dd'), 'no last lookup: ' + text());
   assert(body.querySelectorAll('.quoth-tell .quoth-copy').length >= 2 && !find('Nevermore.', 'p'));
   noDecisions();
   find('Back to memories').click(); await flush(); assert(find('Memories', 'h2'));
@@ -224,7 +224,7 @@ const lastClaimsBody = () => JSON.parse(calls.filter(([p]) => p === '/memory/cla
   assert(find('#1 (this memory)', 'strong') && find('Earlier and later versions', 'h3'));
   assert(find('Nevermore.', 'p') && find('Replaced by #2', 'p'), 'a replaced memory must say so plainly');
   assert(!find('forget #1', 'q'), 'a replaced memory offers no forget phrase');
-  assert(find('No lookup in the last 30 days', 'dd'), 'a memory never looked up does not say so: ' + text());
+  assert(find('No search by the assistant returned it in the last 30 days (the core and automatic recall are not counted)', 'dd'), 'a memory never looked up does not say so: ' + text());
   assert(find('The full record', 'summary') && find('approved via', 'dd'));
   find('#2 · accepted').click(); await flush(); assert(find('Memory #2', 'h2'));
   find('Back to memories').click(); await flush(); assert(find('Memories', 'h2'));

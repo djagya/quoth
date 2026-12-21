@@ -598,8 +598,8 @@
     if (c.evidence_locator) field(dl, 'Locator', c.evidence_locator);
     field(dl, 'Said', day(c.since || c.valid_from || c.recorded_at));
     field(dl, 'Recorded', day(c.recorded_at));
-    if (out.lookup) field(dl, 'Last looked up', out.lookup.at ? 'The assistant looked it up on ' + day(out.lookup.at)
-      : 'No lookup in the last ' + out.lookup.days + ' days');
+    if (out.lookup) field(dl, 'Last looked up', (out.lookup.at ? 'A search by the assistant returned it on ' + day(out.lookup.at)
+      : 'No search by the assistant returned it in the last ' + out.lookup.days + ' days') + ' (the core and automatic recall are not counted)');
     const change = section(main, 'To change it, say');
     if (c.review_status === 'accepted' && c.current) {
       const forget = node('p', undefined, 'quoth-tell'); say(forget, 'forget #' + c.id); change.append(forget);
