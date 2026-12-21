@@ -406,17 +406,20 @@ def note_core(home: str | None, digest: str) -> None:
         return
 
     def _refresh():
-        try:
+        try:  # the result is recorded before the slot frees, so a call in between sees it
             status = _request_prompt_refresh(home)
+            if status == 0:
+                seen.write_text(digest + "\n", encoding="utf-8")  # recorded only once Hermes took it
+            elif status == EXIT_NO_COMMAND:
+                _client.NOTES.append(UNSUPPORTED)
+        except OSError:
+            status = None
         finally:
             _refreshing.release()
-        if status == 0:
-            seen.write_text(digest + "\n", encoding="utf-8")  # recorded only once Hermes took it
-        elif status == EXIT_NO_COMMAND:
-            _client.NOTES.append(UNSUPPORTED)
+        if status == EXIT_NO_COMMAND:
             logger.warning("quoth: this Hermes has no `sessions refresh-prompts`; running chats keep an old core"
                            " until they restart")
-        else:
+        elif status != 0:
             logger.warning("quoth: Hermes prompt refresh failed; retrying on the next change or check")
 
     spawn_context_thread(_refresh, name="quoth-prompt-refresh").start()
