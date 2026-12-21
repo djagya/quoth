@@ -98,7 +98,7 @@ def test_failed_probe_rolls_back_no_retention(tmp_path):
     assert r['rollback'] == 'restored_previous'
     assert pointer.resolve() == src
     assert Path(r['candidate']).exists()
-    assert r['reasons'] == ['self_check_failed']
+    assert r['reasons'] == ['self_check_failed'] and r['error_class'] == 'RuntimeError'
     assert 'private sentinel' not in Path(r['receipt']).read_text()
 
 
@@ -331,6 +331,23 @@ def test_retention_preserves_f4_current_previous_last_hold_and_foreign(tmp_path)
     assert nightly.retention(tmp_path, pointer, files[1], str(files[2])) == ['nightly-old.db']
     assert all(p.exists() for p in files if p != files[3])
     assert not files[3].with_suffix('.manifest.json').exists()
+
+
+def test_retention_leaves_a_held_targets_lock_in_place(tmp_path):
+    """A retained lock inode serializes every builder of that target (freshness.successor, docs/FRESHNESS.md);
+    unlinking it lets a later process lock a new file while a holder still builds the same target."""
+    import fcntl
+    src, vault, pointer = setup(tmp_path)
+    current, old = tmp_path / 'nightly-current.db', tmp_path / 'nightly-old.db'
+    for db in (current, old):
+        successor(src, db, vault, embedder=FakeEmbedder())
+    replace_pointer(pointer, current)
+    lock = old.with_suffix('.lock')
+    with lock.open('w') as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        inode = lock.stat().st_ino
+        assert nightly.retention(tmp_path, pointer, current, None) == ['nightly-old.db']
+        assert lock.stat().st_ino == inode
 
 
 def test_cli_help_exposes_command(capsys):

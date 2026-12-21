@@ -274,6 +274,31 @@ def test_owner_taps_keep_drop_skip_through_to_the_summary(app, wired, loop):
     assert len(native.bot.sent) == 1  # one message, edited in place
 
 
+def test_a_tap_that_drops_a_core_line_asks_hermes_for_one_refresh(app, wired, loop, monkeypatch, tmp_path):
+    plugin, ctx, native = wired
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    app.core_dir = tmp_path / "core"  # the sidecar publishes the core after a review, as it does when served
+    calls = []
+    monkeypatch.setattr(plugin, "_request_prompt_refresh", lambda h: calls.append(h) or 0)
+    monkeypatch.setattr(plugin, "spawn_context_thread", lambda target, *, name: SimpleNamespace(start=target))
+    _memory(app, "Lives in Quendorf.", "2026-03-01")
+    _memory(app, "Plays the cello.", "2026-11-02", kind="taste")
+    _memory(app, "Drinks green tea.", "2026-12-10", kind="preference")
+    assert _open(ctx) is None
+    (card,) = native.bot.sent
+    assert calls == []  # opening a card changes nothing
+    q = _tap(loop, native, _buttons(card.markup)["Drop"])  # the auto-added line leaves the core
+    assert calls == [str(home)]
+    q = _tap(loop, native, _buttons(q.edits[0].markup)["Skip"])  # no core change: no request
+    assert len(calls) == 1
+    q = _tap(loop, native, _buttons(q.edits[0].markup)["Undo"])  # undoing the skip changes nothing either
+    assert len(calls) == 1
+    q = _tap(loop, native, _buttons(q.edits[0].markup)["Keep"])  # reviewed: the line loses its mark
+    assert len(calls) == 2
+
+
 def test_nothing_to_review_posts_no_card(app, wired):
     _, ctx, native = wired
     assert _open(ctx).startswith("Nothing to review") and native.bot.sent == []

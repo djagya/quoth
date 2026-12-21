@@ -206,8 +206,9 @@ Flags always override these. `--vault` has no default.
 |---|---|
 | `quoth/venv` | the install's interpreter is missing, dangling or cannot import quoth |
 | `quoth/heartbeat` | `$QUOTH_HOME/refresh/heartbeat.json` is missing, not `quoth-heartbeat/v1`, older than 30 hours, or not green |
-| `quoth/sidecar` | no answer on the socket, or evidence not ok, or quote verification off |
+| `quoth/sidecar` | no answer on the socket, or evidence not ok, or quote verification off (WARN when the Hermes plugin runs another version, or its Hermes cannot refresh running chats) |
 | `quoth/review-queue` | the sidecar does not answer (a large or old queue is only WARN) |
+| `quoth/core` | the scheduled core pick is behind, or the published core is stale, missing or unreadable |
 | `quoth/episodes`, `quoth/owner-episodes` | the lane is disabled or red, or the sidecar does not answer |
 
 Exit 0 when no row fails (WARN allowed), 1 when any row fails, 2 on a usage error, 3 with

@@ -206,7 +206,8 @@ class MemoryViews:
             try:
                 payload = None if body is None else json.dumps(body).encode()
                 conn.request(method, route, body=payload,
-                             headers={"Content-Type": "application/json"} if payload else {})
+                             headers={"User-Agent": "quoth-memory-page",
+                                      **({"Content-Type": "application/json"} if payload else {})})
                 response = conn.getresponse()
                 raw = response.read(MAX_SIDECAR_RESPONSE + 1)
                 status = response.status
@@ -428,7 +429,7 @@ class MemoryViews:
         if not isinstance(query, str) or not 1 <= len(query.strip()) <= 2048 or type(k) is not int \
                 or not 1 <= k <= 20:
             raise MemoryViewError(400, "invalid_query")
-        out = self._sidecar("POST", "/v1/episodes", {"query": query, "k": k})
+        out = self._sidecar("POST", "/v1/episodes", {"query": query, "k": k, "dry_run": True})  # the owner's search, not Sera's
         return {"answer_use": out.get("answer_use"),
                 "hits": [{key: h.get(key) for key in ("locator", "timestamp", "score", "text")}
                          for h in out.get("hits", []) if isinstance(h, dict)]}

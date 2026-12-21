@@ -665,6 +665,7 @@ def _run(pointer: Path, vault: Path, staging: Path, receipts: Path, gate_set=Non
         except (Exception, DeadlineReached) as error:
             receipt['outcome'] = 'INCOMPLETE' if isinstance(error, DeadlineReached) else 'FAIL'
             receipt['reasons'] = ['internal_deadline'] if isinstance(error, DeadlineReached) else [stage + '_failed']
+            receipt['error_class'] = type(error).__name__
             if isinstance(error, mcp_server.CheckFailed):  # a tool and a code, never a path
                 receipt['self_check_error'] = {'code': 'probe_tool_error', 'class': error.error}
             if isinstance(error, SuiteGateError):

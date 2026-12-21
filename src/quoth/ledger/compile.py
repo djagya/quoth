@@ -214,7 +214,8 @@ def published_core(core_dir: str | Path | None) -> dict | None:
     if core_dir is None or not (Path(core_dir) / "core.md").exists():
         return None
     target = (Path(core_dir) / "core.md").resolve()
-    return {"source": "published", "file": target.name, "text": target.read_text(encoding="utf-8")}
+    # Bytes: read_text turns "\r\n" into "\n", and the text would no longer hash to the manifest's sha256.
+    return {"source": "published", "file": target.name, "text": target.read_bytes().decode("utf-8")}
 
 
 def core_freshness(conn, core_dir: str | Path, budget_chars: int | None = None,

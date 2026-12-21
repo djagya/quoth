@@ -723,7 +723,7 @@ def test_queue_view_is_a_digest_and_groups_fit_one_message(provider, served):
 
 def test_review_schema_lists_the_guided_review_actions(monkeypatch):
     plugin = _load_plugin(monkeypatch, REPO / "hermes_plugin" / "quoth")
-    schema = plugin.REVIEW_SCHEMA
+    schema = plugin.review_schema("primary")  # the owner's own chat: the decisions too
     props = schema["parameters"]["properties"]
     assert {"digest", "assist", "undo"} <= set(props["action"]["enum"])
     assert "covered" in props["suggestion"]["enum"]
