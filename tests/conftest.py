@@ -81,6 +81,33 @@ def write_vault(root: Path, notes: dict[str, str] = NOTES) -> Path:
     return root
 
 
+# Hermes's compaction markers (agent/context_compressor.py), copied from there.
+SUMMARY_END = "--- END OF CONTEXT SUMMARY — respond to the message below, not the summary above ---"
+MERGED_HEADER = "[PRIOR CONTEXT — for reference only; not a new message]"
+MERGED_DELIMITER = "[END OF PRIOR CONTEXT — COMPACTION SUMMARY BELOW]"
+
+
+def hermes_compact(state_db: Path, message_id: int, layout: str = "summary") -> int:
+    """Hermes compacts while message `message_id` is the live turn (hermes_state_messages.py): it hides that row
+    (active = 0, compacted = 0) and inserts a carrier row holding the summary and the message, with the message's
+    timestamp. `layout`: "summary" (the summary, its end marker, the turn) or "merged" (the turn, the delimiter,
+    the summary). Returns the carrier's id."""
+    import sqlite3
+    db = sqlite3.connect(state_db)
+    session, ts, content = db.execute("SELECT session_id, timestamp, content FROM messages WHERE id = ?",
+                                      (message_id,)).fetchone()
+    summary = "[CONTEXT COMPACTION — REFERENCE ONLY] Earlier, the owner talked about the garden."
+    carrier = (f"{summary}\n{SUMMARY_END}\n\n{content}" if layout == "summary"
+               else f"{MERGED_HEADER}\n{content}\n\n{MERGED_DELIMITER}\n{summary}")
+    db.execute("UPDATE messages SET active = 0, compacted = 0 WHERE id = ?", (message_id,))
+    carrier_id = db.execute("SELECT max(id) FROM messages").fetchone()[0] + 1
+    db.execute("INSERT INTO messages(id, session_id, role, active, compacted, timestamp, content)"
+               " VALUES (?, ?, 'user', 1, 0, ?, ?)", (carrier_id, session, ts, carrier))
+    db.commit()
+    db.close()
+    return carrier_id
+
+
 def gate_set(path: Path, rows: list[dict]) -> Path:
     """Write golden-v1 rows (adding ``lang``) and their eval set v1 conversion.
 

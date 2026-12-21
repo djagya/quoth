@@ -22,7 +22,9 @@ in the calling session or in the message the proposal's `locator` names.
 
 **Quote verification** (`ledger/authored.py`) reads only `role='user'` rows of the calling
 session (Hermes source `telegram`), active or compaction originals, after stripping runtime
-wrappers, reply context, captions and attachments. Turns Hermes injected itself (scheduled
+wrappers, reply context, captions and attachments. A compaction carrier (a row holding the summary and the
+turn it carried) gives the turn after its one end marker, or before its merged delimiter; a carrier with two
+end markers, a message with an image description, and an inlined file give nothing. Turns Hermes injected itself (scheduled
 deliveries, notices, internal notifications) are never authored. The quote (8 to 500
 characters) must appear in the authored text after NFC and whitespace normalization. The
 claim's locator is `hermes:<session_id>:<message_id>`.
@@ -101,8 +103,9 @@ only when it names the first in `supersedes`; otherwise it waits for review (bel
 ### The same fact again
 
 `propose` looks a proposal up once, among all claims with the same words (case, whitespace and
-final punctuation folded) or a quote that overlaps its quote (five words in a row, or every word of
-the shorter quote; case and punctuation folded; any source), whatever their status:
+final punctuation folded) or a quote that overlaps its quote (every word of the shorter quote, or five
+words in a row that make up 60% of the shorter quote's words, or eight words in a row; case and punctuation
+folded; any source), whatever their status:
 
 - **The same words as a current claim, or as a live value dated the same day** (live: a pending
   current claim, or an accepted value the owner has not forgotten, followed through the owner's
@@ -113,7 +116,7 @@ the shorter quote; case and punctuation folded; any source), whatever their stat
   backfilled morning page saying again what a later chat said): still `noop_duplicate`, and the
   claim's dates, its review status and which value is current stay exactly as they were. One
   `restated` event on the claim records the earlier date, the proposal's `evidence_locator` and its
-  origin; the reply carries `restated` (that date). It takes what an auto-add takes: an
+  origin; the reply carries `restated` (that date), and the sidecar publishes the core again. It takes what an auto-add takes: an
   `owner_statement`, or an `owner_note` whose quote was verified, and words, a quote and a source with
   no history but live values (below). Anything else (an inference, an import, an unverified note, a
   note of the explicit recall tier in the sidecar, the same or a later date, words the owner dropped
@@ -131,7 +134,8 @@ the shorter quote; case and punctuation folded; any source), whatever their stat
   compacted the chat, a message sent again, a note and a message saying it alike): stored, pending
   (`same_quote`); it expires no pending proposal. The owner tells whether it is the same fact.
 - **Words, a quote or a source with any other history** (a claim with the same words, an
-  overlapping quote or the same source (`evidence_locator`), is not a live value: rejected, expired, forgotten, or a wording an owner's edit
+  overlapping quote or the same source (`evidence_locator`: any row of the same message, below), is not a
+  live value: rejected, expired, forgotten, or a wording an owner's edit
   replaced, whether or not the edit still stands; any words, any subject): the proposal is stored
   but stays pending (`auto_refused` = `has_history`). Auto adds only when nothing about these
   words, quote or source has a history other than a live value; anything else waits for review,
@@ -232,10 +236,15 @@ makes it fail), with no completed assistant reply after it. What that message mu
 | `edit`, `forget`, `undo_auto` | a quote of 8 to 500 characters from the message, or a short whole reply (an assent for edit, an undo word for undo_auto) |
 
 Assent, drop, negation and undo words are listed in `ledger/authored.py` (English and
-Russian). Two turn boundaries fail closed: an assistant text row written in the middle of a
-turn makes later decisions in that turn stale, and a compaction in the middle of a turn
-re-inserts the owner's row under a new id, so an `undo` afterwards cannot reach decisions
-made before it.
+Russian). An assistant text row written in the middle of a turn makes later decisions in that turn
+stale (fail closed).
+
+**One message, many rows.** Hermes keeps a message's timestamp when it compacts: it hides the row and
+carries the message into a new one, and it can keep copies. A message is its timestamp and the owner's words
+(`authored.message_copies`, hidden rows included: a copy only names the message, it grants nothing). Every
+row of a message counts as one: a proposal's source (`has_history`, `same_source`), `cited_by`, an approval's
+decisions and its cap, and `undo`, which reaches the message right before it (the previous one with other
+words or another time). Nothing is stored for this, so a claim citing any copy keeps its links.
 
 **Presort assist** (`action=assist`, read-only): near-duplicate clusters among pending and
 accepted claims (BGE-M3 cosine ≥ 0.85) and, per claim, its top vault hit (locator, score,

@@ -28,7 +28,7 @@ from quoth.ledger.compile import compile_core
 from quoth.control.memory import MemoryViews
 from quoth.refresh import sha
 from quoth.serving import ServingSnapshot
-from conftest import write_vault
+from conftest import hermes_compact, write_vault
 from test_sidecar import REPO, _load_plugin
 
 NOW = "2026-12-14T09:00:00.000Z"
@@ -1612,6 +1612,44 @@ def test_a_forgotten_memory_does_not_come_back_unreviewed_from_a_copy_of_its_mes
         "hermes:tg3:201": [copy["claim"]["id"]], "hermes:tg4:202": [copy["claim"]["id"]]}
     whole = app.owner_messages({"locator": "hermes:tg4:202"})["messages"][0]
     assert [c["id"] for c in whole["cited_by"]] == [copy["claim"]["id"]]
+
+
+BERLIN = ("[Ari] I moved to a flat in Berlin last spring. The balcony faces the old canal and gets sun all "
+          "afternoon.")
+
+
+@pytest.mark.parametrize("layout", ["summary", "merged"])
+def test_a_carrier_holds_the_owners_words_and_the_history_of_the_message_it_carries(app, layout):
+    # Forget a memory from a message; Hermes compacts, hiding that row and carrying the message into a new one.
+    _add_rows(app, [(201, "tg3", DAY0 + 10, BERLIN)], sessions=("tg3",))
+    first = _propose(app, text="Ari lives in Berlin.", quote="I moved to a flat in Berlin",
+                     locator="hermes:tg3:201", auto=True)
+    core.forget(app.conn, first["claim"]["id"], "wrong")
+    carrier = f"hermes:tg3:{hermes_compact(app.state_db, 201, layout)}"
+    # The carrier is the message's one visible copy, and the owner's words are read from it (main refused it) ...
+    assert [(m["locator"], m["text"]) for m in app.owner_messages(DAY)["messages"]] == [(carrier, BERLIN[6:])]
+    # ... and it is the same message: another sentence of it waits for review.
+    again = _propose(app, text="Ari's home gets afternoon sun.", quote="gets sun all afternoon", locator=carrier,
+                     auto=True)
+    assert not again["auto_accepted"] and again["auto_refused"] == "has_history"
+
+
+def test_a_claim_citing_the_newest_copy_keeps_cited_by_and_has_history(app):
+    # Main's `find_authored` cites a message's newest copy; every copy shows that claim, and another copy sees
+    # its history, with nothing stored to map one copy to another.
+    _add_rows(app, [(201, "tg3", DAY0 + 10, BERLIN), (202, "tg3", DAY0 + 10, BERLIN)], sessions=("tg3",))
+    with app.lock:
+        old = core.propose(app.conn, text="Ari lives in Berlin.", kind="identity", origin="owner_statement",
+                           proposer="foreground", evidence_quote="I moved to a flat in Berlin",
+                           evidence_locator="hermes:tg3:202", verifier=StateDbVerifier(app.state_db),
+                           auto=True)["claim"]["id"]
+    listed = app.owner_messages(DAY)["messages"]
+    assert {m["locator"]: [c["id"] for c in m["cited_by"]] for m in listed} == {
+        "hermes:tg3:201": [old], "hermes:tg3:202": [old]}
+    core.forget(app.conn, old, "wrong")
+    again = _propose(app, text="Ari's home gets afternoon sun.", quote="gets sun all afternoon",
+                     locator="hermes:tg3:201", auto=True)
+    assert not again["auto_accepted"] and again["auto_refused"] == "has_history"
 
 
 def test_a_page_reads_no_content_to_sort_and_reaches_messages_through_the_session_index(app, monkeypatch):

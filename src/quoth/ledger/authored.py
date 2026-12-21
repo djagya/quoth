@@ -12,7 +12,6 @@ import json
 import re
 import sqlite3
 import unicodedata
-from collections.abc import Iterable
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -73,8 +72,6 @@ _SUMMARY_END = "--- END OF CONTEXT SUMMARY — respond to the message below, not
 _MERGED_DELIMITER = "[END OF PRIOR CONTEXT — COMPACTION SUMMARY BELOW]"
 _REPLAY_HEADER = "[STILL IN PROGRESS"
 _MERGED_HEADER = "[PRIOR CONTEXT — for reference only; not a new message]"
-# The end of the gateway's note on an image it described (gateway/run_inbound.py): its last line names the file.
-_IMAGE_NOTE_END = re.compile(r"image_url: [^\n\]]*\]")
 
 MIN_QUOTE_CHARS = 8
 MAX_QUOTE_CHARS = 500
@@ -174,8 +171,9 @@ def _transport_text(text: str) -> str:
 
 def _live_turn(raw: str) -> str:
     """The user turn a compaction carrier holds, read as Hermes's `split_user_originated_turn` reads it: the
-    text before the merged delimiter, or the tail after the summary's last end marker; "" for a carrier with
-    neither (a standalone handoff, or a format not parsed: fail closed). Hermes restates a still-running task
+    text before the merged delimiter, or the tail after the summary's end marker; "" for a carrier with
+    neither (a standalone handoff, or a format not parsed: fail closed), or with a second end marker (one is
+    not Hermes's: a summary quoting it, or a forwarded file holding it). Hermes restates a still-running task
     after the carrier's end marker or as its own row, behind a one-line header; the task under it is a fresh
     inbound row, so the header goes and `_authored_payload` reads it. Any other text as it is."""
     turn = raw
@@ -185,7 +183,7 @@ def _live_turn(raw: str) -> str:
             prior = prior.strip()
             turn = prior[len(_MERGED_HEADER):].strip() if prior.startswith(_MERGED_HEADER) else prior
     elif raw.startswith(_SUMMARY_PREFIXES):
-        turn = raw.rpartition(_SUMMARY_END)[2].strip()
+        turn = raw.partition(_SUMMARY_END)[2].strip() if raw.count(_SUMMARY_END) == 1 else ""
     if turn.startswith(_REPLAY_HEADER):
         return turn.partition("]\n")[2].strip()
     return turn
@@ -255,16 +253,10 @@ def _authored_payload(text: str) -> tuple[str, str | None]:
             return "[non-text attachment]", reply_context
         return "\n\n".join(authored_parts), reply_context
 
-    # Machine-generated image descriptions are context, never owner-authored evidence. The owner's caption is
-    # the tail after the last description note, opened by a sender tag; without one, fail closed.
+    # Machine-generated image descriptions are context, never owner-authored
+    # evidence. There is no durable historical boundary after these captions.
     if re.search(r"\[The user sent (?:an image|images|multiple images)", raw):
-        last = None
-        for last in _IMAGE_NOTE_END.finditer(raw):
-            pass
-        caption = last and re.fullmatch(r"\n\n" + SENDER_TAG + r"[ \t]*(\S.*)", raw[last.end():], re.S)
-        if not caption:
-            return "", reply_context
-        raw = caption[1]
+        return "", reply_context
 
     if raw.startswith("[The user sent"):
         if "[Content of " in raw:
@@ -347,7 +339,7 @@ def authored_text(state_db: str | Path, session_id: str, message_id: int) -> str
 
 def _authored(content: str | None, source: str) -> str | None:
     """The owner-authored payload of a user message's `content` from a session of `source`: the owner's own text,
-    the tail after the last machine block (a compaction carrier, an image description), as listed and quoted."""
+    the turn a compaction carrier holds, as listed and quoted."""
     try:
         text = _live_turn(_transport_text(_clean_text(content)))
         if _synthetic_reason(text, source) is not None:
@@ -395,28 +387,36 @@ def message_time(state_db: str | Path, locator: str) -> str | None:
     return _utc(row[0]) if row and row[0] else None
 
 
-def canonical_locators(state_db: str | Path, locators: Iterable[str]) -> dict[str, str]:
-    """Each locator mapped to the lowest-id visible row with its timestamp and content (a compaction kept the
-    message twice), so a message has one source however many copies state.db lists; a locator that is no
-    eligible message maps to itself."""
-    out = {loc: loc for loc in locators}
+def _key(db: sqlite3.Connection, session_id: str, message_id: int) -> tuple[float, str] | None:
+    """A message's identity: (timestamp, owner-authored text), which Hermes keeps when it compacts or carries a
+    message into another row. Read even from a row Hermes hid: identity grants no authority."""
+    row = db.execute("SELECT m.content, s.source, m.timestamp FROM messages m JOIN sessions s ON s.id = m.session_id"
+                     " WHERE m.id = ? AND m.session_id = ? AND m.role = 'user'" + not_injected_sql(db),
+                     (message_id, session_id)).fetchone()
+    text = row and _authored(row[0], str(row[1]))
+    return (row[2], text) if text else None
+
+
+def message_copies(state_db: str | Path, locator: str) -> list[str]:
+    """The locators of every row holding the message at `locator` (its `_key`: a compaction kept or carried it,
+    hidden rows included), `locator` first; [locator] for anything else (a note, a tap, no owner's message)."""
+    match = LOCATOR_RE.fullmatch(locator or "")
+    if match is None:
+        return [locator]
     try:
         db = sqlite3.connect(f"file:{Path(state_db).resolve()}?mode=ro", uri=True)
         try:
-            for loc in out:
-                match = LOCATOR_RE.fullmatch(loc)
-                row = match and _user_message(db, match["session"], int(match["message"]))
-                first = row and db.execute(  # the bare session_id comes with the row MIN(id) picks
-                    "SELECT m.session_id, MIN(m.id) FROM sessions s CROSS JOIN messages m ON m.session_id = s.id"
-                    " WHERE m.role = 'user' AND (m.active = 1 OR m.compacted = 1) AND m.timestamp = ?"
-                    " AND m.content = ?" + not_injected_sql(db), (row[1], row[0])).fetchone()
-                if first and first[1] is not None:
-                    out[loc] = f"hermes:{first[0]}:{first[1]}"
+            key = _key(db, match["session"], int(match["message"]))
+            rows = db.execute(  # sessions first: SQLite reaches messages through a (session_id, timestamp) index
+                "SELECT m.id, m.session_id, m.content, s.source FROM sessions s CROSS JOIN messages m"
+                " ON m.session_id = s.id WHERE m.role = 'user' AND m.timestamp = ?" + not_injected_sql(db),
+                key[:1]).fetchall() if key else []
         finally:
             db.close()
     except sqlite3.Error:
-        pass
-    return out
+        return [locator]
+    return [locator, *(f"hermes:{sid}:{mid}" for mid, sid, content, source in rows
+                       if f"hermes:{sid}:{mid}" != locator and _authored(content, str(source)) == key[1])]
 
 
 def _utc(ts: float) -> str:
@@ -697,22 +697,23 @@ def approval(state_db: str | Path, session_id: str, quote: str, mode: str = "fre
 
 
 def previous_authored(state_db: str | Path, locator: str, scan: int = 20) -> str | None:
-    """Locator of the owner's authored message right before `locator` in the same session."""
+    """Locator of the owner's message right before `locator` in the same session: the newest earlier row with
+    other words or another time (`_key`), so a copy of `locator` itself is skipped."""
     match = LOCATOR_RE.fullmatch(locator or "")
     if match is None:
         return None
     try:
         db = sqlite3.connect(f"file:{Path(state_db).resolve()}?mode=ro", uri=True)
         try:
-            ids = [r[0] for r in db.execute(
-                "SELECT id FROM messages WHERE session_id = ? AND role = 'user' AND id < ?"
-                " AND (active = 1 OR compacted = 1) ORDER BY id DESC LIMIT ?",
-                (match["session"], int(match["message"]), scan))]
+            own = _key(db, match["session"], int(match["message"]))
+            for (message_id,) in db.execute(
+                    "SELECT id FROM messages WHERE session_id = ? AND role = 'user' AND id < ?"
+                    " AND (active = 1 OR compacted = 1) ORDER BY id DESC LIMIT ?",
+                    (match["session"], int(match["message"]), scan)).fetchall():
+                if _key(db, match["session"], message_id) not in (None, own):
+                    return f"hermes:{match['session']}:{message_id}"
         finally:
             db.close()
-        for message_id in ids:
-            if authored_text(state_db, match["session"], message_id) is not None:
-                return f"hermes:{match['session']}:{message_id}"
     except sqlite3.Error:
         return None
     return None

@@ -223,10 +223,11 @@ def propose(conn: sqlite3.Connection, *, text: str, kind: str, origin: str, prop
             evidence_locator: str | None = None, confidence: float | None = None,
             subject_key: str | None = None, supersedes: int | None = None,
             verifier: Verifier | None = None, valid_from: str | None = None, auto: bool = False,
-            now: str | None = None, restate: bool = True) -> dict:
+            now: str | None = None, restate: bool = True, copies: Iterable[str] = ()) -> dict:
     """Record a claim after write-time reconcile: pending, or with `auto` accepted at once, unreviewed.
 
-    `valid_from` is when the fact became true (a date or an ISO time; default: when it was
+    `copies` are the other locators of the message `evidence_locator` names (`authored.message_copies`): one
+    source for `_identity`. `valid_from` is when the fact became true (a date or an ISO time; default: when it was
     proposed, the time the words were recorded). The claim joins a subject: its `subject_key`, or with `supersedes` the subject
     of that claim. Which accepted value of a subject is current, and which are past, follows
     from their dates (`_settle`): an older-dated claim never replaces a newer one, unless it names it in `supersedes`.
@@ -270,8 +271,8 @@ def propose(conn: sqlite3.Connection, *, text: str, kind: str, origin: str, prop
     elif auto:
         raise LedgerRejected("auto_needs_owner_words")  # inferences and imports always wait
     with _tx(conn):
-        same, refused = _identity(conn, normalize(text), evidence_quote, evidence_locator, valid_from, subject_key,
-                                  supersedes)
+        same, refused = _identity(conn, normalize(text), evidence_quote, {evidence_locator, *copies} - {None},
+                                  valid_from, subject_key, supersedes)
         if same is not None:  # a restatement takes what an auto-add takes: verified words without a history
             restated = _restate(conn, same, valid_from or now, evidence_locator, proposer, now, origin,
                                 restate and verified and refused is None)
@@ -549,8 +550,8 @@ def quotes_overlap(a: str | None, b: str | None) -> bool:
     return best == short or best >= QUOTE_RUN and (best >= QUOTE_SHARE * short or best >= QUOTE_LONG)
 
 
-def _identity(conn, key, quote, locator, valid_from, subject_key, supersedes) -> tuple[sqlite3.Row | None, str | None]:
-    """What a proposal (normalized words `key`, `quote` from source `locator`) repeats, in one lookup over all claims:
+def _identity(conn, key, quote, sources, valid_from, subject_key, supersedes) -> tuple[sqlite3.Row | None, str | None]:
+    """What a proposal (normalized words `key`, `quote` from `sources`, the locators of one message) repeats, in one lookup over all claims:
     (live claim, None) is a no-op that may restate its date, (live claim, "has_history") one that may not;
     (None, reason) stays pending (docs/LEDGER.md, "The same fact again"):
     "has_history" when these words, this source, or words its quote overlaps (`quotes_overlap`: any source, any
@@ -564,7 +565,7 @@ def _identity(conn, key, quote, locator, valid_from, subject_key, supersedes) ->
     same = None
     for match in rows:
         same_words, same_quote = normalize(match["text"]) == key, quotes_overlap(quote, match["evidence_quote"])
-        if not (same_words or same_quote or locator and match["evidence_locator"] == locator):
+        if not (same_words or same_quote or match["evidence_locator"] in sources):
             continue
         row = match
         while (edit := by_id.get(row["superseded_by"])) and edit["supersedes"] == row["id"] \
@@ -580,8 +581,8 @@ def _identity(conn, key, quote, locator, valid_from, subject_key, supersedes) ->
     if removed or overlap:
         return None, "has_history" if removed else "same_quote"  # the owner decides, or tells which
     if supersedes is None and subject_key and valid_from and any(
-            r["live"] and r["evidence_locator"] == locator and r["subject_key"] == subject_key
-            and _day(r["valid_from"]) == _day(valid_from) for r in rows if locator):
+            r["live"] and r["evidence_locator"] in sources and r["subject_key"] == subject_key
+            and _day(r["valid_from"]) == _day(valid_from) for r in rows):
         return None, "same_source"  # a second value or a rewording: the owner tells which
     return None, None
 
@@ -1090,22 +1091,28 @@ DECISION_EVENTS = ("accepted", "rejected", "reviewed", "forgotten", "auto_accept
 UNDOABLE_EVENTS = ("accepted", "rejected", "reviewed")
 
 
-def batch_decisions(conn, batch: str) -> list[tuple[int, str]]:
-    """(claim_id, event) of the decisions made under `batch` since it was last undone, newest first."""
+def _in(batches) -> str:
+    return f"IN ({','.join('?' * len(batches))})"
+
+
+def batch_decisions(conn, *batches: str) -> list[tuple[int, str]]:
+    """(claim_id, event) of the decisions made under `batches` (the locators of one approving message, its
+    copies) since it was last undone, newest first."""
     since = conn.execute(
         "SELECT coalesce(max(id), 0) FROM ledger_events WHERE action = 'review_undone'"
-        " AND json_extract(detail, '$.undo_of') = ?", (batch,)).fetchone()[0]
+        f" AND json_extract(detail, '$.undo_of') {_in(batches)}", batches).fetchone()[0]
     return [(r[0], r[1]) for r in conn.execute(
         f"SELECT claim_id, action FROM ledger_events WHERE action IN {DECISION_EVENTS}"
-        " AND id > ? AND json_extract(detail, '$.batch') = ? ORDER BY id DESC", (since, batch))]
+        f" AND id > ? AND json_extract(detail, '$.batch') {_in(batches)} ORDER BY id DESC", (since, *batches))]
 
 
-def batch_used(conn, batch: str) -> dict:
-    """How an approving message has been used: decisions recorded under it, and whether undone."""
+def batch_used(conn, *batches: str) -> dict:
+    """How an approving message (`batches`: its locators, one per copy) has been used: decisions recorded under
+    it, and whether undone."""
     total = conn.execute(f"SELECT count(*) FROM ledger_events WHERE action IN {DECISION_EVENTS}"
-                         " AND json_extract(detail, '$.batch') = ?", (batch,)).fetchone()[0]
+                         f" AND json_extract(detail, '$.batch') {_in(batches)}", batches).fetchone()[0]
     undone = conn.execute("SELECT 1 FROM ledger_events WHERE action = 'review_undone'"
-                          " AND json_extract(detail, '$.undo_of') = ? LIMIT 1", (batch,)).fetchone()
+                          f" AND json_extract(detail, '$.undo_of') {_in(batches)} LIMIT 1", batches).fetchone()
     return {"decisions": total, "undone": undone is not None}
 
 
@@ -1113,9 +1120,9 @@ def _via(via):
     return {"via": via} if via else {}
 
 
-def undo_batch(conn, batch: str, *, actor: str = "owner", via: str | None = None,
+def undo_batch(conn, batch: str, *copies: str, actor: str = "owner", via: str | None = None,
                now: str | None = None) -> dict:
-    """Revert the decisions made under one approving message (`batch`) as new ledger events.
+    """Revert the decisions made under one approving message (`batch`, and its `copies`) as new ledger events.
 
     Rejected and accepted claims return to pending (and what an accept retired comes back);
     a claim an edit created is rejected and the claim it replaced returns to review. A claim
@@ -1127,7 +1134,7 @@ def undo_batch(conn, batch: str, *, actor: str = "owner", via: str | None = None
     now = now or _now()
     results, errors = [], []
     with _tx(conn):
-        decisions = batch_decisions(conn, batch) if batch else []
+        decisions = batch_decisions(conn, batch, *copies) if batch else []
         if not decisions:
             raise LedgerRejected("nothing_to_undo")
         if any(event not in UNDOABLE_EVENTS for _, event in decisions):

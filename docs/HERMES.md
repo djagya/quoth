@@ -201,17 +201,17 @@ a day after `since`), `limit` (1–50, default 20), `offset` (a position in the 
 written in that range, oldest first, read from Hermes `state.db` with the quote check's rules:
 `{since, until, messages, next_offset}`, each message `{locator, timestamp, text}` (the
 authored text, cut at 4,000 characters, `truncated` when cut). Runtime, injected and
-synthetic turns never appear; short messages and the same words said at another time do, at once. Each
-message is listed once: copies a compaction kept (one timestamp, the same words) are one message, the lowest
-id, and `offset` counts the range's rows, copies included. A quote copied from a
+synthetic turns never appear; short messages and the same words said at another time do, at once. A copy
+of a message (one timestamp, the same words: a compaction kept it) is listed as it is, and `offset` counts
+the range's rows. A quote copied from a
 message's text with its `locator` passes `propose_claim`'s check. With `locator` alone
 (`hermes:<session>:<message>`) it returns that one owner's message whole, never cut:
 `{messages: [{locator, timestamp, text, truncated: false, cited_by}]}`, redacted as the list is
 (`404 message_not_found` when the locator is not an owner's message the list would show, nor a
 copy of one: a copy's locator reads the same message); a long
 message (a voice-note transcript) is read in full this way. Each message, listed or read whole, has
-`cited_by`: the memories already taken from it, those claims that cite its locator as their evidence (in a listing: or a copy's on the same page, a message
-of the same timestamp and words) and still stand: pending, or accepted as the current value or a past one (`{id, text, kind,
+`cited_by`: the memories already taken from it, those claims that cite its locator, or any copy's (a row of the same timestamp and words, one Hermes hid
+included), as their evidence and still stand: pending, or accepted as the current value or a past one (`{id, text, kind,
 review_status}`; none rejected, expired, forgotten or reworded away). Propose only facts not there; never
 reword a listed fact (into another language either); use `supersedes` only when the owner's words correct or
 update a listed fact (`supersedes` needs a current one). Needs `state.db`

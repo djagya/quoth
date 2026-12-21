@@ -3,6 +3,28 @@
 Notable changes, newest first. Versions follow `version` in `pyproject.toml`; releases are
 the `v*` tags.
 
+## Unreleased
+
+### Upgrade
+
+- **Ledger migration 0006 is one way.** It drops the use counts (`use_count`, `last_used_at`) and `scope`; no
+  earlier release opens the ledger again. Back up `ledger.db` first (`sqlite3 ledger.db ".backup
+  ledger-<date>.db"`, or a file copy while quoth is stopped).
+
+### Memory
+
+- **The core orders consent first**, then by kind and id; nothing counts uses any more. Consent and boundary
+  memories are never added without the owner's review, and the nightly pick refuses them (they are in every core).
+- **Overlapping quotes wait for review.** A proposal whose quote overlaps a live claim's quote (`same_quote`) is
+  stored pending, never auto-added.
+- **One message, however many rows Hermes keeps.** A message is its timestamp and the owner's words: the copies a
+  compaction kept or carried (a row Hermes hid included) share history, `cited_by`, an approval's cap and
+  `undo`. A compaction carrier now yields the turn it holds; a carrier with two end markers yields nothing.
+
+### Removed
+
+- **`quoth ledger expire`.**
+
 ## 0.20.5 — the memory panel becomes its own page behind Cloudflare Access
 
 ### Memory page

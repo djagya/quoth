@@ -60,7 +60,7 @@ import numpy as np
 
 from . import __version__, paths
 from .ledger import core as ledger
-from .ledger.authored import (StateDbVerifier, approval, canonical_locators, find_authored, is_assent, is_undo,
+from .ledger.authored import (StateDbVerifier, approval, find_authored, is_assent, is_undo, message_copies,
                               message_time, owner_message, owner_messages, previous_authored)
 from .claim_index import ClaimIndex
 from .episodes import MAX_QUERY
@@ -1141,7 +1141,7 @@ class Quoth:
             locator, origin = None, "assistant_proposal"
         # The source is checked by its field: a note against the snapshot, a message in state.db.
         # When the fact became true: as given, else when the cited note or message was written.
-        valid_from, refused, restate = _opt_str(body, "valid_from"), None, True
+        valid_from, refused, restate, copies = _opt_str(body, "valid_from"), None, True, ()
         if origin == "owner_note":
             note = self._note_quote(locator, quote)
             restate = not (note and note["explicit"])  # a private note's words never date a memory unreviewed
@@ -1154,13 +1154,13 @@ class Quoth:
         else:
             verifier = StateDbVerifier(self.state_db) if self.state_db else None
             if locator and self.state_db:
-                locator = canonical_locators(self.state_db, [locator])[locator]  # one source for every copy
-            if locator and self.state_db and not valid_from:
-                valid_from = message_time(self.state_db, locator)
+                copies = message_copies(self.state_db, locator)[1:]  # one message, however many rows hold it
+                valid_from = valid_from or message_time(self.state_db, locator)
         with self.lock:
             result = ledger.propose(
                 self.conn, origin=origin, reason=reason, evidence_quote=quote or None,
-                evidence_locator=locator, verifier=verifier, valid_from=valid_from, restate=restate, **fields)
+                evidence_locator=locator, verifier=verifier, valid_from=valid_from, restate=restate, copies=copies,
+                **fields)
         refused = result.get("auto_refused", refused)
         out = {"decision": result["decision"], "auto_accepted": result["auto_accepted"],
                "claim": _claim_view(result["claim"]), "closest": result["closest"],
@@ -1270,8 +1270,9 @@ class Quoth:
             # Undo what the owner's message right before this "undo" decided, nothing older; a
             # tap's undo names the earlier tap of the same card.
             target = target if tap is not None else previous_authored(self.state_db, locator)
+            batches = message_copies(self.state_db, target) if target else []  # a tap is its own copy
             with self.lock:
-                out = ledger.undo_batch(self.conn, target, via=locator) if target else None
+                out = ledger.undo_batch(self.conn, *batches, via=locator) if target else None
             if out is None:
                 raise SidecarError("nothing_to_undo")
             # Reverted accepts and reviews, and dropped auto-added claims back in memory, leave
@@ -1280,8 +1281,9 @@ class Quoth:
             reply = {"action": action, "approval_locator": locator, **out, "core_stale": stale}
             return self._with_core(reply, stale)
         note = f"approved via {locator}" + (f": {note_extra}" if note_extra else "")
+        copies = message_copies(self.state_db, locator)  # the approval and the cap span every copy of the message
         with self.lock:
-            used = ledger.batch_used(self.conn, locator)
+            used = ledger.batch_used(self.conn, *copies)
             if used["undone"]:
                 raise SidecarError("approval_spent")  # what was undone is not re-applied on the same words
             if tap is not None and used["decisions"]:
@@ -1522,7 +1524,7 @@ class Quoth:
         times, UTC; `until` defaults to a day after `since`), oldest first, a page at a time, read
         from state.db with the quote check's rules (`authored.owner_messages`): each locator with
         a quote from its text passes `propose_claim`'s quote check. With `locator`, that one message, whole.
-        Each message lists the claims already taken from it, or from a copy of it on the page, that still stand (`cited_by`)."""
+        Each message lists the claims already taken from it, or from any copy of it, that still stand (`cited_by`)."""
         if self.state_db is None:
             raise SidecarError("state_db_unconfigured", 503)
         if locator := _opt_str(body, "locator"):  # an empty one is no locator: the date range
@@ -1540,13 +1542,13 @@ class Quoth:
                 **result, "messages": self._cited(result["messages"])}
 
     def _cited(self, messages: list[dict]) -> list[dict]:
-        """Each message with `cited_by`: the claims taken from it, or from a copy of it (the same timestamp and
-        words: a compaction kept it twice), that still stand: pending, or accepted current or past (one ledger
-        query for the page), oldest first."""
-        canon = canonical_locators(self.state_db, [m["locator"] for m in messages])  # claims cite the lowest copy
+        """Each message with `cited_by`: the claims taken from it or from any copy of it (`message_copies`) that
+        still stand: pending, or accepted current or past (one ledger query for the page), oldest first."""
+        copies = {m["locator"]: message_copies(self.state_db, m["locator"]) for m in messages}
         with self.lock:
-            cited = ledger.cited_by(self.conn, canon.values())
-        return [m | {"cited_by": cited[canon[m["locator"]]]} for m in messages]
+            cited = ledger.cited_by(self.conn, [loc for locs in copies.values() for loc in locs])
+        return [m | {"cited_by": sorted({c["id"]: c for loc in copies[m["locator"]] for c in cited[loc]}.values(),
+                                        key=lambda c: c["id"])} for m in messages]
 
     def _submit_lanes(self, query: str, session_id: str, k_candidates: int = 0) -> list:
         return [(lane, lane.submit(query, session_id, k_candidates)) for lane in self._lanes()]
