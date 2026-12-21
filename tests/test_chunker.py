@@ -1,4 +1,4 @@
-from quoth.chunker import OVERLAP, WINDOW, chunk_markdown, parse_frontmatter
+from quoth.chunker import OVERLAP, WINDOW, chunk_markdown, note_text, parse_frontmatter
 
 
 def test_frontmatter_metadata_not_in_chunks():
@@ -157,3 +157,18 @@ def test_encoded_data_is_not_a_chunk_and_not_embedded():
     prose = "这是一个很长的中文段落，没有空格。" * 100            # CJK prose is not data
     _, chunks = chunk_markdown(prose)
     assert chunks and "".join(c.text for c in chunks).count("中文") >= 100
+
+
+def test_note_text_rebuilds_the_note_across_chunks_and_split_lines():
+    # A note's quote is checked against the whole note: a passage two chunks split, or a line cut in pieces,
+    # reads whole again.
+    lines = [f"Line {i} says the owner keeps kayak number {i} at the lake house near the pier." for i in range(40)]
+    long = " ".join(f"Sentence {i} of the long line tells about the garden." for i in range(60))
+    body = "\n".join(lines[:20] + [long] + lines[20:])
+    _, chunks = chunk_markdown(body + "\n")
+    rows = [(c.line_start, c.line_end, c.text) for c in chunks]
+    assert sum(c.line_start == c.line_end == 21 for c in chunks) > 1  # the long line is in pieces
+    assert note_text(rows) == body
+    across = "near the pier.\nSentence 0 of the long line"  # the end of line 20 and the start of line 21
+    assert not any(across in c.text for c in chunks) and across in note_text(rows)
+    assert note_text(rows[2:]).startswith("Sentence")  # lines no chunk holds are left out

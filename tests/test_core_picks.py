@@ -157,6 +157,18 @@ def test_pick_refuses_bad_ids_one_by_one_and_stores_the_rest(ledger):
         assert err.value.code == code
 
 
+def test_pick_refuses_a_permission_the_owner_has_not_reviewed(ledger):
+    # D-2410 a: permissions are never auto-picked. Propose already keeps consent pending; an
+    # auto-added one (an older release) is refused by its own code, a reviewed one is in by itself.
+    unreviewed = _reviewed(ledger, "May order groceries without asking.", "consent")
+    ledger.execute("UPDATE claims SET auto_accepted = 1, reviewed_at = NULL WHERE id = ?", (unreviewed,))
+    reviewed = _reviewed(ledger, "May book trains without asking.", "consent")
+    out = _pick(ledger, [unreviewed, reviewed])
+    assert out["refused"] == [{"id": unreviewed, "error": "consent_unreviewed"},
+                              {"id": reviewed, "error": "always_in"}]
+    assert compile_core(ledger)["claim_ids"] == [reviewed]
+
+
 def test_core_input_pages_the_pickable_claims_with_a_total_and_the_stamp(ledger):
     _reviewed(ledger, "May book trains without asking.", "consent")
     _reviewed(ledger, "Is not a vegetarian.", "correction")

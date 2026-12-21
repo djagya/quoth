@@ -7,7 +7,7 @@ import unicodedata
 import pytest
 
 from quoth.ledger import core
-from quoth.ledger.authored import StateDbVerifier, authored_text
+from quoth.ledger.authored import StateDbVerifier, _authored, authored_text
 from quoth.ledger.compile import HEADER, compile_core, publish_core
 
 T0 = "2026-10-01T09:00:00.000Z"
@@ -105,6 +105,34 @@ def test_verifier_accepts_only_owner_authored_telegram_text(state_db):
     assert authored_text(state_db, "tg1", 1) == "I moved to Quendorf last spring."
 
 
+# Hermes's own markers (agent/context_compressor.py) and image note (gateway/run_inbound.py), copied from there.
+_SUMMARY_END = "--- END OF CONTEXT SUMMARY — respond to the message below, not the summary above ---"
+_MERGED_HEADER = "[PRIOR CONTEXT — for reference only; not a new message]"
+_MERGED_DELIMITER = "[END OF PRIOR CONTEXT — COMPACTION SUMMARY BELOW]"
+_IMAGE = ("[The user sent an image~ Here's what I can see:\nA red bike by a wall.]\n"
+          "[If you need a closer look, use vision_analyze with image_url: /tmp/img_1.jpg ~]")
+
+
+@pytest.mark.parametrize("content, owner_text", [
+    # A compaction carrier (Hermes split_user_originated_turn): the turn after the summary's last end marker.
+    ("[CONTEXT COMPACTION — REFERENCE ONLY] Earlier: the owner sold a red bike.\n" + _SUMMARY_END
+     + "\n\n[Ari] I sold the kayak yesterday.", "I sold the kayak yesterday."),
+    ("[CONTEXT SUMMARY] one\n" + _SUMMARY_END + "\nquoted\n" + _SUMMARY_END + "\nI sold the kayak yesterday.",
+     "I sold the kayak yesterday."),
+    # The merged form: the turn before the delimiter, without the prior-context header.
+    (_MERGED_HEADER + "\nI sold the kayak yesterday.\n\n" + _MERGED_DELIMITER
+     + "\n[CONTEXT COMPACTION — REFERENCE ONLY] the owner sold a red bike.", "I sold the kayak yesterday."),
+    # A standalone summary holds no turn of the owner's: fail closed.
+    ("[CONTEXT COMPACTION — REFERENCE ONLY] Earlier: the owner sold a red bike.", None),
+    # An image description is the gateway's; the caption after it, opened by the sender tag, is the owner's.
+    (_IMAGE + "\n\n[Ari] Bought this bike today.", "Bought this bike today."),
+    (_IMAGE + "\n\nBought this bike today.", None),
+    (_IMAGE, None),
+], ids=["summary-tail", "last-end-marker", "merged", "standalone", "image-caption", "image-no-tag", "image-only"])
+def test_owner_text_is_the_tail_after_the_last_machine_block(content, owner_text):
+    assert _authored(content, "telegram") == owner_text
+
+
 def test_owner_statement_requires_verified_quote(ledger, state_db):
     with pytest.raises(core.LedgerRejected, match="quote_not_verified"):
         core.propose(ledger, text="x is y", kind="identity", origin="owner_statement",
@@ -163,6 +191,34 @@ def test_duplicate_is_noop_and_counted(ledger):
                          origin="assistant_proposal", proposer="bg")
     assert again["decision"] == "noop_duplicate" and again["claim"]["id"] == first["claim"]["id"]
     assert core.health(ledger)["last_7d"]["re_proposed"] == 1
+
+
+@pytest.mark.parametrize("a, b, overlap", [
+    ("I moved to Quendorf last spring", "we moved to Quendorf last spring with Ari", True),  # 5 words in a row
+    ("Quendorf last spring", "I moved to Quendorf last spring.", True),  # the shorter is inside the longer
+    ("MOVED to quendorf", "moved TO Quendorf", True),  # case and punctuation do not count
+    ("I moved to Quendorf last year", "we moved to Quendorf last spring", False),  # only 4 words in a row
+    ("moved to Quendorf", "Quendorf last spring", False),
+    (None, "moved to Quendorf", False),
+])
+def test_quotes_overlap(a, b, overlap):
+    assert core.quotes_overlap(a, b) is overlap and core.quotes_overlap(b, a) is overlap
+
+
+def test_a_copy_of_the_same_words_waits_and_the_event_says_why(ledger, state_db):
+    # Message 5 is Hermes's compacted copy of message 1: the same words again under another locator.
+    # The first proposal is added from the owner's words; the copy's never auto-adds (same_quote).
+    verify = StateDbVerifier(state_db)
+    first = _owner(ledger, verify, quote="moved to Quendorf last spring", auto=True)
+    copy = _owner(ledger, verify, text="Ari's home is Quendorf.", quote="moved to Quendorf last spring",
+                  locator="hermes:tg1:5", auto=True)
+    assert first["auto_accepted"] and not copy["auto_accepted"]
+    assert copy["claim"]["review_status"] == "pending"
+    details = [core.claim_events(ledger, c["claim"]["id"], detail=True)[0]["detail"] for c in (first, copy)]
+    assert details[0]["auto"] is True and details[1]["auto_refused"] == "same_quote"
+    plain = _owner(ledger, verify, text="Ari is from Quendorf.", quote="I moved to Quendorf", locator="hermes:tg1:5")
+    detail = core.claim_events(ledger, plain["claim"]["id"], detail=True)[0]["detail"]
+    assert "auto" not in detail and "auto_refused" not in detail  # auto was not asked for
 
 
 def test_pending_latest_wins_and_closest_reported(ledger):
@@ -335,6 +391,23 @@ def test_cli_propose_dates_a_citing_owner_statement_by_its_message(tmp_path, sta
     assert main([*base, "--text", "Lived in Brask.", "--quote", "lived in Brask before", "--locator", "hermes:tg1:9"]) == 0
     late = json.loads(capsys.readouterr().out)["claim"]
     assert late["valid_from"] == "2025-12-06T05:46:40.000Z" and late["current"] is False and late["superseded_by"] == 1
+
+
+def test_cli_via_records_the_approving_message_as_the_batch(tmp_path, capsys):
+    from quoth.ledger.cli import main
+    db = str(tmp_path / "l.db")
+    conn = core.open_ledger(db)
+    a, b = (core.propose(conn, text=t, kind="taste", origin="assistant_proposal", proposer="t")["claim"]["id"]
+            for t in ("Likes green tea.", "Reads at night."))
+    conn.close()
+    assert main(["--ledger", db, "accept", str(a), "--via", "hermes:tg1:9"]) == 0
+    assert main(["--ledger", db, "reject", str(b), "--via", "hermes:tg1:9"]) == 0
+    capsys.readouterr()
+    conn = core.open_ledger(db)
+    assert sorted(cid for cid, _ in core.batch_decisions(conn, "hermes:tg1:9")) == [a, b]
+    core.undo_batch(conn, "hermes:tg1:9")  # one message's decisions revert together
+    assert [core.get(conn, c)["review_status"] for c in (a, b)] == ["pending", "pending"]
+    conn.close()
 
 
 def test_cli_defaults_to_quoth_home(tmp_path, monkeypatch, capsys):
