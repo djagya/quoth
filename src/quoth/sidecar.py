@@ -1281,11 +1281,12 @@ class Quoth:
 
         Picked as prefetch picks them (meaning when the claim index is warm, then words), but
         with no relevance gate: the assistant asked, so the push's floors do not apply. A word
-        match counts only through a rare word (`_rare_word_matches`). Each claim carries `since`
-        (when it holds, as recall shows it).
+        match pads meaning matches only through a rare word (`_rare_word_matches`); with no meaning
+        match (a cold claim index, an embedder error, no dense extra) the plain word matches stay, as
+        they always did. Each claim carries `since` (when it holds, as recall shows it).
         """
         with self.lock:
-            lexical = _rare_word_matches(ledger.recall(self.conn, query, k=sys.maxsize), query)[:CLAIM_POOL]
+            lexical = ledger.recall(self.conn, query, k=sys.maxsize)
         dense = []
         queries = getattr(self.evidence, "queries", None)
         if self.claim_index is not None and len(self.claim_index) and queries is not None:
@@ -1295,6 +1296,9 @@ class Quoth:
             except Exception:
                 dense = []
         scores = dict(dense)
+        if dense:
+            lexical = _rare_word_matches(lexical, query)
+        lexical = lexical[:CLAIM_POOL]
         with self.lock:
             views = ledger.servable(self.conn, [cid for cid, _ in dense]) if dense else []
             found = [c for c, _, _ in _claim_candidates(views, lexical, set(scores), {c["id"] for c in lexical})]

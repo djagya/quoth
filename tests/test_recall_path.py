@@ -230,20 +230,54 @@ def test_memory_search_returns_up_to_six_claims_and_logs_their_ids(tmp_path, sta
         app.close()
 
 
-def test_memory_search_fills_with_word_matches_only_through_a_rare_word(tmp_path, state_db):  # noqa: F811
-    app = _app(tmp_path, state_db)  # no claim index: word matches only
+class _Index:
+    """A warm claim index that finds `ids` for any query."""
+
+    def __init__(self, ids):
+        self.ids = ids
+
+    def __len__(self):
+        return len(self.ids)
+
+    def rank(self, vector, k):
+        return [(cid, 0.9) for cid in self.ids][:k]
+
+
+def test_memory_search_pads_meaning_matches_only_through_a_rare_word(tmp_path, state_db):  # noqa: F811
+    app = _app(tmp_path, state_db)
     try:
         with app.lock:
-            places = ["museum", "river", "bakery", "station", "park", "harbour"]
+            places = ["museum", "river", "bakery", "station", "park"]
             lisbon = [_accept(app.conn, f"Alex likes the {p} in Lisbon.") for p in places]
+            _accept(app.conn, "Alex flew to Lisbon in March.")
             quendorf = _accept(app.conn, "Alex grew up in Quendorf.")
-        search = lambda q: [m["id"] for m in app.evidence_bundle({"query": q, "dry_run": True})["memories"]]  # noqa: E731
-        assert sorted(search("Lisbon")) == lisbon  # six memories hold it: rare, all shown
+            tea = _accept(app.conn, "Alex drinks green tea.")
+        app.evidence.queries = types.SimpleNamespace(vector=lambda model, embedder, q: None, embedder=lambda model: None)
+        app.claim_index = _Index([tea])  # meaning finds the tea claim for every query
+        search = lambda q: [m["id"] for m in app.memories(q)]  # noqa: E731
+        assert len(search("Lisbon")) == 6 and tea in search("Lisbon")  # six hold it: rare, they pad the tea match
         with app.lock:
             _accept(app.conn, "Alex flew to Lisbon in May.")
-        assert search("Lisbon") == []  # seven: a common word pads nothing
-        assert search("Lisbon or Quendorf") == [quendorf]  # a rare name still finds its memory
-        assert search("the bakery in Lisbon") == [lisbon[2]]  # the rare word picks it among the common ones
+        assert search("Lisbon") == [tea]  # seven: with a meaning match, a common word pads nothing
+        assert search("Lisbon or Quendorf") == [tea, quendorf]  # a rare name still finds its memory
+        assert search("the bakery in Lisbon") == [tea, lisbon[2]]  # the rare word picks it among the common ones
+    finally:
+        app.close()
+
+
+def test_a_well_known_name_still_finds_its_memories_when_meaning_finds_none(tmp_path, state_db):  # noqa: F811
+    """After a restart the claim index is empty until its first sync, and some installs have no dense extra:
+    the plain word matches stay (eight memories about Elena: a search for her returns six)."""
+    app = _app(tmp_path, state_db)  # no claim index
+    try:
+        with app.lock:
+            ids = [_accept(app.conn, f"Elena {w} the garden on Sunday.") for w in
+                   ("waters", "weeds", "mows", "prunes", "rakes", "plants", "digs", "sweeps")]
+        for query in ("Elena", "What do we know about Elena?"):
+            found = [m["id"] for m in app.memories(query)]
+            assert len(found) == sidecar.PREFETCH_CLAIMS and set(found) < set(ids), query
+        app.claim_index = _Index([])  # a warm but empty index finds nothing either
+        assert len(app.memories("Elena")) == sidecar.PREFETCH_CLAIMS
     finally:
         app.close()
 
