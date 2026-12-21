@@ -109,6 +109,107 @@ def test_a_probe_tool_error_names_its_class_in_the_receipt(tmp_path):
     assert r['self_check_error'] == {'code': 'probe_tool_error', 'class': 'EmbedderUnavailable'}
 
 
+class _QueryFake(FakeEmbedder):
+    """bge-m3 shaped: the passages' vectors and a query vector of the same kind."""
+
+    def embed_query(self, text):
+        import numpy as np
+        vector = np.zeros(1024, dtype='<f4')
+        vector[0] = 1
+        return vector
+
+
+def test_the_real_gate_and_self_check_load_the_model_once_in_one_process(tmp_path, monkeypatch):
+    from conftest import gate_set
+    from quoth.embed.backends import HashEmbedder
+    from test_freshness import accepted
+
+    class WordVectors(HashEmbedder):
+        """Word-matching vectors under the serving model's name: a question finds its note."""
+
+        def __init__(self):
+            super().__init__(SimpleNamespace(name='bge-m3', dim=1024, query_prefix='', passage_prefix=''))
+
+    src, vault = accepted(tmp_path)
+    (vault / 'later.md').write_text('# Later\nA note added after the snapshot was built.\n')
+    pointer = tmp_path / 'serving.db'
+    pointer.symlink_to(src)
+    row = {'id': 'synthetic-1', 'question': 'original evidence', 'kind': 'ordinary',
+           'expected_paths': ['a.md']}
+    golden = gate_set(tmp_path / 'golden.jsonl', [row])
+    private = tmp_path / 'real-questions-v2.jsonl'
+    private.write_text(json.dumps({**row, 'id': 'private-fixture-1'}) + '\n')
+    runner = tmp_path / 'fixture-runner.py'
+    runner.write_text('''def validate(rows):
+    assert rows and len({r['id'] for r in rows}) == len(rows)
+def metrics(h5, h10, expected):
+    ranks = [i for i, h in enumerate(h10, 1) if h['path'] in expected]
+    return {'hit@10': int(bool(ranks)), 'mrr@10': 1 / ranks[0] if ranks else 0}
+''')
+    loads = []
+    monkeypatch.setattr(nightly, 'get_embedder', lambda *a, **kw: loads.append(a) or WordVectors())
+    at_quality = []
+
+    def quality(*args, **kwargs):  # the stage after the self-check, which loads its own copy
+        at_quality.append(dict(nightly._RUN_EMBEDDER))
+        raise RuntimeError('synthetic: no quality set')
+
+    receipt = nightly.run(pointer, vault, tmp_path / 'staging', tmp_path / 'receipts', golden, runner,
+                          embedder=WordVectors(), quality_evaluate=quality)
+    assert receipt['outcome'] == 'SWITCH', receipt['reasons']
+    assert receipt['current_metrics']['private']['mrr@10'] == receipt['candidate_metrics']['private']['mrr@10'] == 1
+    assert receipt['self_check'] == {'in_process': True, 'snapshot_id': receipt['new']['snapshot_id'],
+                                     'hits': 1, 'tools': ['evidence_bundle']}
+    assert len(loads) == 1  # the gate's copy answered the self-check: no child, no second load
+    assert at_quality == [{}] and nightly._RUN_EMBEDDER is None  # and it is not held afterwards
+
+
+def test_a_failed_in_process_self_check_names_only_the_tools_error(tmp_path, monkeypatch):
+    from quoth import mcp_server
+
+    monkeypatch.setattr(nightly, 'get_embedder', lambda *a, **kw: _QueryFake())
+
+    def broken(**kwargs):
+        raise mcp_server.CheckFailed('evidence_bundle', 'RuntimeError')
+    monkeypatch.setattr(mcp_server, 'self_check', broken)
+    r, src, pointer = run(tmp_path, self_check=nightly.probe)
+    assert r['outcome'] == 'FAIL' and r['rollback'] == 'restored_previous'
+    assert r['reasons'] == ['self_check_failed']
+    assert r['self_check_error'] == {'code': 'probe_tool_error', 'class': 'RuntimeError'}
+    assert 'self_check' not in r
+
+
+def test_the_probe_refuses_a_snapshot_that_is_not_the_one_served(tmp_path, monkeypatch):
+    src, vault, pointer = setup(tmp_path)
+    monkeypatch.setattr(nightly, 'get_embedder', lambda *a, **kw: _QueryFake())
+    with pytest.raises(ValueError, match='^probe_snapshot$'):
+        nightly.probe(pointer, '0' * 64)
+
+
+@pytest.mark.parametrize('passes', [True, False])
+def test_the_runs_model_is_one_copy_and_is_released_before_quality(tmp_path, monkeypatch, passes):
+    made = []
+    monkeypatch.setattr(nightly, 'get_embedder', lambda model, **kw: made.append(model) or object())
+    outside = nightly.run_embedder('bge-m3')
+    assert nightly.run_embedder('bge-m3') is not outside  # no run: a new copy each time, as before
+    assert made == ['bge-m3', 'bge-m3']
+    seen, at_quality = {}, []
+
+    def evaluate(*args):
+        seen['first'] = nightly.run_embedder('bge-m3')
+        assert nightly.run_embedder('bge-m3') is seen['first']
+        return scores(), scores(True, 1.0, 1.0) if passes else scores(False, 0, 0), {}
+
+    def quality(*args, **kwargs):
+        at_quality.append(nightly._RUN_EMBEDDER)
+        raise RuntimeError('synthetic: no quality set')
+
+    r, src, pointer = run(tmp_path, evaluate=evaluate, quality_evaluate=quality)
+    assert r['outcome'] == ('SWITCH' if passes else 'HOLD')
+    assert made == ['bge-m3', 'bge-m3', 'bge-m3']  # one load for the run, whatever followed
+    assert at_quality == [{}] and nightly._RUN_EMBEDDER is None
+
+
 def test_disk_shortage_and_failure_receipt(tmp_path, monkeypatch):
     monkeypatch.setattr(nightly.shutil, 'disk_usage', lambda *a: SimpleNamespace(free=0))
     r, src, pointer = run(tmp_path)

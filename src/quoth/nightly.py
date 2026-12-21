@@ -6,7 +6,6 @@ No gateway/config/scheduler mutation. Mutable state belongs outside the reposito
 from __future__ import annotations
 
 import argparse
-import asyncio
 from contextlib import redirect_stdout
 from datetime import UTC, datetime
 import fcntl
@@ -20,7 +19,6 @@ import re
 import shutil
 import signal
 import sys
-import tempfile
 import time
 import types
 import uuid
@@ -181,6 +179,19 @@ def gate_set_evidence(gate_set):
     return out
 
 
+_RUN_EMBEDDER = None  # inside `run()`: {model: embedder} loaded so far, shared by gate and self-check
+
+
+def run_embedder(model: str):
+    """This run's copy of `model`: the gate's eval loads it once and the self-check reuses it,
+    so a run never loads the model twice. Outside a run: a new copy, as before."""
+    if _RUN_EMBEDDER is None:
+        return get_embedder(model, threads=2)
+    if model not in _RUN_EMBEDDER:
+        _RUN_EMBEDDER[model] = get_embedder(model, threads=2)
+    return _RUN_EMBEDDER[model]
+
+
 def evaluate_pair(current: Path, candidate: Path, gate_set, private_runner: Path):
     """Score both snapshots on the gate set and the private v2 set (harness retrieval)."""
     try:
@@ -205,7 +216,7 @@ def _evaluate_pair(current: Path, candidate: Path, gate_set, private_runner: Pat
     adapter.validate(rows['private'])
     if gold_missing(rows['synthetic']):
         raise ValueError('synthetic_gold_missing')
-    embedder = get_embedder('bge-m3', threads=2)
+    embedder = run_embedder('bge-m3')
     outputs = []
     for db in (current, candidate):
         before = snapshot_hashes[db]
@@ -340,7 +351,7 @@ def _evaluate_suite_pair(current, candidate, suite, out_dir, *, mode, note_chang
     snapshot_hashes = {db: sha(db) for db in (current, candidate)}
     excused = {sid: excusable(evalset.rows, note_changes) if mode == 'content' else {}
                for sid, evalset in sets.items()}
-    embedder = get_embedder('bge-m3', threads=2)
+    embedder = run_embedder('bge-m3')
     summaries = {}
     for label, db in (('current', current), ('candidate', candidate)):
         summaries[label] = run_suite_on_snapshot(suite, db, out_dir / label, embedder=embedder)
@@ -407,63 +418,6 @@ def prune_suite_runs(receipts: Path, keep: int = KEEP_SUITE_RUNS) -> list[str]:
     return removed
 
 
-PROBE_ENV = ('HERMES_HOME',)  # besides every QUOTH_* variable
-
-
-def probe_env() -> dict:
-    """The probe child's environment: the SDK's safe default (PATH, HOME, ...) plus this
-    process's quoth variables, so `quoth mcp` finds the same state and model cache as the
-    nightly run (the SDK passes nothing else through)."""
-    from mcp.client.stdio import get_default_environment
-    env = get_default_environment()
-    env.update({k: v for k, v in os.environ.items() if k.startswith('QUOTH_') or k in PROBE_ENV})
-    env['PYTHONPATH'] = str(Path(__file__).resolve().parents[1])
-    return env
-
-
-_ERROR_CLASS = re.compile(r'\b([A-Z][A-Za-z0-9]*):')
-
-
-def tool_error_class(text: str) -> str:
-    """The first exception class named in a tool error's text (`EmbedderUnavailable: ...`),
-    never the rest: the message can hold host paths, and receipts carry codes only."""
-    m = _ERROR_CLASS.search(text)
-    return m.group(1) if m else 'unknown'
-
-
-def probe_payload(result) -> dict:
-    """The JSON payload of the probe's tool call; a tool error or a non-JSON answer is a
-    `ProbeError` with a path-free code, never a bare JSON decode error."""
-    text = ''.join(c.text for c in result.content if hasattr(c, 'text'))
-    if result.is_error:
-        raise ProbeError('probe_tool_error', tool_error_class(text))
-    try:
-        return json.loads(text)
-    except ValueError:
-        raise ProbeError('probe_not_json', 'unknown') from None
-
-
-async def stdio_probe(pointer: Path, expected_id: str, model='bge-m3'):
-    from mcp import ClientSession, StdioServerParameters
-    from mcp.client.stdio import stdio_client
-    params = StdioServerParameters(command=sys.executable,
-        args=['-m', 'quoth.cli', 'mcp', '--db', str(pointer)], env=probe_env())
-    with tempfile.TemporaryFile(dir=pointer.parent, mode='w+') as errors:
-        async with stdio_client(params, errlog=errors) as (read, write):
-            async with ClientSession(read, write) as session:
-                await session.initialize()
-                if {t.name for t in (await session.list_tools()).tools} != {'evidence_bundle'}:
-                    raise ValueError('probe_registry')
-                result = await session.call_tool('evidence_bundle',
-                    {'query': 'memory snapshot health check', 'k': 1, 'model': model})
-                payload = probe_payload(result)
-                if payload.get('provenance', {}).get('snapshot_id') != expected_id:
-                    raise ValueError('probe_snapshot')
-                if not payload.get('hits'):
-                    raise ValueError('probe_no_evidence')
-    return {'stdio': True, 'snapshot_id': expected_id, 'tools': ['evidence_bundle']}
-
-
 class ProbeError(ValueError):
     """A failed self-check, with a path-free code and the tool's error class."""
 
@@ -472,8 +426,20 @@ class ProbeError(ValueError):
         self.code, self.error_class = code, error_class
 
 
-def probe(pointer, identity):
-    return asyncio.run(asyncio.wait_for(stdio_probe(pointer, identity), timeout=180))
+def probe(pointer, identity, model='bge-m3'):
+    """The self-check after a switch: the one evidence call of ``quoth mcp --self-check``,
+    made in this process by the tool's own code (no stdio client, no child process), on the
+    gate's loaded copy of the model."""
+    from .mcp_server import CheckFailed, self_check
+    try:
+        report = self_check(db_path=str(pointer), model=model, embedder=run_embedder(model))
+    except CheckFailed as error:
+        raise ProbeError('probe_tool_error', error.error) from None
+    if report['snapshot_id'] != identity:
+        raise ValueError('probe_snapshot')
+    if not report['hits']:
+        raise ValueError('probe_no_evidence')
+    return report
 
 
 def aggregates(result):
@@ -532,8 +498,13 @@ def resumable_target(staging: Path, source_id: str) -> Path | None:
 
 
 def run(*args, deadline_seconds: float = 3000, **kwargs):
-    with budget(deadline_seconds):
-        return _run(*args, **kwargs)
+    global _RUN_EMBEDDER
+    _RUN_EMBEDDER = {}
+    try:
+        with budget(deadline_seconds):
+            return _run(*args, **kwargs)
+    finally:
+        _RUN_EMBEDDER = None
 
 
 def reusable_frozen_target(staging, source_id, vault):
@@ -707,6 +678,8 @@ def _run(pointer: Path, vault: Path, staging: Path, receipts: Path, gate_set=Non
                     receipt['rollback'] = 'failed_requires_operator'
         # Quality follows the final pointer (SWITCH, HOLD, SKIP, or rollback),
         # independent of whether freshness required a candidate build today.
+        if _RUN_EMBEDDER is not None:  # quality loads its own copy; the gate's is not held past the self-check
+            _RUN_EMBEDDER.clear()
         try:
             if receipt['outcome'] == 'INCOMPLETE':
                 raise DeadlineReached()

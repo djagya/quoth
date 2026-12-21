@@ -11,4 +11,5 @@ mcp_servers:
       - mcp
       - --db
       - <SNAPSHOT>
-    # `quoth mcp` is always read-only: only evidence_bundle is registered.
+    # `quoth mcp` is always read-only. With `--db` alone, as here, only evidence_bundle is
+    # registered; `--socket` adds memory_core and memory_search (docs/MCP.md).

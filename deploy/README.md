@@ -111,8 +111,16 @@ hermes config get mcp_servers.quoth
 hermes mcp test quoth
 ```
 
-`quoth mcp` is always read-only. Expected registry: exactly one tool,
-`evidence_bundle`. Then issue `/reload-mcp` in each conversation that must
+`quoth mcp` is always read-only. With `--db` alone the expected registry is exactly one
+tool, `evidence_bundle` (`--socket` adds the read-only `memory_core` and `memory_search`).
+Check the install from the command line before touching a conversation:
+
+```bash
+"$QUOTH_PREFIX/quoth-current/bin/quoth" mcp --self-check --db /ABSOLUTE/PATH/TO/ACCEPTED.db
+```
+
+It prints `OK quoth mcp: evidence_bundle` and exits 0, or `FAIL quoth mcp: <tool> (<code>)`
+and exits 1. Then issue `/reload-mcp` in each conversation that must
 receive the new process; host discovery alone does not prove session-level use.
 
 ## Activation gate

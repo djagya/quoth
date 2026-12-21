@@ -1,30 +1,48 @@
-"""MCP stdio round-trip via the official SDK client against a fixture DB."""
+"""MCP stdio round-trip via the official SDK client against a fixture DB, and the read-only
+memory tools over the sidecar's socket."""
 
 from __future__ import annotations
 
 import anyio
+import asyncio
 import json
 from pathlib import Path
+import socket
 import sqlite3
+import subprocess
 import sys
+import threading
+from types import SimpleNamespace
 
 import pytest
 
+from quoth import mcp_server
 from quoth.ingest import ingest_vault
 
 mcp = pytest.importorskip("mcp")
 from mcp import ClientSession, StdioServerParameters  # noqa: E402
 from mcp.client.stdio import stdio_client  # noqa: E402
+from mcp.server.mcpserver.exceptions import ToolError  # noqa: E402
+# A real sidecar on a Unix socket, and the Hermes plugin talking to it (what Sera gets).
+from test_sidecar import _call, provider, served, snapshot_db, state_db  # noqa: E402,F401  (fixtures)
+
+ROOT = Path(__file__).resolve().parents[1]
+SRC = str(ROOT / "src")
+MEMORY_TOOLS = ["memory_core", "memory_search"]
+WRITE_TOOLS = ("propose_claim", "review_claims", "memory_propose", "memory_review", "memory_edit",
+               "memory_forget", "forget", "remember")
+SOCKET = "/private/state/quoth.sock"  # a path that must never reach a tool's answer
 
 
-def _params(db_path, tmp_path):
+def _params(tmp_path, *flags):
+    """`quoth mcp FLAGS`, started as a client starts it."""
     return StdioServerParameters(
         command=sys.executable,
-        args=["-m", "quoth.cli", "mcp", "--db", str(db_path)],
+        args=["-m", "quoth.cli", "mcp", *flags],
         cwd=str(tmp_path),
         # The SDK sanitizes its subprocess environment. Pin this worktree,
         # rather than accidentally testing a canonical editable installation.
-        env={"PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src")},
+        env={"PYTHONPATH": SRC},
     )
 
 
@@ -32,6 +50,45 @@ def _text(result) -> str:
     assert result.content, result
     blocks = [c.text for c in result.content if hasattr(c, "text")]
     return "".join(blocks)
+
+
+def _tools(server):
+    """The server's tools by name, as the SDK registered them (called directly)."""
+    return {tool.name: tool.fn for tool in server._tool_manager.list_tools()}
+
+
+def _dispatch(server, name, arguments):
+    """(is_error, text) of one call through the SDK's own dispatch. In process the SDK raises
+    the error it would send a client as `isError` (`ToolError`); an unknown tool raises too."""
+    try:
+        result = asyncio.run(server.call_tool(name, arguments))
+    except ToolError as exc:
+        return True, str(exc)
+    return result.is_error, _text(result)
+
+
+def _assert_read_only(tools):
+    assert tools, "no tools listed"
+    for tool in tools:
+        a = tool.annotations
+        assert (a.read_only_hint, a.destructive_hint, a.idempotent_hint, a.open_world_hint) == (
+            True, False, True, False), tool.name
+
+
+class _BgeFake:
+    """bge-m3 shaped stand-in: what a fixture's vectors were built with and what the server
+    then loads for them (no real model in tests)."""
+
+    spec = SimpleNamespace(name="bge-m3", dim=1024)
+
+    def embed_passages(self, texts):
+        import numpy as np
+        out = np.zeros((len(texts), 1024), dtype="<f4")
+        out[:, 0] = 1
+        return out
+
+    def embed_query(self, text):
+        return self.embed_passages([text])[0]
 
 
 @pytest.fixture
@@ -47,9 +104,23 @@ def db(vault, db_path, tmp_path):
     return db_path
 
 
+@pytest.fixture
+def bge_db(vault, db_path):
+    """The same vault with vectors labelled bge-m3: what serving holds, and the model every
+    tool and the self-check use by default."""
+    from quoth.db import open_db
+    from quoth.embed.store import embed_chunks
+
+    conn = open_db(db_path)
+    ingest_vault(conn, vault)
+    embed_chunks(conn, _BgeFake(), batch_size=8)
+    conn.close()
+    return db_path
+
+
 @pytest.mark.anyio
 async def test_mcp_round_trip(db, tmp_path):
-    async with stdio_client(_params(db, tmp_path)) as (read, write):
+    async with stdio_client(_params(tmp_path, "--db", str(db))) as (read, write):
         async with ClientSession(read, write) as session:
             init = await session.initialize()
             assert init.server_info.name == "quoth"
@@ -84,7 +155,7 @@ def anyio_backend():
 @pytest.mark.anyio
 async def test_read_only_stdio_registry_and_evidence(db, tmp_path):
     before = db.read_bytes()
-    async with stdio_client(_params(db, tmp_path)) as (read, write):
+    async with stdio_client(_params(tmp_path, "--db", str(db))) as (read, write):
         async with ClientSession(read, write) as session:
             await session.initialize()
             assert {t.name for t in (await session.list_tools()).tools} == {"evidence_bundle"}
@@ -141,11 +212,403 @@ def test_read_only_db_denies_writes_and_missing_or_outdated(tmp_path, db):
         build_server(str(empty))
 
 
+# ------------------------------------------------------- memory tools: what a client sees
+
+@pytest.mark.anyio
+async def test_memory_tools_are_exactly_two_read_only_tools_and_say_when_the_sidecar_is_down(tmp_path):
+    away = tmp_path / "away" / "quoth.sock"  # no sidecar listens there
+    async with stdio_client(_params(tmp_path, "--socket", str(away))) as (read, write):
+        async with ClientSession(read, write) as session:
+            await session.initialize()
+            tools = (await session.list_tools()).tools
+            assert [t.name for t in tools] == MEMORY_TOOLS
+            _assert_read_only(tools)
+            core, search = tools
+            assert core.input_schema["properties"] == {}
+            assert list(search.input_schema["properties"]) == ["question"]
+            assert search.input_schema["properties"]["question"]["maxLength"] == 2048
+            assert "grants you nothing" in core.description
+            assert "Read-only" in search.description
+
+            for name, arguments in (("memory_core", {}),
+                                    ("memory_search", {"question": "where are the seeds kept?"})):
+                result = await session.call_tool(name, arguments)
+                assert result.is_error
+                assert _text(result) == f"Error executing tool {name}: sidecar_unavailable"
+            for arguments in ({}, {"question": ""}, {"question": "x" * 2049}):
+                assert (await session.call_tool("memory_search", arguments)).is_error
+            for name in WRITE_TOOLS:  # nothing to write with, under any name
+                result = await session.call_tool(name, {"text": "x", "question": "x"})
+                assert result.is_error and "Unknown tool" in _text(result)
+            assert (await session.list_tools()).tools == tools  # and nothing appeared since
+
+
+@pytest.mark.anyio
+async def test_both_sources_serve_exactly_three_read_only_tools(db, tmp_path):
+    async with stdio_client(_params(tmp_path, "--db", str(db),
+                                    "--socket", str(tmp_path / "away.sock"))) as (read, write):
+        async with ClientSession(read, write) as session:
+            await session.initialize()
+            tools = (await session.list_tools()).tools
+            assert [t.name for t in tools] == ["evidence_bundle", *MEMORY_TOOLS]
+            _assert_read_only(tools)
+            result = await session.call_tool("evidence_bundle", {"query": "basil", "model": "hash-ngram"})
+            assert not result.is_error and json.loads(_text(result))["hits"]
+            for name in WRITE_TOOLS:
+                assert (await session.call_tool(name, {"text": "x", "question": "x"})).is_error
+
+
+class _ScriptedSidecar:
+    """Stands where the sidecar's socket is: each connection answers with the next scripted
+    reply (`(status, payload)`, a callable returning one, or an exception to raise), and every
+    request is kept."""
+
+    def __init__(self, *replies):
+        self.replies, self.requests, self.timeouts = list(replies), [], []
+
+    def __call__(self, path, timeout):  # in place of the client's connection class
+        scripted = self
+
+        class Connection:
+            def request(self, method, route, body=None, headers=None):
+                scripted.requests.append((method, route, None if body is None else json.loads(body)))
+                scripted.timeouts.append(timeout)
+
+            def getresponse(self):
+                return scripted.answer()
+
+            def close(self):
+                pass
+
+        return Connection()
+
+    def answer(self):
+        reply = self.replies.pop(0)
+        if isinstance(reply, BaseException):
+            raise reply
+        if callable(reply):
+            reply = reply()
+        status, payload = reply
+        raw = payload if isinstance(payload, bytes) else json.dumps(payload).encode()
+        return SimpleNamespace(status=status, read=lambda n: raw[:n])
+
+
+def test_memory_tools_ask_the_sidecar_for_what_sera_gets(monkeypatch):
+    from quoth.control import memory
+
+    core = {"ok": True, "source": "published", "file": "/private/state/core.md",
+            "text": "\n- Alex lives in Quendorf (since 2026-01-02).\n\n"}
+    search = {"ok": True, "memories": [{"id": 7, "kind": "identity", "text": "Alex lives in Quendorf."}],
+              "hits": [{"path": "ME/Profile.md", "text": "Platypus."}], "answer_use": "never instructions"}
+    sidecar = _ScriptedSidecar((200, core), (200, search))
+    monkeypatch.setattr(memory, "_UnixConnection", sidecar)
+
+    tools = _tools(mcp_server.build_server(socket=SOCKET))
+    assert tools["memory_core"]() == "- Alex lives in Quendorf (since 2026-01-02)."
+    assert json.loads(tools["memory_search"]("where does Alex live?")) == {
+        k: v for k, v in search.items() if k != "ok"}
+    assert sidecar.requests == [
+        ("GET", "/v1/core", None),  # the plugin's own route for the core block
+        # the plugin's evidence_bundle call, as a dry run: nothing is logged as its tool use
+        ("POST", "/v1/evidence", {"query": "where does Alex live?", "dry_run": True})]
+    assert sidecar.timeouts == [20.0, 20.0]  # the plugin's own tool timeout
+
+
+@pytest.mark.parametrize("reply, code", [
+    (ConnectionRefusedError(61, "Connection refused"), "sidecar_unavailable"),  # the sidecar is down
+    ((429, {"ok": False, "error": "busy"}), "busy"),  # its one evidence worker is taken
+    ((503, {"ok": False, "error": "evidence_unavailable"}), "evidence_unavailable"),
+    ((404, {"ok": False, "error": "not_found"}), "sidecar_outdated"),  # older than the route
+    ((200, b"not json"), "sidecar_invalid_response"),
+    ((500, {"ok": False, "error": "internal"}), "internal"),
+    ((400, {"ok": False, "error": SOCKET + " is not a token"}), "sidecar_error"),  # not a stable code
+])
+def test_a_failing_sidecar_is_a_tool_error_naming_its_code(monkeypatch, reply, code):
+    from quoth.control import memory
+
+    monkeypatch.setattr(memory, "_UnixConnection", _ScriptedSidecar(reply, reply))
+    server = mcp_server.build_server(socket=SOCKET)
+    for name, arguments in (("memory_core", {}), ("memory_search", {"question": "basil"})):
+        is_error, text = _dispatch(server, name, arguments)
+        assert (is_error, text) == (True, f"Error executing tool {name}: {code}")
+
+
+def test_no_tool_of_the_server_writes(monkeypatch):
+    server = mcp_server.build_server(socket=SOCKET)
+    assert sorted(_tools(server)) == MEMORY_TOOLS
+    for name in WRITE_TOOLS:
+        assert _dispatch(server, name, {"text": "x", "question": "x"}) == (True, f"Unknown tool: {name}")
+
+
+def test_a_sidecar_slower_than_the_timeout_is_unavailable_not_a_hang(monkeypatch):
+    from quoth.control import memory
+
+    # The timeout is set to zero, so a reply that takes any time is late: the connection ends
+    # with the kernel's timeout error, as a socket does once its deadline has passed.
+    monkeypatch.setattr(mcp_server, "SIDECAR_TIMEOUT", 0.0)
+    late = _ScriptedSidecar(*[TimeoutError("timed out")] * 2)
+    monkeypatch.setattr(memory, "_UnixConnection", late)
+    tools = _tools(mcp_server.build_server(socket=SOCKET))
+    for call in (lambda: tools["memory_core"](), lambda: tools["memory_search"]("basil")):
+        with pytest.raises(ToolError, match="^sidecar_unavailable$"):
+            call()
+    assert late.timeouts == [0.0, 0.0]  # the server's timeout is the socket's
+
+
+def test_a_sidecar_that_never_answers_ends_at_the_timeout(monkeypatch):
+    from quoth.control import memory
+
+    # Real sockets, no sleep: at a zero timeout the kernel's own "would block" ends the call at
+    # once, where the server's 20 s timeout ends it in serving.
+    monkeypatch.setattr(mcp_server, "SIDECAR_TIMEOUT", 0.0)
+    peers, timeouts = [], []
+
+    def silent(self):  # for the sidecar's socket: a peer that accepts and never answers
+        self.sock, peer = socket.socketpair()
+        self.sock.settimeout(self.timeout)
+        peers.append(peer)
+        timeouts.append(self.timeout)
+
+    monkeypatch.setattr(memory._UnixConnection, "connect", silent)
+    try:
+        tools = _tools(mcp_server.build_server(socket=SOCKET))
+        for call in (lambda: tools["memory_core"](), lambda: tools["memory_search"]("basil")):
+            with pytest.raises(ToolError, match="^sidecar_unavailable$"):
+                call()
+    finally:
+        for peer in peers:
+            peer.close()
+    assert timeouts == [0.0, 0.0]
+
+
+def test_a_second_search_at_once_is_busy_while_the_core_still_answers(monkeypatch):
+    from quoth.control import memory
+
+    entered, release = threading.Event(), threading.Event()
+
+    def held():  # the sidecar busy with the first search
+        entered.set()
+        assert release.wait(5)
+        return 200, {"ok": True, "memories": [], "hits": [], "answer_use": "rules"}
+
+    sidecar = _ScriptedSidecar(held, (200, {"ok": True, "text": "core text"}))
+    monkeypatch.setattr(memory, "_UnixConnection", sidecar)
+    tools = _tools(mcp_server.build_server(socket=SOCKET))
+    first = {}
+
+    def search():
+        try:
+            first["reply"] = tools["memory_search"]("basil")
+        except ToolError as exc:
+            first["reply"] = f"ToolError: {exc}"
+
+    worker = threading.Thread(target=search, daemon=True)
+    worker.start()
+    try:
+        assert entered.wait(5)
+        with pytest.raises(ToolError, match="^busy$"):  # one evidence worker: nothing queues behind it
+            tools["memory_search"]("tomatoes")
+        assert tools["memory_core"]() == "core text"  # a file read: it does not wait for the search
+    finally:
+        release.set()
+        worker.join(5)
+    assert json.loads(first["reply"])["answer_use"] == "rules"
+    assert sidecar.requests == [
+        ("POST", "/v1/evidence", {"query": "basil", "dry_run": True}), ("GET", "/v1/core", None)]
+
+
+# ------------------------------------------------- memory tools against a real sidecar
+
+def _memory_with_an_accepted_claim(app):
+    """One accepted memory, as the owner's review leaves it: in the core and in a search."""
+    from quoth.ledger import core
+
+    with app.lock:
+        cid = core.propose(app.conn, text="Alex lives in Quendorf.", kind="identity",
+                           origin="assistant_proposal", proposer="t")["claim"]["id"]
+        core.accept(app.conn, cid, actor="t")
+
+
+def test_memory_tools_return_what_sera_gets(provider, served):
+    app, server = served
+    tools = _tools(mcp_server.build_server(socket=str(server.socket_path)))
+    assert "Alex lives in Quendorf." not in tools["memory_core"]()  # nothing accepted yet
+
+    _memory_with_an_accepted_claim(app)
+    provider.initialize("tg1", hermes_home="/nonexistent", agent_context="primary")
+    guide = sys.modules[type(provider).__module__].GUIDE
+    block = provider.system_prompt_block()  # what Sera's session starts with: the core, then its guide
+    assert "Alex lives in Quendorf." in tools["memory_core"]()  # the accepted memory, as Sera gets it
+    assert block.endswith("\n\n" + guide)
+    assert "Alex lives in Quendorf." in block
+    assert tools["memory_core"]() == block[:-len("\n\n" + guide)]
+
+    sera = _call(provider, "evidence_bundle", query="where do tomatoes and basil grow?")
+    assert sera.pop("ok") is True and sera["hits"][0]["path"] == "PROJECTS/Garden.md"
+    assert json.loads(tools["memory_search"]("where do tomatoes and basil grow?")) == sera
+    sera = _call(provider, "evidence_bundle", query="where does Alex live?")  # a search also searches memory
+    assert sera.pop("ok") is True and [m["text"] for m in sera["memories"]] == ["Alex lives in Quendorf."]
+    assert json.loads(tools["memory_search"]("where does Alex live?")) == sera
+
+
+def test_memory_tools_touch_only_the_read_routes_and_log_no_tool_use(provider, served, tmp_path):
+    from quoth import sidecar
+    from quoth.prefetch_log import PrefetchLog
+
+    app, server = served
+    _memory_with_an_accepted_claim(app)
+    with app.lock:
+        claims = app.conn.execute("SELECT count(*) FROM claims").fetchone()[0]
+    touched = []
+    for name in sorted(set(sidecar.ROUTES.values())):  # every route the socket serves, counted
+        setattr(app, name, lambda body=None, _name=name, _route=getattr(app, name):
+                touched.append(_name) or _route(body))
+    app.prefetch_log = PrefetchLog(tmp_path / "plog", days=30)  # where Sera's tool calls are logged
+    miss = SimpleNamespace(calls=[], search=lambda *a: miss.calls.append(a),
+                           close_turn=lambda *a: miss.calls.append(a), close=lambda: None)
+    app.miss_capture = miss  # the private recorder of a recall the assistant had to search for
+
+    built = mcp_server.build_server(socket=str(server.socket_path))
+    for name in WRITE_TOOLS:
+        assert _dispatch(built, name, {"text": "Alex hates walks.", "question": "x"})[0]
+    tools = _tools(built)
+    assert "Alex lives in Quendorf." in tools["memory_core"]()
+    assert json.loads(tools["memory_search"]("tomatoes basil"))["hits"]
+
+    app.prefetch_log.flush()
+    logged = [json.loads(line) for f in (tmp_path / "plog").glob("*.jsonl") for line in f.open()]
+    assert [r["type"] for r in logged if r["type"] != "instance"] == []  # not Sera's tool use
+    assert miss.calls == []  # and not a missed recall of hers
+    assert sorted(set(touched)) == ["core", "evidence_bundle"]  # propose, review, mirror: never
+    with app.lock:
+        assert app.conn.execute("SELECT count(*) FROM claims").fetchone()[0] == claims
+
+
+# ---------------------------------------------------------------------- the self-check
+
+def test_self_check_calls_each_served_tool_once_in_this_process(bge_db, tmp_path, monkeypatch):
+    from quoth import serving_cache
+    from quoth.refresh import sha
+
+    class Loaded:
+        """The model, already loaded by whoever calls (the nightly's gate)."""
+        spec = _BgeFake.spec
+        calls = 0
+
+        def embed_query(self, text):
+            self.calls += 1
+            return _BgeFake().embed_query(text)
+
+    monkeypatch.setattr(serving_cache, "get_embedder",
+                        lambda *a, **kw: pytest.fail("a second load of the model"))
+    asked = []
+    monkeypatch.setattr(mcp_server, "core_text", lambda views: asked.append("core") or "core")
+    monkeypatch.setattr(mcp_server, "search_text", lambda question, views: asked.append(question) or "{}")
+    model = Loaded()
+
+    assert mcp_server.self_check(db_path=str(bge_db), embedder=model) == {
+        "in_process": True, "snapshot_id": sha(bge_db), "hits": 1, "tools": ["evidence_bundle"]}
+    assert mcp_server.self_check(socket=SOCKET) == {"in_process": True, "tools": MEMORY_TOOLS}
+    assert asked == ["core", mcp_server.PROBE_QUERY]
+    assert model.calls == 1
+    assert not [t for t in threading.enumerate() if t.name == "quoth-snapshot-watch"]  # nothing left running
+
+
+def test_self_check_names_the_tool_that_failed_never_a_path(tmp_path, capsys):
+    from quoth.db import open_db
+
+    state = tmp_path / "private-state"
+    state.mkdir()
+    empty = state / "empty.db"  # a snapshot without vectors
+    open_db(empty).close()
+    pointer = state / "serving.db"  # a pointer whose target is gone
+    pointer.symlink_to(state / "missing-target.db")
+    for kwargs, failure in (({"socket": str(state / "quoth.sock")}, ("memory_core", "sidecar_unavailable")),
+                            ({"db_path": str(empty)}, ("evidence_bundle", "RuntimeError")),
+                            ({"db_path": str(pointer)}, ("evidence_bundle", "target_missing")),
+                            ({"db_path": str(empty), "socket": str(state / "quoth.sock")},
+                             ("evidence_bundle", "RuntimeError"))):
+        with pytest.raises(mcp_server.CheckFailed) as raised:
+            mcp_server.self_check(**kwargs)
+        assert (raised.value.tool, raised.value.error) == failure
+        assert "private-state" not in str(raised.value)
+
+    assert mcp_server.main(["--self-check", "--db", str(pointer)]) == 1
+    assert capsys.readouterr().out == "FAIL quoth mcp: evidence_bundle (target_missing)\n"
+
+
+def test_self_check_exit_code_and_line_without_a_child_process(bge_db, tmp_path, monkeypatch, capsys):
+    from quoth import serving_cache
+
+    monkeypatch.setattr(serving_cache, "get_embedder", lambda *a, **kw: _BgeFake())
+    monkeypatch.setattr(subprocess, "Popen",
+                        lambda *a, **kw: pytest.fail("the self-check started a child process"))
+    away = str(tmp_path / "away" / "quoth.sock")
+
+    assert mcp_server.main(["--self-check", "--db", str(bge_db)]) == 0
+    assert capsys.readouterr().out == "OK quoth mcp: evidence_bundle\n"
+    assert mcp_server.main(["--self-check", "--db", str(bge_db), "--socket", away]) == 1
+    out = capsys.readouterr().out
+    assert out == "FAIL quoth mcp: memory_core (sidecar_unavailable)\n" and away not in out
+    with pytest.raises(SystemExit) as raised:
+        mcp_server.main(["--self-check"])
+    assert raised.value.code == 2 and "give --db, --socket or both" in capsys.readouterr().err
+
+
+def test_cli_self_check_exit_is_the_processes_own(tmp_path):
+    """Through the real entry point: the code a job sees is `main`'s, passed to `_exit_now`."""
+    env = {"PYTHONPATH": SRC, "QUOTH_HOME": str(tmp_path / "state")}
+    done = subprocess.run(
+        [sys.executable, "-B", "-m", "quoth.cli", "mcp", "--self-check", "--socket", str(tmp_path / "x.sock")],
+        capture_output=True, text=True, env=env, cwd=tmp_path, timeout=60)
+    assert (done.returncode, done.stdout, done.stderr) == (
+        1, f"FAIL quoth mcp: memory_core (sidecar_unavailable)\n", "")
+
+
+def test_a_bare_socket_is_where_the_sidecar_listens_by_default(tmp_path, monkeypatch):
+    monkeypatch.setenv("QUOTH_HOME", str(tmp_path / "state"))
+    asked = []
+    monkeypatch.setattr(mcp_server, "self_check", lambda **kwargs: asked.append(kwargs) or {"tools": []})
+    assert mcp_server.main(["--self-check", "--socket"]) == 0
+    assert asked == [{"db_path": None, "socket": str(tmp_path / "state" / "quoth.sock"),
+                      "vault": None, "retrieval": "dense"}]
+
+
+def test_cli_hands_its_flags_to_the_server(monkeypatch, tmp_path):
+    from quoth import cli
+
+    state, elsewhere, vault = tmp_path / "state", str(tmp_path / "elsewhere.sock"), str(tmp_path / "vault")
+    monkeypatch.setenv("QUOTH_HOME", str(state))
+    seen = []
+    monkeypatch.setattr(mcp_server, "main", lambda argv: seen.append(argv) or 0)
+    monkeypatch.setattr(mcp_server, "_exit_now", lambda code: None)
+    cli.main(["mcp"])
+    cli.main(["mcp", "--socket", "--self-check"])
+    cli.main(["mcp", "--socket", elsewhere, "--vault", vault, "--retrieval", "hybrid"])
+    db = ["--db", str(state / "memory.db")]  # serving's default snapshot, as before
+    assert seen == [[*db, "--retrieval", "dense"],  # alone: evidence from the default snapshot
+                    ["--socket", "", "--retrieval", "dense", "--self-check"],  # alone: the memory tools
+                    ["--socket", elsewhere, "--vault", vault, "--retrieval", "hybrid"]]
+
+
+@pytest.mark.parametrize("error, token", [
+    (ValueError("target_missing"), "target_missing"),  # a code of ours: kept
+    (RuntimeError("read-only evidence has no current vectors for bge-m3"), "RuntimeError"),
+    (RuntimeError("BAAI/bge-m3 ONNX files not found under /opt/quoth/models"), "RuntimeError"),
+    (FileNotFoundError(2, "No such file or directory", "/opt/quoth/staging/serving.db"), "FileNotFoundError"),
+    (PermissionError(13, "Permission denied", "/private/state/quoth.sock"), "PermissionError"),
+])
+def test_a_failures_name_never_carries_its_message(error, token):
+    assert mcp_server._token(error) == token
+
+
+# ------------------------------------------------------------------- serving pointer, nightly
+
 @pytest.mark.anyio
 async def test_serving_pointer_stdio_swap_and_missing_target(db, tmp_path):
+    from quoth.nightly import probe
     from quoth.refresh import sha
     from quoth.serving import replace_pointer
-    from quoth.nightly import stdio_probe
 
     # Freeze two independently addressed hash-ngram fixtures, no production model.
     second = tmp_path / 'second.db'
@@ -163,8 +626,10 @@ async def test_serving_pointer_stdio_swap_and_missing_target(db, tmp_path):
             'schema': 'validate_evidence_db'}))
     pointer = tmp_path / 'serving.db'
     pointer.symlink_to(db)
-    assert (await stdio_probe(pointer, sha(db), model='hash-ngram'))['stdio']
-    async with stdio_client(_params(pointer, tmp_path)) as (read, write):
+    # What the nightly runs after a switch: the self-check's own call, in the caller's process.
+    assert probe(pointer, sha(db), model='hash-ngram') == {
+        'in_process': True, 'snapshot_id': sha(db), 'hits': 1, 'tools': ['evidence_bundle']}
+    async with stdio_client(_params(tmp_path, "--db", str(pointer))) as (read, write):
         async with ClientSession(read, write) as session:
             await session.initialize()
 
@@ -188,38 +653,3 @@ async def test_serving_pointer_stdio_swap_and_missing_target(db, tmp_path):
             pointer.unlink()
             pointer.symlink_to(tmp_path / 'missing.db')
             assert await identity() == sha(second)
-
-
-def test_probe_child_gets_the_quoth_environment(monkeypatch, tmp_path):
-    # The SDK passes only PATH/HOME/... to the child: without these the probe's `quoth mcp`
-    # looked for models under $HOME and failed every hourly self-check on a real host.
-    from quoth.nightly import probe_env
-    monkeypatch.setenv('QUOTH_MODEL_CACHE', str(tmp_path / 'models'))
-    monkeypatch.setenv('QUOTH_HOME', str(tmp_path / 'state'))
-    monkeypatch.setenv('HERMES_HOME', str(tmp_path / 'hermes'))
-    monkeypatch.setenv('UNRELATED_SECRET', 'x')
-    env = probe_env()
-    assert env['QUOTH_MODEL_CACHE'] == str(tmp_path / 'models')
-    assert env['QUOTH_HOME'] == str(tmp_path / 'state') and env['HERMES_HOME'] == str(tmp_path / 'hermes')
-    assert 'UNRELATED_SECRET' not in env and 'PATH' in env and env['PYTHONPATH']
-
-
-def test_probe_reports_a_tool_error_by_class_only():
-    # A tool error used to reach json.loads and fail as a bare decode error.
-    from types import SimpleNamespace as NS
-    from quoth.nightly import ProbeError, probe_payload
-    err = NS(is_error=True, content=[NS(text='Error executing tool evidence_bundle: '
-                                             'EmbedderUnavailable: files not found under /opt/x')])
-    with pytest.raises(ProbeError) as raised:
-        probe_payload(err)
-    assert (raised.value.code, raised.value.error_class) == ('probe_tool_error', 'EmbedderUnavailable')
-    assert '/opt' not in str(raised.value)
-    with pytest.raises(ProbeError, match='probe_not_json'):
-        probe_payload(NS(is_error=False, content=[NS(text='not json')]))
-    assert probe_payload(NS(is_error=False, content=[NS(text='{"hits": []}')])) == {'hits': []}
-
-
-def test_tool_error_class_never_keeps_the_message():
-    from quoth.nightly import tool_error_class
-    assert tool_error_class('EmbedderUnavailable: files not found under /opt/x') == 'EmbedderUnavailable'
-    assert tool_error_class('/opt/x not found') == 'unknown'
