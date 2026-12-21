@@ -1297,8 +1297,11 @@ class Quoth:
             except Exception:
                 dense = []
         scores = dict(dense)
-        if ranked:  # meaning was asked: words add only through a rare word. Cold or failed: words as on main
-            lexical = _rare_word_matches(lexical, query)
+        if ranked:  # meaning was asked: words add only through a rare word. Cold or failed: words as on main.
+            # A memory the index does not hold yet (it refills after a restart) could not match by meaning,
+            # so its word match stays.
+            rare = {c["id"] for c in _rare_word_matches(lexical, query)}
+            lexical = [c for c in lexical if c["id"] in rare or self.claim_index.text(c["id"]) is None]
         lexical = lexical[:CLAIM_POOL]
         with self.lock:
             views = ledger.servable(self.conn, [cid for cid, _ in dense]) if dense else []

@@ -231,13 +231,16 @@ def test_memory_search_returns_up_to_six_claims_and_logs_their_ids(tmp_path, sta
 
 
 class _Index:
-    """A warm claim index that finds `ids` for any query."""
+    """A warm claim index that finds `ids` for any query; it holds `held` (default: every memory)."""
 
-    def __init__(self, ids):
-        self.ids = ids
+    def __init__(self, ids, held=None):
+        self.ids, self.held = ids, held
 
     def __len__(self):
-        return len(self.ids)
+        return len(self.ids) if self.held is None else len(self.held)
+
+    def text(self, claim_id):
+        return "indexed" if self.held is None or claim_id in self.held else None
 
     def rank(self, vector, k):
         return [(cid, 0.9) for cid in self.ids][:k]
@@ -278,6 +281,23 @@ def test_a_well_known_name_still_finds_its_memories_when_meaning_finds_none(tmp_
             assert len(found) == sidecar.PREFETCH_CLAIMS and set(found) < set(ids), query
         app.claim_index = _Index([])  # an index with no claims yet is a cold one
         assert len(app.memories("Elena")) == sidecar.PREFETCH_CLAIMS
+    finally:
+        app.close()
+
+
+def test_while_the_index_refills_after_a_restart_unindexed_memories_keep_their_word_matches(
+        tmp_path, state_db):  # noqa: F811
+    """The index refills 32 claims at a time after a restart: a memory it does not hold yet cannot match by
+    meaning, so a common word still finds it (eight about Elena, four indexed: a search for her finds the
+    four that are not)."""
+    app = _app(tmp_path, state_db)
+    try:
+        with app.lock:
+            ids = [_accept(app.conn, f"Elena {w} the garden on Sunday.") for w in
+                   ("waters", "weeds", "mows", "prunes", "rakes", "plants", "digs", "sweeps")]
+        app.evidence.queries = types.SimpleNamespace(vector=lambda model, embedder, q: None, embedder=lambda model: None)
+        app.claim_index = _NoMatch([], held=set(ids[:4]))
+        assert sorted(m["id"] for m in app.memories("Elena")) == sorted(ids[4:])
     finally:
         app.close()
 
