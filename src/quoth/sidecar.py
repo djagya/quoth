@@ -60,7 +60,7 @@ import numpy as np
 
 from . import __version__, paths
 from .ledger import core as ledger
-from .ledger.authored import (StateDbVerifier, approval, find_authored, is_assent, is_undo,
+from .ledger.authored import (StateDbVerifier, approval, canonical_locators, find_authored, is_assent, is_undo,
                               message_time, owner_message, owner_messages, previous_authored)
 from .claim_index import ClaimIndex
 from .episodes import MAX_QUERY
@@ -1153,6 +1153,8 @@ class Quoth:
             valid_from = valid_from or (note or {}).get("note_date")
         else:
             verifier = StateDbVerifier(self.state_db) if self.state_db else None
+            if locator and self.state_db:
+                locator = canonical_locators(self.state_db, [locator])[locator]  # one source for every copy
             if locator and self.state_db and not valid_from:
                 valid_from = message_time(self.state_db, locator)
         with self.lock:
@@ -1538,16 +1540,13 @@ class Quoth:
                 **result, "messages": self._cited(result["messages"])}
 
     def _cited(self, messages: list[dict]) -> list[dict]:
-        """Each message with `cited_by`: the claims taken from it, or from a copy of it on the same page (the same
-        timestamp and words: a compaction kept it twice), that still stand: pending, or accepted current or past
-        (one ledger query for the page), oldest first."""
+        """Each message with `cited_by`: the claims taken from it, or from a copy of it (the same timestamp and
+        words: a compaction kept it twice), that still stand: pending, or accepted current or past (one ledger
+        query for the page), oldest first."""
+        canon = canonical_locators(self.state_db, [m["locator"] for m in messages])  # claims cite the lowest copy
         with self.lock:
-            cited = ledger.cited_by(self.conn, [m["locator"] for m in messages])
-        by_copy: dict[tuple, dict[int, dict]] = {}
-        for m in messages:
-            by_copy.setdefault((m["timestamp"], m["text"]), {}).update((c["id"], c) for c in cited[m["locator"]])
-        return [m | {"cited_by": sorted(by_copy[(m["timestamp"], m["text"])].values(), key=lambda c: c["id"])}
-                for m in messages]
+            cited = ledger.cited_by(self.conn, canon.values())
+        return [m | {"cited_by": cited[canon[m["locator"]]]} for m in messages]
 
     def _submit_lanes(self, query: str, session_id: str, k_candidates: int = 0) -> list:
         return [(lane, lane.submit(query, session_id, k_candidates)) for lane in self._lanes()]

@@ -12,6 +12,7 @@ import json
 import re
 import sqlite3
 import unicodedata
+from collections.abc import Iterable
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -392,6 +393,30 @@ def message_time(state_db: str | Path, locator: str) -> str | None:
     except sqlite3.Error:
         return None
     return _utc(row[0]) if row and row[0] else None
+
+
+def canonical_locators(state_db: str | Path, locators: Iterable[str]) -> dict[str, str]:
+    """Each locator mapped to the lowest-id visible row with its timestamp and content (a compaction kept the
+    message twice), so a message has one source however many copies state.db lists; a locator that is no
+    eligible message maps to itself."""
+    out = {loc: loc for loc in locators}
+    try:
+        db = sqlite3.connect(f"file:{Path(state_db).resolve()}?mode=ro", uri=True)
+        try:
+            for loc in out:
+                match = LOCATOR_RE.fullmatch(loc)
+                row = match and _user_message(db, match["session"], int(match["message"]))
+                first = row and db.execute(  # the bare session_id comes with the row MIN(id) picks
+                    "SELECT m.session_id, MIN(m.id) FROM sessions s CROSS JOIN messages m ON m.session_id = s.id"
+                    " WHERE m.role = 'user' AND (m.active = 1 OR m.compacted = 1) AND m.timestamp = ?"
+                    " AND m.content = ?" + not_injected_sql(db), (row[1], row[0])).fetchone()
+                if first and first[1] is not None:
+                    out[loc] = f"hermes:{first[0]}:{first[1]}"
+        finally:
+            db.close()
+    except sqlite3.Error:
+        pass
+    return out
 
 
 def _utc(ts: float) -> str:

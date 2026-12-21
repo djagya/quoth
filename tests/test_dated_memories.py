@@ -1594,6 +1594,26 @@ def test_a_copy_free_range_lists_the_same_locators_in_the_same_order_as_before(a
             assert got == expected
 
 
+def test_a_forgotten_memory_does_not_come_back_unreviewed_from_a_copy_of_its_message(app):
+    # Hermes can hold visible copies (same timestamp and words, other ids): they are one source for the locator rule.
+    msg = ("[Ari] I moved to a flat in Berlin last spring. The balcony faces the old canal and gets sun all "
+           "afternoon.")
+    _add_rows(app, [(201, "tg3", DAY0 + 10, msg), (202, "tg4", DAY0 + 10, msg)])
+    first = _propose(app, text="Ari lives in Berlin.", quote="I moved to a flat in Berlin",
+                     locator="hermes:tg3:201", auto=True)
+    assert first["auto_accepted"]
+    core.forget(app.conn, first["claim"]["id"], "wrong")
+    copy = _propose(app, text="Ari's home gets afternoon sun.", quote="gets sun all afternoon",
+                    locator="hermes:tg4:202", auto=True)
+    assert not copy["auto_accepted"] and copy["auto_refused"] == "has_history"
+    # Both copies show the claim cited from the lowest one, on a page of their own or whole.
+    listed = app.owner_messages({**DAY, "limit": 10})["messages"]
+    assert {m["locator"]: [c["id"] for c in m["cited_by"]] for m in listed} == {
+        "hermes:tg3:201": [copy["claim"]["id"]], "hermes:tg4:202": [copy["claim"]["id"]]}
+    whole = app.owner_messages({"locator": "hermes:tg4:202"})["messages"][0]
+    assert [c["id"] for c in whole["cited_by"]] == [copy["claim"]["id"]]
+
+
 def test_a_page_reads_no_content_to_sort_and_reaches_messages_through_the_session_index(app, monkeypatch):
     _add_rows(app, COPY_ROWS)
     db = sqlite3.connect(app.state_db)
