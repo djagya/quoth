@@ -235,8 +235,7 @@ def propose(conn: sqlite3.Connection, *, text: str, kind: str, origin: str, prop
     `verifier` finds in that note (an `owner_note` with a quote is verified with `auto` or when a `verifier` is given). An auto-added
     claim is served by recall at once, and a scheduled job may pick it for the core (`compile.pick`) before the
     owner's review (`accept`); the owner's `reject` drops it. It stays pending, with `auto_refused`, when it or
-    its subject's current value is `consent` ("consent_needs_review"), when its subject's current value is one
-    the owner reviewed ("reviewed_value": an auto-add never replaces it), or as `_identity` finds
+    its subject's current value is `consent` ("consent_needs_review"), or as `_identity` finds
     ("has_history", "same_quote", "same_source"), when its subject's current value has the same date and time
     ("same_date": a tie is never settled by which arrived first; a date-only value ties its whole day), or when it names in `supersedes`
     a claim dated after it ("dated_before_named": the owner confirms such a correction).
@@ -301,8 +300,6 @@ def propose(conn: sqlite3.Connection, *, text: str, kind: str, origin: str, prop
                     else "replace_pending" if replaced_pending else "add")
         if kind == "consent" or any(r["kind"] == "consent" for r in standing):
             refused = "consent_needs_review"  # consent and boundaries are the owner's call, always reviewed
-        elif any(r["reviewed_at"] is not None for r in standing):
-            refused = "reviewed_value"  # what the owner reviewed changes only by the owner's review
         elif refused is None and any(r["id"] != supersedes and _tie(r["valid_from"], valid_from or now) for r in standing):
             refused = "same_date"  # two values at one instant (or a date-only one on a day): the owner's call
         elif refused is None and supersedes is not None and (
@@ -546,25 +543,28 @@ def quotes_overlap(a: str | None, b: str | None) -> bool:
 def _identity(conn, key, quote, locator, valid_from, subject_key, supersedes) -> tuple[sqlite3.Row | None, str | None]:
     """What a proposal (normalized words `key`, `quote` from source `locator`) repeats, in one lookup over all claims:
     (live claim, None) is a no-op; (None, reason) stays pending (docs/LEDGER.md, "The same fact again"):
-    "has_history" when these words have a history (dropped, forgotten, reworded), "same_quote" when its quote
-    overlaps any claim's quote (`quotes_overlap`, any source, any status: a copy, a re-sent message, a page
-    and a message saying it alike), "same_source" for a second value of its subject from its source and day."""
+    "has_history" when these words, or words its quote overlaps (`quotes_overlap`: any source, any status), have a
+    history (dropped, forgotten, reworded); "same_quote" when its quote overlaps a live claim's (a copy, a re-sent
+    message, a page and a message saying it alike); "same_source" for a second value of its subject from its
+    source and day."""
     rows = conn.execute(f"SELECT *, {_CURRENT} AS cur, review_status = 'accepted' AND NOT {_FORGOTTEN}"
                         f" OR review_status = 'pending' AND {_CURRENT} AS live FROM claims").fetchall()
     by_id = {r["id"]: r for r in rows}
-    removed = False
-    for match in (r for r in rows if normalize(r["text"]) == key):
+    removed = overlap = False
+    for match in rows:
+        same_words, same_quote = normalize(match["text"]) == key, quotes_overlap(quote, match["evidence_quote"])
+        if not (same_words or same_quote):
+            continue
         row = match
         while (edit := by_id.get(row["superseded_by"])) and edit["supersedes"] == row["id"] \
                 and edit["proposer"] == "review_edit" and edit["review_status"] == "accepted":
             row = edit  # the owner's edit words the same value anew
-        if row["live"] and (match["cur"] or valid_from and _day(row["valid_from"]) == _day(valid_from)):
+        if same_words and row["live"] and (match["cur"] or valid_from and _day(row["valid_from"]) == _day(valid_from)):
             return row, None
         removed = removed or row is not match or not match["live"]  # anything but a live value
-    if removed:
-        return None, "has_history"  # these words have a history: the owner decides
-    if quote and any(quotes_overlap(quote, r["evidence_quote"]) for r in rows):
-        return None, "same_quote"  # the same words again, maybe a copy: the owner tells which
+        overlap = overlap or same_quote
+    if removed or overlap:
+        return None, "has_history" if removed else "same_quote"  # the owner decides, or tells which
     if supersedes is None and subject_key and valid_from and any(
             r["live"] and r["evidence_locator"] == locator and r["subject_key"] == subject_key
             and _day(r["valid_from"]) == _day(valid_from) for r in rows if locator):
