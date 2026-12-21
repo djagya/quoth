@@ -194,7 +194,8 @@ class MemoryViews:
         return conn
 
     def _sidecar(self, method: str, route: str, body: dict | None = None, *,
-                 single_flight: bool = True, allow_unhealthy: bool = False, partial: bool = False) -> dict:
+                 single_flight: bool = True, allow_unhealthy: bool = False,
+                 allow_partial: bool = False) -> dict:
         if self.sidecar_socket is None:
             raise MemoryViewError(503, "sidecar_unconfigured")
         # Ledger views are cheap SQLite reads; only recall/episodes share the evidence worker.
@@ -206,7 +207,8 @@ class MemoryViews:
             try:
                 payload = None if body is None else json.dumps(body).encode()
                 conn.request(method, route, body=payload,
-                             headers={"Content-Type": "application/json"} if payload else {})
+                             headers={"User-Agent": "quoth-memory-page",
+                                      **({"Content-Type": "application/json"} if payload else {})})
                 response = conn.getresponse()
                 raw = response.read(MAX_SIDECAR_RESPONSE + 1)
                 status = response.status
@@ -226,8 +228,8 @@ class MemoryViews:
             raise MemoryViewError(502, "sidecar_invalid_response")
         if allow_unhealthy and status == 503 and data.get("schema") == "quoth-sidecar/v1":
             return data  # a red sidecar still reports its full health
-        if partial and isinstance(data.get("memories"), list):
-            return data  # a failed vault search still carries the memories found
+        if allow_partial and status == 503 and "memories" in data:
+            return data  # a search whose notes failed: the sidecar sends its memories with the error
         if status != 200 or not data.get("ok"):
             code = data.get("error") if isinstance(data.get("error"), str) and TOKEN.fullmatch(data["error"]) \
                 else "sidecar_error"
@@ -433,7 +435,7 @@ class MemoryViews:
         text = body.get("text")
         if not isinstance(text, str) or not 1 <= len(text.strip()) <= 2048:
             raise MemoryViewError(400, "invalid_text")
-        out = self._sidecar("POST", "/v1/evidence", {"query": text, "dry_run": True}, partial=True)
+        out = self._sidecar("POST", "/v1/evidence", {"query": text, "dry_run": True}, allow_partial=True)
         error = out.get("error") if not out.get("ok", True) else None
         return {"notes_error": error if isinstance(error, str) and TOKEN.fullmatch(error) else None,
                 "memories": [{k: c.get(k) for k in ("id", "kind", "authority", "text", "since", "reviewed", "label")}
@@ -446,7 +448,7 @@ class MemoryViews:
         if not isinstance(query, str) or not 1 <= len(query.strip()) <= 2048 or type(k) is not int \
                 or not 1 <= k <= 20:
             raise MemoryViewError(400, "invalid_query")
-        out = self._sidecar("POST", "/v1/episodes", {"query": query, "k": k, "dry_run": True})
+        out = self._sidecar("POST", "/v1/episodes", {"query": query, "k": k, "dry_run": True})  # the owner's search, not Sera's
         return {"answer_use": out.get("answer_use"),
                 "hits": [{key: h.get(key) for key in ("locator", "timestamp", "score", "text")}
                          for h in out.get("hits", []) if isinstance(h, dict)]}

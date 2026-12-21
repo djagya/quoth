@@ -210,6 +210,53 @@ def test_review_queue_backlog_is_warn(tmp_path, fake, heartbeat):
     assert health.exit_code(rows, fail_on_warn=True) == 3
 
 
+@pytest.mark.parametrize("reason", ["core_picks_behind", "core_stale", "core_unpublished", "core_unreadable"])
+def test_core_reasons_fail_their_own_row_and_leave_the_backlog_row(tmp_path, fake, heartbeat, reason):
+    fake.body["ledger"].update(status="red", reasons=["pending_queue_old", reason], pending=50)
+    rows = rows_by_name(everything(tmp_path, fake))
+    assert rows["quoth/core"] == {"row": "quoth/core", "status": "FAIL", "detail": reason}
+    assert rows["quoth/review-queue"]["status"] == "WARN"
+    assert rows["quoth/review-queue"]["detail"].startswith("pending_queue_old: 50 pending")
+    fake.body["ledger"].update(reasons=[reason], pending=3)
+    rows = rows_by_name(everything(tmp_path, fake))
+    assert rows["quoth/review-queue"]["status"] == "PASS" and rows["quoth/core"]["status"] == "FAIL"
+
+
+def test_a_plugin_of_another_version_warns_on_the_sidecar_row(tmp_path, fake, heartbeat):
+    fake.body["plugin_version"] = __version__
+    assert rows_by_name(everything(tmp_path, fake))["quoth/sidecar"]["status"] == "PASS"
+    fake.body["plugin_version"] = "0.1.0"
+    row = rows_by_name(everything(tmp_path, fake))["quoth/sidecar"]
+    assert row["status"] == "WARN" and "the Hermes plugin runs 0.1.0: reinstall it" in row["detail"]
+    fake.body["plugin_version"] = None  # no plugin request since the sidecar started
+    assert rows_by_name(everything(tmp_path, fake))["quoth/sidecar"]["status"] == "PASS"
+
+
+def test_a_plugin_that_names_no_version_warns_on_the_sidecar_row(tmp_path, fake, heartbeat):
+    fake.body["plugin_version"] = "unknown"  # what the sidecar records for a pre-version plugin
+    row = rows_by_name(everything(tmp_path, fake))["quoth/sidecar"]
+    assert row["status"] == "WARN" and "the Hermes plugin runs unknown: reinstall it" in row["detail"]
+
+
+def test_a_plugin_version_mismatch_shows_whatever_state_the_sidecar_row_is_in(tmp_path, fake, heartbeat):
+    fake.body["plugin_version"] = "0.1.0"
+    fake.body["reranker"] = {"status": "unavailable", "attempts": 2, "retry_in_s": 30}
+    row = rows_by_name(everything(tmp_path, fake))["quoth/sidecar"]  # already WARN
+    assert row["status"] == "WARN" and "reranker unavailable" in row["detail"] and "plugin runs 0.1.0" in row["detail"]
+    fake.body["evidence"] = {"status": "unavailable"}
+    row = rows_by_name(everything(tmp_path, fake))["quoth/sidecar"]  # FAIL stays FAIL
+    assert row["status"] == "FAIL" and "plugin runs 0.1.0" in row["detail"]
+
+
+def test_a_hermes_without_prompt_refresh_warns_on_the_sidecar_row(tmp_path, fake, heartbeat):
+    fake.body["plugin_version"] = __version__
+    fake.body["plugin_refresh"] = "unsupported"
+    row = rows_by_name(everything(tmp_path, fake))["quoth/sidecar"]
+    assert row["status"] == "WARN" and "sessions refresh-prompts" in row["detail"]
+    fake.body["plugin_refresh"] = None
+    assert rows_by_name(everything(tmp_path, fake))["quoth/sidecar"]["status"] == "PASS"
+
+
 def test_review_queue_without_ledger_block_is_warn(tmp_path, fake, heartbeat):
     del fake.body["ledger"]
     assert rows_by_name(everything(tmp_path, fake))["quoth/review-queue"]["status"] == "WARN"

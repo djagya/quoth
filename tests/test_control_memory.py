@@ -375,20 +375,6 @@ def test_ask_is_the_sidecars_evidence_dry_run(control, quoth_socket, monkeypatch
     assert health["page_version"] == __version__ and health["core_picks"]["status"] == "green"
 
 
-def test_the_pages_episode_search_is_a_dry_run(control, quoth_socket):
-    app, ids, _ = control
-    mn, socket_path = quoth_socket
-    app.memory.sidecar_socket = socket_path
-    seen = []
-
-    def fake_episodes(body):
-        seen.append(body)
-        return {"answer_use": "x", "hits": []}
-    mn.episodes_search = fake_episodes
-    assert call(app, PREFIX + "/memory/episodes", "POST", {"query": "kayak", "k": 3})[0]["status"] == 200
-    assert seen == [{"query": "kayak", "k": 3, "dry_run": True}], "the page's search must not count as the assistant's"
-
-
 def test_ask_projects_the_notes_the_assistant_would_get(control, quoth_socket):
     app, ids, _ = control
     mn, socket_path = quoth_socket

@@ -88,8 +88,9 @@ class Refused(Exception):
 class ReviewCards:
     """Open cards (in memory: a gateway restart closes them) and the Telegram handler."""
 
-    def __init__(self, client: Callable[[], SidecarClient]):
+    def __init__(self, client: Callable[[], SidecarClient], on_reply: Callable[[dict], None]):
         self._client = client
+        self._on_reply = on_reply  # sees each review reply (the plugin asks Hermes to refresh the core)
         self.bot: Any = None
         self.loop: asyncio.AbstractEventLoop | None = None
         self.cards: dict[str, Card] = {}
@@ -244,6 +245,7 @@ class ReviewCards:
         reply = self._client().post("/v1/review", {**body, "context": "primary"}, timeout=TIMEOUT)
         if not reply.get("ok"):
             raise Refused(str(reply.get("error") or "refused"))
+        self._on_reply(reply)
         return reply
 
     def _data(self, card: Card) -> dict:
