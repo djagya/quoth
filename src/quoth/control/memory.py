@@ -193,7 +193,8 @@ class MemoryViews:
         return conn
 
     def _sidecar(self, method: str, route: str, body: dict | None = None, *,
-                 single_flight: bool = True, allow_unhealthy: bool = False) -> dict:
+                 single_flight: bool = True, allow_unhealthy: bool = False,
+                 allow_partial: bool = False) -> dict:
         if self.sidecar_socket is None:
             raise MemoryViewError(503, "sidecar_unconfigured")
         # Ledger views are cheap SQLite reads; only recall/episodes share the evidence worker.
@@ -226,6 +227,8 @@ class MemoryViews:
             raise MemoryViewError(502, "sidecar_invalid_response")
         if allow_unhealthy and status == 503 and data.get("schema") == "quoth-sidecar/v1":
             return data  # a red sidecar still reports its full health
+        if allow_partial and status == 503 and "memories" in data:
+            return data  # a search whose notes failed: the sidecar sends its memories with the error
         if status != 200 or not data.get("ok"):
             code = data.get("error") if isinstance(data.get("error"), str) and TOKEN.fullmatch(data["error"]) \
                 else "sidecar_error"

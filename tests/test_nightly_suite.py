@@ -149,7 +149,7 @@ def run_suite_gate(tmp_path, comparison=None, suite=None, **kwargs):
     src, vault, pointer = setup(tmp_path)
     calls = []
 
-    def evaluate(old, candidate, gated, out_dir, *, mode, note_changes):
+    def evaluate(old, candidate, gated, out_dir, *, mode, note_changes, run_embedder):
         calls.append({'sets': [e.id for e in gated.entries], 'out_dir': out_dir, 'mode': mode})
         out_dir.mkdir(parents=True)
         return comparison or _comparison(nm=('regression', 0), nmq=('quality', 0)), {
