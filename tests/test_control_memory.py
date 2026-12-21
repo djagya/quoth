@@ -1,6 +1,7 @@
 """Read-only memory views of the control sidecar: synthetic ledger, receipts and sidecar only."""
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 import hashlib
 import io
 import json
@@ -21,6 +22,7 @@ from quoth.control.memory import MemoryViews, connect_ro
 from quoth.episodes import Episodes
 from quoth.ledger import core as ledger
 from quoth.ledger.compile import publish_core
+from quoth.prefetch_log import PrefetchLog
 
 SENTINEL = "PRIVATE_SENTINEL_NOTE_TEXT"
 
@@ -384,14 +386,31 @@ def test_ask_projects_the_notes_the_assistant_would_get(control, quoth_socket):
         assert body == {"query": "kayak", "dry_run": True}
         return {"memories": [{"id": 7, "kind": "environment", "authority": "assistant", "text": "t", "since": "2026-01-02",
                               "reviewed": False, "secret_field": "x"}],
-                "hits": [{"locator": "PROJECTS/Garden.md:1-3", "note_date": "2026-01-02", "text": "n" * 900, "path": "PROJECTS/Garden.md"}],
+                "hits": [{"locator": "PROJECTS/Garden.md:1-3", "note_date": "2026-01-02", "text": "n" * 1800, "path": "PROJECTS/Garden.md"}],
                 "provenance": {"snapshot_id": "s"}}
     mn.evidence_bundle = fake_evidence
     out = call(app, PREFIX + "/memory/ask", "POST", {"text": "kayak"})[1]
     assert out["notes_error"] is None
     assert out["memories"] == [{"id": 7, "kind": "environment", "authority": "assistant", "text": "t", "since": "2026-01-02",
                                 "reviewed": False, "label": None}]
-    assert out["notes"] == [{"locator": "PROJECTS/Garden.md:1-3", "note_date": "2026-01-02", "text": "n" * 600}]
+    assert out["notes"] == [{"locator": "PROJECTS/Garden.md:1-3", "note_date": "2026-01-02", "text": "n" * 1800}]
+
+
+def test_the_pages_version_shows_without_the_sidecar(control, tmp_path):
+    app, _, _ = control
+
+    def health():
+        headers, out = call(app, PREFIX + "/memory/sidecar")
+        assert headers["status"] == 200
+        return out
+    assert health() == {"page_version": __version__, "error": "sidecar_unconfigured"}
+    app.memory.sidecar_socket = tmp_path / "absent.sock"
+    assert health() == {"page_version": __version__, "error": "sidecar_unavailable"}
+    assert app.memory.sidecar_slot.acquire(blocking=False)
+    try:
+        assert health() == {"page_version": __version__, "error": "busy"}
+    finally:
+        app.memory.sidecar_slot.release()
 
 
 def test_sidecar_calls_are_single_flight(control, quoth_socket):
@@ -525,3 +544,45 @@ def test_control_cli_has_no_lab_flags(tmp_path):
     from quoth.control.__main__ import main
     with pytest.raises(SystemExit):
         main(["--snapshot", str(tmp_path / "x.db")])
+
+
+def test_a_memorys_last_lookup_comes_from_the_prefetch_log(tmp_path, quoth_socket, ledger_db):
+    """The newest `tool` record that returned the memory, within the log's retention; no row with the log off."""
+    mn, socket_path = quoth_socket
+    ids = ledger_db[2]
+    page = ControlApp(memory=MemoryViews(sidecar_socket=socket_path))
+    claim = lambda ident: call(page, PREFIX + "/memory/claims/%d" % ident)[1]
+    assert "lookup" not in claim(ids["second"])  # the log is off
+
+    mn.prefetch_log = PrefetchLog(tmp_path / "log", days=30)
+    mn.prefetch_log.flush()
+    assert claim(ids["second"])["lookup"] == {"at": None, "days": 30}
+
+    def day_file(ago, *records):
+        day = datetime.now(timezone.utc).date() - timedelta(days=ago)
+        with (tmp_path / "log" / f"prefetch-{day.isoformat()}.jsonl").open("a") as out:
+            out.writelines(json.dumps(r, separators=(",", ":")) + "\n" for r in records)
+
+    def tool(ts, *memories):
+        return {"type": "tool", "ts": ts, "tool": "evidence_bundle", "memories": list(memories)}
+
+    day_file(40, tool("2000-01-01T00:00:00.000+00:00", ids["second"]))  # older than the log keeps
+    assert claim(ids["second"])["lookup"]["at"] is None
+    day_file(9, tool("2001-02-03T00:00:00.000+00:00", ids["second"]))
+    day_file(3, tool("2001-02-04T00:00:00.000+00:00", ids["second"], ids["tea"]),
+             tool("2001-02-05T00:00:00.000+00:00", ids["second"]),
+             {"type": "prefetch", "ts": "2001-02-06T00:00:00.000+00:00", "memories": [ids["second"]]})
+    day_file(1, tool("2001-02-07T00:00:00.000+00:00", ids["tea"]))
+    with (tmp_path / "log" / f"prefetch-{(datetime.now(timezone.utc).date()).isoformat()}.jsonl").open("a") as out:
+        out.write('{"type":"tool","memories":[\n')  # a line cut off mid-write
+    assert claim(ids["second"])["lookup"] == {"at": "2001-02-05T00:00:00.000+00:00", "days": 30}
+
+    # The page's own question is a dry run; the assistant's search is what counts, as the sidecar logs it.
+    assert call(page, PREFIX + "/memory/ask", "POST", {"text": "where is the kayak shed"})[0]["status"] == 200
+    mn.prefetch_log.flush()
+    assert claim(ids["second"])["lookup"]["at"] == "2001-02-05T00:00:00.000+00:00"
+    with pytest.raises(sidecar.SidecarError):  # no vault here; the memories are still returned and logged
+        mn.evidence_bundle({"query": "where is the kayak shed", "session_id": "s"})
+    mn.prefetch_log.flush()
+    at = claim(ids["second"])["lookup"]["at"]
+    assert datetime.fromisoformat(at).date() == datetime.now(timezone.utc).date()

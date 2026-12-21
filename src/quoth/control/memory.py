@@ -440,7 +440,7 @@ class MemoryViews:
         return {"notes_error": error if isinstance(error, str) and TOKEN.fullmatch(error) else None,
                 "memories": [{k: c.get(k) for k in ("id", "kind", "authority", "text", "since", "reviewed", "label")}
                              for c in out.get("memories", []) if isinstance(c, dict)],
-                "notes": [{"locator": h.get("locator"), "note_date": h.get("note_date"), "text": str(h.get("text") or "")[:600]}
+                "notes": [{"locator": h.get("locator"), "note_date": h.get("note_date"), "text": str(h.get("text") or "")}
                           for h in out.get("hits", []) if isinstance(h, dict)]}
 
     def episodes(self, body: dict) -> dict:
@@ -454,7 +454,11 @@ class MemoryViews:
                          for h in out.get("hits", []) if isinstance(h, dict)]}
 
     def sidecar_health(self) -> dict:
-        out = self._sidecar("GET", "/v1/health", allow_unhealthy=True)
+        """The sidecar's status, and always the page's own version: a down or busy sidecar says why in `error`."""
+        try:
+            out = self._sidecar("GET", "/v1/health", allow_unhealthy=True)
+        except MemoryViewError as exc:
+            return {"page_version": __version__, "error": exc.code}
         return {**{k: out.get(k) for k in ("version", "status", "ledger", "core_picks", "evidence",
                                            "quote_verification", "episodes", "owner_episodes")},
                 "page_version": __version__}
