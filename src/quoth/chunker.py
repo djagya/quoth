@@ -202,6 +202,25 @@ def chunk_markdown(content: str) -> tuple[dict, list[Chunk]]:
     return meta, chunks
 
 
+
+def note_text(chunks) -> str:
+    """A note's text again from its chunks ((line_start, line_end, text) in chunk order): each line once, in
+    line order, so a passage that two chunks split reads whole. A line `_split_line` cut into pieces is joined
+    back where each piece repeats the end of the one before. Lines no chunk holds are left out."""
+    pieces: dict[int, list[str]] = {}
+    for start, end, text in chunks:
+        parts = text.split("\n")
+        for no, line in zip(range(start, end + 1), parts if len(parts) == end - start + 1 else [text]):
+            if line not in pieces.setdefault(no, []):
+                pieces[no].append(line)
+    lines = []
+    for no in sorted(pieces):
+        line, *rest = pieces[no]
+        for piece in rest:
+            line += piece[next((k for k in range(min(len(line), len(piece)), 0, -1) if line.endswith(piece[:k])), 0):]
+        lines.append(line)
+    return "\n".join(lines)
+
 MAX_ALIASES = 8
 MAX_ALIAS_CHARS = 80
 

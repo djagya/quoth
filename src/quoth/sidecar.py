@@ -396,7 +396,7 @@ class Quoth:
                "status": "red" if queue["status"] == "red" or (snapshot or {}).get("status")
                not in (None, "ok") else "green",
                "ledger": {k: queue[k] for k in ("status", "reasons", "pending", "accepted_current",
-                                                "oldest_pending_age_days", "dropped_copies", "unreviewed")},
+                                                "oldest_pending_age_days", "unreviewed")},
                "core_picks": queue["core_picks"],
                "evidence": snapshot or {"status": "disabled"},
                "quote_verification": self.state_db is not None,
@@ -1141,10 +1141,9 @@ class Quoth:
             locator, origin = None, "assistant_proposal"
         # The source is checked by its field: a note against the snapshot, a message in state.db.
         # When the fact became true: as given, else when the cited note or message was written.
-        valid_from, refused, restate = _opt_str(body, "valid_from"), None, True
+        valid_from, refused = _opt_str(body, "valid_from"), None
         if origin == "owner_note":
             note = self._note_quote(locator, quote)
-            restate = not (note and note["explicit"])  # a private note's words never date a memory unreviewed
             verifier = lambda _locator, _quote: note is not None  # noqa: E731
             if note and fields["auto"] and note["explicit"]:
                 fields["auto"], refused = False, "private_note"  # a private note's words wait for review
@@ -1158,14 +1157,13 @@ class Quoth:
         with self.lock:
             result = ledger.propose(
                 self.conn, origin=origin, reason=reason, evidence_quote=quote or None,
-                evidence_locator=locator, verifier=verifier, valid_from=valid_from, restate=restate, **fields)
+                evidence_locator=locator, verifier=verifier, valid_from=valid_from, **fields)
         refused = result.get("auto_refused", refused)
         out = {"decision": result["decision"], "auto_accepted": result["auto_accepted"],
                "claim": _claim_view(result["claim"]), "closest": result["closest"],
-               **({"auto_refused": refused} if refused else {}),
-               **({"restated": result["restated"]} if "restated" in result else {})}
-        if result["auto_accepted"] or "restated" in result:
-            # Accepted memory, or a core line's date, changed without a review: publish the core.
+               **({"auto_refused": refused} if refused else {})}
+        if result["auto_accepted"]:
+            # Accepted memory changed without a review: publish the core.
             core = self._republish_core()
             if core is not None:
                 out["core"] = core
@@ -1244,10 +1242,7 @@ class Quoth:
         stamp_seen = _opt_str(body, "bucket_stamp")
         text, kind = _opt_str(body, "text"), _opt_str(body, "kind")
         note_extra, forget_reason = _opt_str(body, "note"), _opt_str(body, "reason")
-        # Copies of dropped originals also clear by page (`ids`, each still such a copy): with no
-        # suggestion behind them, a bucket over the cap has no other way through.
-        paged = bucket == ledger.DROPPED_COPIES and bool(ids)
-        if bucket is not None and not paged:
+        if bucket is not None:
             # A whole junk bucket, exactly as the owner saw it in the digest (its stamp).
             if ids:
                 raise SidecarError("ids_or_bucket")
@@ -1287,14 +1282,14 @@ class Quoth:
                 raise SidecarError("approval_spent")  # what was undone is not re-applied on the same words
             if tap is not None and used["decisions"]:
                 raise SidecarError("tap_spent")  # one tap, one decision: a repeated tap changes nothing
-            if bucket is not None and not paged:
+            if bucket is not None:
                 ids, stamp = ledger.bucket_state(self.conn, bucket)
                 if stamp != stamp_seen:
                     raise SidecarError("bucket_changed")
                 if len(ids) > ledger.BUCKET_CAP:
                     raise SidecarError("bucket_too_large")
             # A drop also rejects its family's restored copies: they count against the cap too.
-            if action == "reject" or bucket == ledger.DROPPED_COPIES:
+            if action == "reject":
                 dropping = ids
             elif action == "apply":
                 dropping = [cid for cid in ids if (ledger.current_suggestion(self.conn, cid) or {})
@@ -1304,9 +1299,7 @@ class Quoth:
             family = ledger.family_rejects(self.conn, dropping) - set(ids)
             if used["decisions"] + len(ids) + len(family) > ledger.BUCKET_CAP:
                 raise SidecarError("approval_cap_reached")
-            if bucket == ledger.DROPPED_COPIES:
-                applied = ledger.clear_dropped_copies(self.conn, ids, note=note, batch=locator)
-            elif action == "apply":
+            if action == "apply":
                 applied = ledger.apply_suggestions(self.conn, ids, note=note, batch=locator)
         if action == "apply":
             out = {"action": action, "approval_locator": locator,
@@ -1525,7 +1518,7 @@ class Quoth:
         times, UTC; `until` defaults to a day after `since`), oldest first, a page at a time, read
         from state.db with the quote check's rules (`authored.owner_messages`): each locator with
         a quote from its text passes `propose_claim`'s quote check. With `locator`, that one message, whole.
-        Each message lists the claims already taken from it, or from any copy of it, that still stand (`cited_by`)."""
+        Each message lists the claims already taken from it that still stand (`cited_by`)."""
         if self.state_db is None:
             raise SidecarError("state_db_unconfigured", 503)
         if locator := _opt_str(body, "locator"):  # an empty one is no locator: the date range
@@ -1543,14 +1536,11 @@ class Quoth:
                 **result, "messages": self._cited(result["messages"])}
 
     def _cited(self, messages: list[dict]) -> list[dict]:
-        """Each message with `cited_by`: the claims taken from it or from any copy of it (`copies`, dropped here) that
-        still stand: pending, or accepted current or past (one ledger query for the page), oldest first."""
+        """Each message with `cited_by`: the claims taken from it that still stand: pending, or accepted current
+        or past (one ledger query for the page), oldest first."""
         with self.lock:
-            cited = ledger.cited_by(self.conn, [loc for m in messages for loc in m["copies"]])
-        return [{k: v for k, v in m.items() if k != "copies"}
-                | {"cited_by": sorted({c["id"]: c for loc in m["copies"] for c in cited[loc]}.values(),
-                                      key=lambda c: c["id"])}
-                for m in messages]
+            cited = ledger.cited_by(self.conn, [m["locator"] for m in messages])
+        return [m | {"cited_by": cited[m["locator"]]} for m in messages]
 
     def _submit_lanes(self, query: str, session_id: str, k_candidates: int = 0) -> list:
         return [(lane, lane.submit(query, session_id, k_candidates)) for lane in self._lanes()]
@@ -1844,8 +1834,7 @@ def _queue_view(app: "Quoth", arg: str) -> str:
         plan = d["plan"]
         lines = [f"Memory review: {d['pending']} waiting", f"By suggestion: {counts}", f"By topic: {topics}"]
         if plan["cleanup"]:
-            lines.append(f"Clean-up first (duplicate, already in your notes, outdated, drop, copies of dropped"
-                         f" memories): {plan['cleanup']}; "
+            lines.append(f"Clean-up first (duplicate, already in your notes, outdated, drop): {plan['cleanup']}; "
                          f"then about {plan['to_read']} to read in ~{plan['rounds']} rounds.")
         lines += ["", "Say 'review memory' in chat to go through it.",
                   "/quoth queue <topic or suggestion> lists one group."]
@@ -2001,7 +1990,7 @@ def format_recall(claims: list[dict], hits: list[dict], vault_note: str | None =
                 lines.append(f"  - #{c['id']} previously ({history.span(c)}; replaced by #{c['superseded_by']},"
                              f" not current): {c['text']}{tag}")
             else:
-                since = f" (since {c['since'][:10]})" if c.get("since") else ""
+                since = f" ({ledger.dated(c['since'])})" if c.get("since") else ""
                 lines.append(f"- #{c['id']} {c['kind']}{since}: {c['text']}{tag}")
     if hits:
         label = indexed_label(indexed_at)

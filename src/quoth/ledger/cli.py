@@ -83,25 +83,21 @@ def main(argv=None) -> int:
                     help="Hermes state.db that verifies an owner_statement quote"
                          " (default $HERMES_HOME/state.db)")
 
+    decide = argparse.ArgumentParser(add_help=False)
+    decide.add_argument("id", type=int)
+    decide.add_argument("--via", help="locator of the owner's message that approved this decision (recorded as its"
+                                      " batch: `undo` reverts the decisions of one message together)")
     for name, text in (("accept", "accept a pending claim"), ("reject", "reject a pending claim")):
-        pr = sub.add_parser(name, help=text)
-        pr.add_argument("id", type=int)
-        pr.add_argument("--note")
-    pe = sub.add_parser("edit", help="replace a claim with the owner's wording (accepted)")
-    pe.add_argument("id", type=int)
+        sub.add_parser(name, help=text, parents=[decide]).add_argument("--note")
+    pe = sub.add_parser("edit", help="replace a claim with the owner's wording (accepted)", parents=[decide])
     pe.add_argument("--text")
     pe.add_argument("--kind", choices=core.KINDS)
     pe.add_argument("--note")
-    pf = sub.add_parser("forget", help="end an accepted claim's validity (it stays in history)")
-    pf.add_argument("id", type=int)
+    pf = sub.add_parser("forget", help="end an accepted claim's validity (it stays in history)", parents=[decide])
     pf.add_argument("--reason", required=True)
-    pu = sub.add_parser("undo-auto", help="return an auto-accepted claim to pending review")
-    pu.add_argument("id", type=int)
+    sub.add_parser("undo-auto", help="return an auto-accepted claim to pending review", parents=[decide])
     pq = sub.add_parser("queue", help="oldest pending claims for review")
     pq.add_argument("--limit", type=int, default=20)
-    px = sub.add_parser("expire", help="expire pending claims older than N days")
-    px.add_argument("--days", type=float, default=30)
-    px.add_argument("--dry-run", action="store_true", help="list what would expire, change nothing")
     ph = sub.add_parser("health", help="queue size/age and churn; exit 1 when red")
     ph.add_argument("--max-pending", type=int, default=40)
     ph.add_argument("--max-age-days", type=float, default=14)
@@ -135,22 +131,17 @@ def main(argv=None) -> int:
                                 supersedes=a.supersedes, verifier=verifier,
                                 valid_from=valid_from, auto=a.auto))
         elif a.cmd == "accept":
-            _print(core.accept(conn, a.id, note=a.note))
+            _print(core.accept(conn, a.id, note=a.note, batch=a.via))
         elif a.cmd == "reject":
-            _print(core.reject(conn, a.id, note=a.note))
+            _print(core.reject(conn, a.id, note=a.note, batch=a.via))
         elif a.cmd == "edit":
-            _print(core.edit(conn, a.id, text=a.text, kind=a.kind, note=a.note))
+            _print(core.edit(conn, a.id, text=a.text, kind=a.kind, note=a.note, batch=a.via))
         elif a.cmd == "forget":
-            _print(core.forget(conn, a.id, a.reason))
+            _print(core.forget(conn, a.id, a.reason, batch=a.via))
         elif a.cmd == "undo-auto":
-            _print(core.undo_auto_accept(conn, a.id))
+            _print(core.undo_auto_accept(conn, a.id, batch=a.via))
         elif a.cmd == "queue":
             _print(core.review_queue(conn, a.limit))
-        elif a.cmd == "expire":
-            if a.dry_run:
-                _print({"would_expire": core.expirable(conn, a.days)})
-            else:
-                _print({"expired": core.expire_pending(conn, a.days)})
         elif a.cmd == "health":
             result = core.health(conn, max_pending=a.max_pending, max_pending_age_days=a.max_age_days,
                                  core_dir=a.core_dir, core_budget=a.core_budget)

@@ -16,7 +16,7 @@ import os
 from pathlib import Path
 import uuid
 
-from .core import AUTHORITY, _CURRENT, LedgerRejected, _event, _fmt, _now, _parse, _tx, parse_time, spans
+from .core import AUTHORITY, _CURRENT, LedgerRejected, _event, _fmt, _now, _parse, _tx, dated, parse_time, spans
 
 # Section order of the core block, consent first; episodes stay in recall, never in the core.
 CORE_KINDS = ("consent", "correction", "identity", "preference", "environment", "person",
@@ -25,7 +25,7 @@ TITLES = {"identity": "Identity", "consent": "Consent and boundaries", "correcti
           "preference": "Preferences", "environment": "Environment", "person": "People",
           "taste": "Taste", "project_state": "Projects", "pointer": "Where things are"}
 HEADER = ("Core memory (accepted by the owner or stated in the owner's own words; each line says since"
-          " when it holds). Entries marked [unreviewed] were added from the owner's words and wait for"
+          " when it holds, or the day it was said). Entries marked [unreviewed] were added from the owner's words and wait for"
           " the owner's review; entries marked [inferred] are your inferences that the owner reviewed,"
           " not the owner's words.")
 CORE_BUDGET = 6000  # 4,800 characters at the default 0.2 headroom
@@ -34,7 +34,7 @@ PICKS_MAX_BEHIND_DAYS = 2
 _IN_CORE = (f"review_status = 'accepted' AND {_CURRENT}"
             f" AND kind IN ({','.join(repr(k) for k in CORE_KINDS)})")
 # Events that never change accepted memory: proposals, suggestions, pending expiry, picks.
-_NOT_MEMORY = ("proposed", "re_proposed", "suggested", "expired_latest_wins", "expired_age", PICKED)
+_NOT_MEMORY = ("proposed", "re_proposed", "suggested", "expired_latest_wins", PICKED)
 
 
 def _always(row) -> bool:
@@ -101,7 +101,7 @@ def compile_core(conn, budget_chars: int = CORE_BUDGET, headroom: float = 0.2, *
     for row in first + rest:
         line = "- " + row["text"].replace("\n", " ").strip()
         if row["id"] in since:
-            line += f" (since {since[row['id']][0][:10]})"
+            line += f" ({dated(since[row['id']][0])})"
         if AUTHORITY[row["origin"]] == "assistant":
             line += " [inferred]"
         if not _reviewed(row):
@@ -155,7 +155,8 @@ def pick(conn, claim_ids: list[int], stamp: str | None, *, actor: str, now: str 
     as of then, and a change made while the job ran counts as new. It is stored as `seen`, never
     later than the newest change (a made-up future stamp cannot hide changes); without one
     `stamp_required`, unparsable `invalid_stamp`. Each id that is not an accepted current claim of a core kind, or that goes in by itself, is
-    refused on its own ({id, error}); the rest are stored as the newest pick (a `core_picked`
+    refused on its own ({id, error}); a permission or boundary (`consent`) the owner has not reviewed is never
+    picked (`consent_unreviewed`); the rest are stored as the newest pick (a `core_picked`
     ledger event). Nothing is stored when every id is refused. Returns {picked, refused}.
     """
     if not stamp:
@@ -170,6 +171,7 @@ def pick(conn, claim_ids: list[int], stamp: str | None, *, actor: str, now: str 
                            " WHERE id = ?", (claim_id,)).fetchone()
         error = ("not_found" if row is None else "not_current" if not row["live"]
                  else "not_core_kind" if row["kind"] not in CORE_KINDS
+                 else "consent_unreviewed" if row["kind"] == "consent" and not _reviewed(row)
                  else "always_in" if _always(row) else None)
         if error:
             refused.append({"id": claim_id, "error": error})
