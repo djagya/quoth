@@ -501,12 +501,10 @@ def test_claim_sync_waits_for_quiet_and_catches_up_in_batches(monkeypatch):
             synced.append(1)
             return next(batches)
 
-    class Stop:  # the clock: the idle wait between passes, three passes in all
-        def is_set(self):
-            return len(passes) >= 3
-
-        def wait(self, seconds):
-            passes.append(seconds)
+    def wait(seconds):  # the clock: the idle wait between passes, three passes in all
+        passes.append(seconds)
+        if len(passes) >= 3:
+            raise KeyboardInterrupt  # ends the loop, which has no other end
 
     app = App()
 
@@ -515,7 +513,8 @@ def test_claim_sync_waits_for_quiet_and_catches_up_in_batches(monkeypatch):
         return next(waits)
 
     monkeypatch.setattr(sidecar, "_wait_quiet", quiet)
-    sidecar._claim_sync_loop(app, 60.0, Stop())
+    with pytest.raises(KeyboardInterrupt):
+        sidecar._claim_sync_loop(app, 60.0, wait)
     assert passes == [60.0, 60.0, 60.0] and len(synced) == 2
 
 
