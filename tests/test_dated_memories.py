@@ -1542,24 +1542,57 @@ def _pages(app, limit, **day):
     return pages
 
 
-def test_each_copy_is_listed_and_a_claim_taken_again_from_a_copy_waits_for_review(copies):
-    # Copies of one message (a compaction kept them) are listed as they are; the quote rule keeps a claim the
-    # job takes again from a copy out of memory until the owner says which it is.
-    assert _pages(copies, 2) == [["hermes:tg3:101", "hermes:tg3:102"], ["hermes:tg3:103", "hermes:tg3:104"],
-                                 ["hermes:tg4:105", "hermes:tg3:106"]]
+def test_copies_of_a_message_are_listed_once_and_a_claim_taken_again_from_a_copy_waits_for_review(copies):
+    # The copies a compaction kept are one message, listed by its lowest id; beta shares the timestamp but not the
+    # words, and the gate message is another message. The quote rule keeps a claim taken again from a copy out of
+    # memory until the owner says which it is.
+    assert _pages(copies, 2) == [["hermes:tg3:101", "hermes:tg3:102"], ["hermes:tg3:106"]]
     first = _propose(copies, text="Ari keeps bees on the north terrace.", quote="keep bees on the north terrace",
                      locator="hermes:tg3:101", auto=True)
     again = _propose(copies, text="Ari has bees on the north terrace.", quote="I keep bees on the north terrace",
                      locator="hermes:tg4:105", auto=True)
     assert first["auto_accepted"] and again["auto_refused"] == "same_quote" and not again["auto_accepted"]
-    # The listing shows every exact copy as used by what any of them gave (the nightly walk skips them all);
-    # beta shares the timestamp but not the words, and the gate message is another message.
     listed = {m["locator"]: [c["id"] for c in m["cited_by"]] for m in copies.owner_messages(DAY)["messages"]}
     both = [first["claim"]["id"], again["claim"]["id"]]
-    assert [listed[f"hermes:{loc}"] for loc in ("tg3:101", "tg3:103", "tg3:104", "tg4:105")] == [both] * 4
-    assert listed["hermes:tg3:102"] == [] and listed["hermes:tg3:106"] == []
+    assert listed == {"hermes:tg3:101": both, "hermes:tg3:102": [], "hermes:tg3:106": []}
     whole = copies.owner_messages({"locator": "hermes:tg3:103"})["messages"]
     assert set(whole[0]) == {"locator", "timestamp", "text", "truncated", "cited_by"}
+    assert [c["id"] for c in whole[0]["cited_by"]] == both
+
+
+@pytest.mark.parametrize("offset", [1, 2, 3, 4, 5])
+def test_a_page_that_starts_between_two_copies_does_not_list_the_later_one(copies, offset):
+    # Offsets count rows: 2 to 4 start on copies of alpha (103, 104, 105) whose first copy, 101, is before the page.
+    expected = ["hermes:tg3:102", "hermes:tg3:106"] if offset == 1 else ["hermes:tg3:106"]
+    page = copies.owner_messages({**DAY, "offset": offset})
+    assert [m["locator"] for m in page["messages"]] == expected and page["next_offset"] is None
+
+
+def _set_flags(app, message_id, active, compacted):
+    db = sqlite3.connect(app.state_db)
+    db.execute("UPDATE messages SET active = ?, compacted = ? WHERE id = ?", (active, compacted, message_id))
+    db.commit()
+    db.close()
+
+
+@pytest.mark.parametrize("layout", ["summary", "merged"])
+def test_a_carrier_row_and_its_kept_original_are_listed_once(app, layout):
+    _add_rows(app, [(201, "tg3", DAY0 + 10, BERLIN)], sessions=("tg3",))
+    hermes_compact(app.state_db, 201, layout)
+    _set_flags(app, 201, 0, 1)  # the original kept (compacted), beside the active carrier
+    assert [m["locator"] for m in app.owner_messages(DAY)["messages"]] == ["hermes:tg3:201"]
+
+
+def test_a_hidden_row_never_hides_a_visible_copy(app):
+    _add_rows(app, [(201, "tg3", DAY0 + 10, ALPHA), (202, "tg3", DAY0 + 10, ALPHA)], sessions=("tg3",))
+    _set_flags(app, 201, 0, 0)
+    assert [m["locator"] for m in app.owner_messages(DAY)["messages"]] == ["hermes:tg3:202"]
+
+
+def test_the_same_words_sent_at_another_time_are_listed_twice_and_their_copies_once(app):
+    _add_rows(app, [(201, "tg3", DAY0 + 10, ALPHA), (202, "tg3", DAY0 + 10, ALPHA), (203, "tg3", DAY0 + 20, ALPHA)],
+              sessions=("tg3",))
+    assert _pages(app, 1) == [["hermes:tg3:201"], ["hermes:tg3:203"]]
 
 
 def _todays_locators(state_db, since, until):
@@ -1606,10 +1639,9 @@ def test_a_forgotten_memory_does_not_come_back_unreviewed_from_a_copy_of_its_mes
     copy = _propose(app, text="Ari's home gets afternoon sun.", quote="gets sun all afternoon",
                     locator="hermes:tg4:202", auto=True)
     assert not copy["auto_accepted"] and copy["auto_refused"] == "has_history"
-    # Both copies show the claim, whichever copy it cites, on a page of their own or whole.
+    # The one listed row and each copy read whole show the claim, whichever copy it cites.
     listed = app.owner_messages({**DAY, "limit": 10})["messages"]
-    assert {m["locator"]: [c["id"] for c in m["cited_by"]] for m in listed} == {
-        "hermes:tg3:201": [copy["claim"]["id"]], "hermes:tg4:202": [copy["claim"]["id"]]}
+    assert {m["locator"]: [c["id"] for c in m["cited_by"]] for m in listed} == {"hermes:tg3:201": [copy["claim"]["id"]]}
     whole = app.owner_messages({"locator": "hermes:tg4:202"})["messages"][0]
     assert [c["id"] for c in whole["cited_by"]] == [copy["claim"]["id"]]
 
@@ -1635,7 +1667,7 @@ def test_a_carrier_holds_the_owners_words_and_the_history_of_the_message_it_carr
 
 
 def test_a_claim_citing_the_newest_copy_keeps_cited_by_and_has_history(app):
-    # Main's `find_authored` cites a message's newest copy; every copy shows that claim, and another copy sees
+    # Main's `find_authored` cites a message's newest copy; the listed copy shows that claim, and another copy sees
     # its history, with nothing stored to map one copy to another.
     _add_rows(app, [(201, "tg3", DAY0 + 10, BERLIN), (202, "tg3", DAY0 + 10, BERLIN)], sessions=("tg3",))
     with app.lock:
@@ -1644,8 +1676,7 @@ def test_a_claim_citing_the_newest_copy_keeps_cited_by_and_has_history(app):
                            evidence_locator="hermes:tg3:202", verifier=StateDbVerifier(app.state_db),
                            auto=True)["claim"]["id"]
     listed = app.owner_messages(DAY)["messages"]
-    assert {m["locator"]: [c["id"] for c in m["cited_by"]] for m in listed} == {
-        "hermes:tg3:201": [old], "hermes:tg3:202": [old]}
+    assert {m["locator"]: [c["id"] for c in m["cited_by"]] for m in listed} == {"hermes:tg3:201": [old]}
     core.forget(app.conn, old, "wrong")
     again = _propose(app, text="Ari's home gets afternoon sun.", quote="gets sun all afternoon",
                      locator="hermes:tg3:201", auto=True)
@@ -1667,10 +1698,12 @@ def test_a_page_reads_no_content_to_sort_and_reaches_messages_through_the_sessio
         return c
     monkeypatch.setattr("quoth.ledger.authored.sqlite3.connect", spy)
     app.owner_messages(DAY)
-    ranged = [q for q in seen if "ORDER BY" in q]
-    assert len(ranged) == 1 and "m.content" not in ranged[0] and "CROSS JOIN" in ranged[0]
-    plan = " ".join(r[3] for r in real(app.state_db).execute("EXPLAIN QUERY PLAN " + ranged[0]))
-    assert "SEARCH m USING INDEX idx_messages_session" in plan
+    ranged = [q for q in seen if "ORDER BY" in q]  # the range, then each walked row's earlier rows of its instant
+    assert sum("m.timestamp >=" in q for q in ranged) == 1 and len(ranged) > 1
+    for query in ranged:
+        assert "m.content" not in query and "CROSS JOIN" in query
+        plan = " ".join(r[3] for r in real(app.state_db).execute("EXPLAIN QUERY PLAN " + query))
+        assert "SEARCH m USING INDEX idx_messages_session" in plan, (query, plan)
 
 
 def test_message_time_of_a_missing_state_db_is_none(tmp_path):

@@ -221,8 +221,8 @@ written in that range, oldest first, read from Hermes `state.db` with the quote 
 `{since, until, messages, next_offset}`, each message `{locator, timestamp, text}` (the
 authored text, cut at 4,000 characters, `truncated` when cut). Runtime, injected and
 synthetic turns never appear; short messages and the same words said at another time do, at once. A copy
-of a message (one timestamp, the same words: a compaction kept it) is listed as it is, and `offset` counts
-the range's rows. A quote copied from a
+of a message (one timestamp, the same words: a compaction kept or carried it) is not listed again: the message
+is listed once, by the lowest id among its visible rows. `offset` counts the range's rows. A quote copied from a
 message's text with its `locator` passes `propose_claim`'s check. With `locator` alone
 (`hermes:<session>:<message>`) it returns that one owner's message whole, never cut:
 `{messages: [{locator, timestamp, text, truncated: false, cited_by}]}`, redacted as the list is

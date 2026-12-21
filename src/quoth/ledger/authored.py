@@ -439,9 +439,9 @@ def owner_messages(state_db: str | Path, since: float, until: float, *, limit: i
 
     {messages: [{locator, timestamp, text}], next_offset}: what `authored_text` accepts (a user turn of a
     primary chat, never injected, synthetic or runtime text), each with its authored payload, so a locator
-    with a quote from its text verifies. Short messages count. A copy of a message (a compaction kept it, or
-    the owner sent it again) is listed as its own message: a claim taken from both waits for review
-    (`propose`, "same_quote"). Credentials are redacted as `episode_search` does (a quote copied from
+    with a quote from its text verifies. Short messages count. A message is listed once: the rows of one `_key`
+    (a compaction kept or carried it) by the lowest id among the visible ones. The same words sent at another
+    time are another message. Credentials are redacted as `episode_search` does (a quote copied from
     redacted text does not verify). Text over MAX_LISTED_CHARS is cut (`truncated`; `owner_message` reads it
     whole). `offset` is a position in the range's user rows, not a count of messages: pass `next_offset`
     back for the next page; it is None when no more remain.
@@ -455,7 +455,9 @@ def owner_messages(state_db: str | Path, since: float, until: float, *, limit: i
             locator = f"hermes:{session_id}:{message_id}"  # the text is read only for the rows a page walks
             text = _authored(db.execute("SELECT content FROM messages WHERE id = ?", (message_id,)).fetchone()[0],
                              str(source)) if LOCATOR_RE.fullmatch(locator) else None
-            if text is None:
+            if text is None or any(  # an earlier visible row holds this message: it is the one listed
+                    LOCATOR_RE.fullmatch(f"hermes:{sid}:{mid}") and _key(db, sid, mid) == (ts, text) for mid, sid, _, _
+                    in _user_rows(db, "m.timestamp = ? AND m.id < ?", (ts, message_id)).fetchall()):
                 continue
             if len(listed) == limit:  # one more message exists past this page
                 next_offset = position
