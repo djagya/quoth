@@ -239,8 +239,8 @@ def test_ledger_is_opened_read_only_and_never_blocks_the_writer(control, ledger_
     reader = connect_ro(path)
     try:
         assert reader.execute("PRAGMA query_only").fetchone()[0] == 1
-        with pytest.raises(sqlite3.OperationalError):
-            reader.execute("UPDATE claims SET use_count = 99")
+        with pytest.raises(sqlite3.OperationalError, match="readonly"):
+            reader.execute("UPDATE claims SET review_note = 'x'")
         reader.execute("BEGIN")
         reader.execute("SELECT count(*) FROM claims").fetchone()
         # The live sidecar keeps writing while a page read transaction is open (WAL).
