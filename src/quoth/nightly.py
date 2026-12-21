@@ -9,6 +9,7 @@ import argparse
 from contextlib import redirect_stdout
 from datetime import UTC, datetime
 import fcntl
+from functools import cache
 
 import io
 import json
@@ -19,6 +20,7 @@ import re
 import shutil
 import signal
 import sys
+import threading
 import time
 import types
 import uuid
@@ -179,28 +181,22 @@ def gate_set_evidence(gate_set):
     return out
 
 
-_RUN_EMBEDDER = None  # inside `run()`: {model: embedder} loaded so far, shared by gate and self-check
+def load_embedder():
+    """A new copy of bge-m3, the gate's model."""
+    return get_embedder('bge-m3', threads=2)
 
 
-def run_embedder(model: str):
-    """This run's copy of `model`: the gate's eval loads it once and the self-check reuses it,
-    so a run never loads the model twice. Outside a run: a new copy, as before."""
-    if _RUN_EMBEDDER is None:
-        return get_embedder(model, threads=2)
-    if model not in _RUN_EMBEDDER:
-        _RUN_EMBEDDER[model] = get_embedder(model, threads=2)
-    return _RUN_EMBEDDER[model]
-
-
-def evaluate_pair(current: Path, candidate: Path, gate_set, private_runner: Path):
-    """Score both snapshots on the gate set and the private v2 set (harness retrieval)."""
+def evaluate_pair(current: Path, candidate: Path, gate_set, private_runner: Path, run_embedder=load_embedder):
+    """(current, candidate, evidence): both snapshots scored on the gate set and the private
+    v2 set (harness retrieval), on `run_embedder()`: a run's copy of bge-m3, which its
+    self-check then reuses. Outside a run: a new copy."""
     try:
-        return _evaluate_pair(current, candidate, gate_set, private_runner)
+        return _evaluate_pair(current, candidate, gate_set, private_runner, run_embedder)
     finally:
         _MATRIX_CACHE.clear()
 
 
-def _evaluate_pair(current: Path, candidate: Path, gate_set, private_runner: Path):
+def _evaluate_pair(current: Path, candidate: Path, gate_set, private_runner: Path, run_embedder):
     gate_set = as_set(gate_set)
     private_golden = private_runner.parent / 'real-questions-v2.jsonl'
     inputs = [p for p in (gate_set.path, private_golden, private_runner) if p is not None]
@@ -216,7 +212,7 @@ def _evaluate_pair(current: Path, candidate: Path, gate_set, private_runner: Pat
     adapter.validate(rows['private'])
     if gold_missing(rows['synthetic']):
         raise ValueError('synthetic_gold_missing')
-    embedder = run_embedder('bge-m3')
+    embedder = run_embedder()
     outputs = []
     for db in (current, candidate):
         before = snapshot_hashes[db]
@@ -328,19 +324,20 @@ def suite_drift(out_dir: Path, summaries: dict) -> dict:
 
 
 def evaluate_suite_pair(current: Path, candidate: Path, suite: Suite, out_dir: Path, *,
-                        mode: str = 'code', note_changes=None):
+                        mode: str = 'code', note_changes=None, run_embedder=load_embedder):
     """Score both snapshots on the suite's gated sets and compare them set by set.
 
-    Returns (`compare_suites` result, evidence). The per-set run receipts and the
-    comparison stay in `out_dir` (`current/`, `candidate/`, `compare.json`)."""
+    Returns (`compare_suites` result, evidence), on `run_embedder()` as `evaluate_pair`. The
+    per-set run receipts and the comparison stay in `out_dir` (`current/`, `candidate/`,
+    `compare.json`)."""
     try:
         return _evaluate_suite_pair(current, candidate, suite, Path(out_dir), mode=mode,
-                                    note_changes=note_changes or {})
+                                    note_changes=note_changes or {}, run_embedder=run_embedder)
     finally:
         _MATRIX_CACHE.clear()
 
 
-def _evaluate_suite_pair(current, candidate, suite, out_dir, *, mode, note_changes):
+def _evaluate_suite_pair(current, candidate, suite, out_dir, *, mode, note_changes, run_embedder):
     sets = {e.id: load_entry(suite, e) for e in suite.entries}
     tolerance_files = [suite.tolerances, *(e.tolerances for e in suite.entries)]
     inputs = dict.fromkeys([suite.path, *(p for e in suite.entries for p in (e.path, manifest_path(e.path))),
@@ -351,7 +348,7 @@ def _evaluate_suite_pair(current, candidate, suite, out_dir, *, mode, note_chang
     snapshot_hashes = {db: sha(db) for db in (current, candidate)}
     excused = {sid: excusable(evalset.rows, note_changes) if mode == 'content' else {}
                for sid, evalset in sets.items()}
-    embedder = run_embedder('bge-m3')
+    embedder = run_embedder()
     summaries = {}
     for label, db in (('current', current), ('candidate', candidate)):
         summaries[label] = run_suite_on_snapshot(suite, db, out_dir / label, embedder=embedder)
@@ -418,28 +415,37 @@ def prune_suite_runs(receipts: Path, keep: int = KEEP_SUITE_RUNS) -> list[str]:
     return removed
 
 
-class ProbeError(ValueError):
-    """A failed self-check, with a path-free code and the tool's error class."""
-
-    def __init__(self, code: str, error_class: str):
-        super().__init__(code)
-        self.code, self.error_class = code, error_class
+SELF_CHECK_SECONDS = 180  # how long the self-check may take, as long as the stdio probe's wait
 
 
-def probe(pointer, identity, model='bge-m3'):
+def probe(pointer, identity, run_embedder, *, seconds=SELF_CHECK_SECONDS):
     """The self-check after a switch: the one evidence call of ``quoth mcp --self-check``,
-    made in this process by the tool's own code (no stdio client, no child process), on the
-    gate's loaded copy of the model."""
-    from .mcp_server import CheckFailed, self_check
-    try:
-        report = self_check(db_path=str(pointer), model=model, embedder=run_embedder(model))
-    except CheckFailed as error:
-        raise ProbeError('probe_tool_error', error.error) from None
-    if report['snapshot_id'] != identity:
+    made in this process by the tool's own code (no stdio client, no child process), on
+    ``run_embedder()``: the run's copy of the model, which the gate loaded.
+
+    A tool that does not answer, or answers with nothing, is `CheckFailed`: the run records
+    its tool and code. A check still running after ``seconds`` is `TimeoutError`; it runs on
+    a daemon thread, so it can hold up neither the run nor its exit.
+    """
+    from .mcp_server import self_check
+    out = {}
+
+    def check():  # its failure travels back to the run: the thread itself prints nothing
+        try:
+            out['report'] = self_check(db_path=str(pointer), embedder=run_embedder())
+        except BaseException as error:
+            out['error'] = error
+
+    worker = threading.Thread(target=check, name='quoth-self-check', daemon=True)
+    worker.start()
+    worker.join(seconds)
+    if 'error' in out:
+        raise out['error']
+    if 'report' not in out:
+        raise TimeoutError('self_check_timeout')
+    if out['report']['snapshot_id'] != identity:
         raise ValueError('probe_snapshot')
-    if not report['hits']:
-        raise ValueError('probe_no_evidence')
-    return report
+    return out['report']
 
 
 def aggregates(result):
@@ -498,13 +504,8 @@ def resumable_target(staging: Path, source_id: str) -> Path | None:
 
 
 def run(*args, deadline_seconds: float = 3000, **kwargs):
-    global _RUN_EMBEDDER
-    _RUN_EMBEDDER = {}
-    try:
-        with budget(deadline_seconds):
-            return _run(*args, **kwargs)
-    finally:
-        _RUN_EMBEDDER = None
+    with budget(deadline_seconds):
+        return _run(*args, **kwargs)
 
 
 def reusable_frozen_target(staging, source_id, vault):
@@ -536,6 +537,11 @@ def _run(pointer: Path, vault: Path, staging: Path, receipts: Path, gate_set=Non
     """`gate_set` / `quality_set`: an eval set v1 path or an `EvalSet` (the legacy gate, with
     `private_runner`). `suite`: a suite file or `Suite` instead (the suite gate)."""
     start = time.monotonic()
+
+    @cache
+    def run_embedder():  # this run's one copy of bge-m3: the gate loads it, the self-check reuses it
+        return load_embedder()
+
     pointer, staging, receipts = pointer.absolute(), staging.absolute(), receipts.absolute()
     receipts.mkdir(parents=True, exist_ok=True, mode=0o700)
     os.chmod(receipts, 0o700)
@@ -606,10 +612,10 @@ def _run(pointer: Path, vault: Path, staging: Path, receipts: Path, gate_set=Non
                 t = time.monotonic()
                 if gated is not None:
                     reasons = _suite_eval(receipt, old, candidate, gated, receipts, token,
-                                          suite_evaluate, build_settings)
+                                          suite_evaluate, build_settings, run_embedder)
                     receipt['seconds']['eval'] = time.monotonic() - t
                 else:
-                    a, b, evidence = evaluate(old, candidate, gate_set, private_runner)
+                    a, b, evidence = evaluate(old, candidate, gate_set, private_runner, run_embedder)
                     receipt['seconds']['eval'] = time.monotonic() - t
                     if 'gold_drift' in evidence:
                         receipt['gold_drift'] = report_only(evidence['gold_drift'])
@@ -647,7 +653,7 @@ def _run(pointer: Path, vault: Path, staging: Path, receipts: Path, gate_set=Non
                     receipt['new'] = {'db': str(candidate), 'snapshot_id': identity}
                     stage = 'self_check'
                     t = time.monotonic()
-                    receipt['self_check'] = self_check(pointer, identity)
+                    receipt['self_check'] = self_check(pointer, identity, run_embedder)
                     receipt['seconds']['self_check'] = time.monotonic() - t
                     if pointer.resolve(strict=True) != candidate:
                         raise ValueError('pointer_changed')
@@ -659,8 +665,9 @@ def _run(pointer: Path, vault: Path, staging: Path, receipts: Path, gate_set=Non
         except (Exception, DeadlineReached) as error:
             receipt['outcome'] = 'INCOMPLETE' if isinstance(error, DeadlineReached) else 'FAIL'
             receipt['reasons'] = ['internal_deadline'] if isinstance(error, DeadlineReached) else [stage + '_failed']
-            if isinstance(error, ProbeError):
-                receipt['self_check_error'] = {'code': error.code, 'class': error.error_class}
+            from .mcp_server import CheckFailed  # what a failed self-check raises: a tool and a code, never a path
+            if isinstance(error, CheckFailed):
+                receipt['self_check_error'] = {'code': 'probe_tool_error', 'class': error.error}
             if isinstance(error, SuiteGateError):
                 receipt['reasons'] = [error.code]
             if isinstance(error, ExcessiveDrift):
@@ -678,8 +685,7 @@ def _run(pointer: Path, vault: Path, staging: Path, receipts: Path, gate_set=Non
                     receipt['rollback'] = 'failed_requires_operator'
         # Quality follows the final pointer (SWITCH, HOLD, SKIP, or rollback),
         # independent of whether freshness required a candidate build today.
-        if _RUN_EMBEDDER is not None:  # quality loads its own copy; the gate's is not held past the self-check
-            _RUN_EMBEDDER.clear()
+        run_embedder.cache_clear()  # quality loads its own copy; the gate's is not held past the self-check
         try:
             if receipt['outcome'] == 'INCOMPLETE':
                 raise DeadlineReached()
@@ -723,7 +729,8 @@ class SuiteQualityNotMeasured(Exception):
     """Control flow only: the suite gate has no separate daily serving-quality run."""
 
 
-def _suite_eval(receipt, old, candidate, suite, receipts, token, suite_evaluate, build_settings):
+def _suite_eval(receipt, old, candidate, suite, receipts, token, suite_evaluate, build_settings,
+                run_embedder):
     """The suite gate's eval stage: score, compare, fill the receipt; returns the reasons."""
     mode = gate_mode(old, candidate, allow_index_contract_rebase=build_settings.get(
         'allow_index_contract_rebase', False))
@@ -732,7 +739,7 @@ def _suite_eval(receipt, old, candidate, suite, receipts, token, suite_evaluate,
     runs.mkdir(mode=0o700, exist_ok=True)
     receipt['suite']['runs'] = SUITE_RUNS + '/' + token
     comparison, evidence = suite_evaluate(old, candidate, suite, runs / token, mode=mode,
-                                          note_changes=changes)
+                                          note_changes=changes, run_embedder=run_embedder)
     headlines = evidence.pop('headlines', {})
     if 'gold_drift' in evidence:
         receipt['gold_drift'] = report_only(evidence['gold_drift'])

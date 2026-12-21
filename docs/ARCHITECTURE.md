@@ -63,7 +63,9 @@ flowchart LR
    --socket`: `memory_core` returns the sidecar's `/v1/core`, and `memory_search` its
    `/v1/evidence` as a dry run, so the search is not logged as the assistant's tool use.
    They get no tool to propose, review, edit or forget: those exist in the Hermes plugin
-   alone. The tools' errors name a code (`sidecar_unavailable`, `busy`), never a path.
+   alone. The tools' errors name a code (`sidecar_unavailable`), never a path. A search
+   whose notes could not be searched still answers: the memories found, with the sidecar's
+   code (`evidence_unconfigured`, `evidence_unavailable`).
 6. When the assistant wants to keep something, it proposes a claim, with the date it became
    true. The claim stays pending until the owner accepts it in chat; one verified against the
    owner's own words (a chat message or a note) may be added at once (`auto`) and reviewed

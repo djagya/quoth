@@ -113,15 +113,27 @@ hermes mcp test quoth
 
 `quoth mcp` is always read-only. With `--db` alone the expected registry is exactly one
 tool, `evidence_bundle` (`--socket` adds the read-only `memory_core` and `memory_search`).
-Check the install from the command line before touching a conversation:
+
+The host's hourly job runs the self-check through the sidecar. It loads no model: the
+sidecar's own copy answers.
+
+```bash
+"$QUOTH_PREFIX/quoth-current/bin/quoth" mcp --self-check --socket
+```
+
+It prints `OK quoth mcp: memory_core memory_search` and exits 0, or `FAIL quoth mcp:
+<tool> (<code>)` and exits 1.
+
+To check one accepted snapshot by hand, before touching a conversation, use the `--db`
+form. It loads BGE-M3 again, in its own process, so it belongs in no scheduled job:
 
 ```bash
 "$QUOTH_PREFIX/quoth-current/bin/quoth" mcp --self-check --db /ABSOLUTE/PATH/TO/ACCEPTED.db
 ```
 
-It prints `OK quoth mcp: evidence_bundle` and exits 0, or `FAIL quoth mcp: <tool> (<code>)`
-and exits 1. Then issue `/reload-mcp` in each conversation that must
-receive the new process; host discovery alone does not prove session-level use.
+It prints `OK quoth mcp: evidence_bundle` and exits 0, or the same `FAIL` line and exits 1.
+Then issue `/reload-mcp` in each conversation that must receive the new process; host
+discovery alone does not prove session-level use.
 
 ## Activation gate
 

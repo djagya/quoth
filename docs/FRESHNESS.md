@@ -290,10 +290,12 @@ A run:
    atomically (`rename`, then `fsync` of the directory) only when the gate passes;
 6. runs the self-check in its own process: the one `evidence_bundle` call of
    `quoth mcp --self-check`, through the tool's own code, on the copy of the model the gate
-   already loaded (no stdio client, no child process), and checks the snapshot id; on failure
-   it restores the previous pointer, unless someone else changed it meanwhile. A failed call
-   is recorded as `self_check_error: {code, class}` (`probe_tool_error` with the error's class
-   or code), never with the error's text;
+   already loaded (no stdio client, no child process), with 180 seconds for it; the check
+   passes when the call answers with at least one excerpt and the snapshot id is the new
+   one. On failure it restores the previous pointer, unless someone else changed it
+   meanwhile. A failed call is recorded as `self_check_error: {code, class}`
+   (`probe_tool_error` with the error's class or code: `no_evidence` when the snapshot
+   answered with nothing), never with the error's text;
 7. after a successful check, deletes older frozen `nightly-*` outputs in staging, keeping the
    current, the previous and the last held candidate;
 8. records the day's serving quality (legacy gate), writes the receipt and the heartbeat;

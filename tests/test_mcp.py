@@ -316,8 +316,7 @@ def test_memory_tools_ask_the_sidecar_for_what_sera_gets(monkeypatch):
 
 @pytest.mark.parametrize("reply, code", [
     (ConnectionRefusedError(61, "Connection refused"), "sidecar_unavailable"),  # the sidecar is down
-    ((429, {"ok": False, "error": "busy"}), "busy"),  # its one evidence worker is taken
-    ((503, {"ok": False, "error": "evidence_unavailable"}), "evidence_unavailable"),
+    ((503, {"ok": False, "error": "evidence_unavailable"}), "evidence_unavailable"),  # no `memories`: not a search's reply
     ((404, {"ok": False, "error": "not_found"}), "sidecar_outdated"),  # older than the route
     ((200, b"not json"), "sidecar_invalid_response"),
     ((500, {"ok": False, "error": "internal"}), "internal"),
@@ -331,6 +330,39 @@ def test_a_failing_sidecar_is_a_tool_error_naming_its_code(monkeypatch, reply, c
     for name, arguments in (("memory_core", {}), ("memory_search", {"question": "basil"})):
         is_error, text = _dispatch(server, name, arguments)
         assert (is_error, text) == (True, f"Error executing tool {name}: {code}")
+
+
+@pytest.mark.parametrize("code", ["evidence_unconfigured", "evidence_unavailable"])
+def test_a_search_keeps_the_memories_the_sidecar_sends_with_its_error(monkeypatch, code):
+    """A sidecar that cannot take a question to the notes answers with the memories it did
+    find, and its error: what the assistant's evidence_bundle shows. Not dropped."""
+    from quoth.control import memory
+
+    memory_item = {"id": 7, "kind": "identity", "text": "Alex lives in Quendorf."}
+    reply = (503, {"ok": False, "error": code, "memories": [memory_item]})
+    core = (200, {"ok": True, "text": "core text"})
+    monkeypatch.setattr(memory, "_UnixConnection", _ScriptedSidecar(reply, core, reply))
+    tools = _tools(mcp_server.build_server(socket=SOCKET))
+    assert json.loads(tools["memory_search"]("where does Alex live?")) == {
+        "error": code, "memories": [memory_item]}
+    # A sidecar serving no snapshot is by design: the self-check counts the search as answered.
+    assert mcp_server.self_check(socket=SOCKET) == {"in_process": True, "tools": MEMORY_TOOLS}
+
+    monkeypatch.setattr(memory, "_UnixConnection", _ScriptedSidecar(reply, reply))
+    with pytest.raises(ToolError, match=f"^{code}$"):
+        tools["memory_core"]()  # the core has no partial answer: an error is an error
+
+
+def test_a_refused_question_is_a_tool_error_not_an_answer(monkeypatch):
+    """A blank question comes back in the same envelope (400, with no memories). Nothing was
+    found, so there is no answer to keep: a refused request stays a tool error."""
+    from quoth.control import memory
+
+    reply = (400, {"ok": False, "error": "invalid_evidence_request", "memories": []})
+    monkeypatch.setattr(memory, "_UnixConnection", _ScriptedSidecar(reply, reply))
+    tools = _tools(mcp_server.build_server(socket=SOCKET))
+    with pytest.raises(ToolError, match="^invalid_evidence_request$"):
+        tools["memory_search"](" ")
 
 
 def test_no_tool_of_the_server_writes(monkeypatch):
@@ -381,40 +413,45 @@ def test_a_sidecar_that_never_answers_ends_at_the_timeout(monkeypatch):
     assert timeouts == [0.0, 0.0]
 
 
-def test_a_second_search_at_once_is_busy_while_the_core_still_answers(monkeypatch):
+def test_two_memory_search_calls_at_once_both_answer(monkeypatch):
+    """Claude Desktop and Cursor send tool calls in parallel. The sidecar answers each in its
+    own thread, so the second search must reach it too: not be refused in this process."""
     from quoth.control import memory
 
-    entered, release = threading.Event(), threading.Event()
+    arrived, release = threading.Semaphore(0), threading.Event()
 
-    def held():  # the sidecar busy with the first search
-        entered.set()
+    def held():  # a call reaches the sidecar and waits there until both searches are in
+        arrived.release()
         assert release.wait(5)
         return 200, {"ok": True, "memories": [], "hits": [], "answer_use": "rules"}
 
-    sidecar = _ScriptedSidecar(held, (200, {"ok": True, "text": "core text"}))
+    sidecar = _ScriptedSidecar(held, held, (200, {"ok": True, "text": "core text"}))
     monkeypatch.setattr(memory, "_UnixConnection", sidecar)
     tools = _tools(mcp_server.build_server(socket=SOCKET))
-    first = {}
+    replies = {}
 
-    def search():
+    def search(question):
         try:
-            first["reply"] = tools["memory_search"]("basil")
+            replies[question] = tools["memory_search"](question)
         except ToolError as exc:
-            first["reply"] = f"ToolError: {exc}"
+            replies[question] = f"ToolError: {exc}"
 
-    worker = threading.Thread(target=search, daemon=True)
-    worker.start()
+    first = threading.Thread(target=search, args=("basil",), daemon=True)
+    second = threading.Thread(target=search, args=("tomatoes",), daemon=True)
+    first.start()
+    assert arrived.acquire(timeout=5)  # the first search is at the sidecar, unfinished
+    second.start()
     try:
-        assert entered.wait(5)
-        with pytest.raises(ToolError, match="^busy$"):  # one evidence worker: nothing queues behind it
-            tools["memory_search"]("tomatoes")
-        assert tools["memory_core"]() == "core text"  # a file read: it does not wait for the search
+        assert arrived.acquire(timeout=5), replies.get("tomatoes")  # and so is the second
+        assert tools["memory_core"]() == "core text"  # the core does not wait for either
     finally:
         release.set()
-        worker.join(5)
-    assert json.loads(first["reply"])["answer_use"] == "rules"
+        first.join(5)
+        second.join(5)
+    assert {q: json.loads(r)["answer_use"] for q, r in replies.items()} == {"basil": "rules", "tomatoes": "rules"}
     assert sidecar.requests == [
-        ("POST", "/v1/evidence", {"query": "basil", "dry_run": True}), ("GET", "/v1/core", None)]
+        ("POST", "/v1/evidence", {"query": "basil", "dry_run": True}),
+        ("POST", "/v1/evidence", {"query": "tomatoes", "dry_run": True}), ("GET", "/v1/core", None)]
 
 
 # ------------------------------------------------- memory tools against a real sidecar
@@ -555,6 +592,30 @@ def test_self_check_exit_code_and_line_without_a_child_process(bge_db, tmp_path,
     assert raised.value.code == 2 and "give --db, --socket or both" in capsys.readouterr().err
 
 
+def test_a_snapshot_that_serves_nothing_fails_the_self_check_as_the_nightly_does(bge_db, monkeypatch, capsys):
+    """One rule for `quoth mcp --self-check --db` and for the nightly after a switch: a
+    snapshot that answers with no excerpt serves nothing, and that is a failure."""
+    from quoth import scopes, serving_cache
+
+    monkeypatch.setattr(scopes, "explicit_scopes", lambda: frozenset(scopes.SCOPES))
+    monkeypatch.setattr(serving_cache, "get_embedder", lambda *a, **kw: _BgeFake())
+    assert mcp_server.main(["--self-check", "--db", str(bge_db)]) == 1
+    assert capsys.readouterr().out == "FAIL quoth mcp: evidence_bundle (no_evidence)\n"
+
+
+def test_vault_and_retrieval_are_refused_without_a_snapshot(capsys, tmp_path):
+    """`--socket` alone serves no snapshot, and `--vault` and `--retrieval` say how
+    `evidence_bundle` reads one: there they would do nothing. Refused, with the reason."""
+    for argv in (["--socket", "--vault", str(tmp_path / "vault")],
+                 ["--socket", str(tmp_path / "away.sock"), "--retrieval", "hybrid"]):
+        with pytest.raises(SystemExit) as raised:
+            mcp_server.main(argv)
+        assert raised.value.code == 2
+        assert capsys.readouterr().err.endswith(
+            "quoth mcp: error: --vault and --retrieval need --db:"
+            " they set how evidence_bundle reads a snapshot\n")
+
+
 def test_cli_self_check_exit_is_the_processes_own(tmp_path):
     """Through the real entry point: the code a job sees is `main`'s, passed to `_exit_now`."""
     env = {"PYTHONPATH": SRC, "QUOTH_HOME": str(tmp_path / "state")}
@@ -584,11 +645,13 @@ def test_cli_hands_its_flags_to_the_server(monkeypatch, tmp_path):
     monkeypatch.setattr(mcp_server, "_exit_now", lambda code: None)
     cli.main(["mcp"])
     cli.main(["mcp", "--socket", "--self-check"])
-    cli.main(["mcp", "--socket", elsewhere, "--vault", vault, "--retrieval", "hybrid"])
+    cli.main(["mcp", "--db", str(state / "other.db"), "--socket", elsewhere,
+              "--vault", vault, "--retrieval", "hybrid"])
     db = ["--db", str(state / "memory.db")]  # serving's default snapshot, as before
     assert seen == [[*db, "--retrieval", "dense"],  # alone: evidence from the default snapshot
                     ["--socket", "", "--retrieval", "dense", "--self-check"],  # alone: the memory tools
-                    ["--socket", elsewhere, "--vault", vault, "--retrieval", "hybrid"]]
+                    ["--db", str(state / "other.db"), "--socket", elsewhere,  # with a snapshot:
+                     "--vault", vault, "--retrieval", "hybrid"]]  # the vault and the ranking are its
 
 
 @pytest.mark.parametrize("error, token", [
@@ -606,7 +669,7 @@ def test_a_failures_name_never_carries_its_message(error, token):
 
 @pytest.mark.anyio
 async def test_serving_pointer_stdio_swap_and_missing_target(db, tmp_path):
-    from quoth.nightly import probe
+    from quoth.embed.backends import get_embedder
     from quoth.refresh import sha
     from quoth.serving import replace_pointer
 
@@ -626,8 +689,9 @@ async def test_serving_pointer_stdio_swap_and_missing_target(db, tmp_path):
             'schema': 'validate_evidence_db'}))
     pointer = tmp_path / 'serving.db'
     pointer.symlink_to(db)
-    # What the nightly runs after a switch: the self-check's own call, in the caller's process.
-    assert probe(pointer, sha(db), model='hash-ngram') == {
+    # The call the nightly's self-check makes after a switch, in the caller's process.
+    assert mcp_server.self_check(db_path=str(pointer), model='hash-ngram',
+                                 embedder=get_embedder('hash-ngram')) == {
         'in_process': True, 'snapshot_id': sha(db), 'hits': 1, 'tools': ['evidence_bundle']}
     async with stdio_client(_params(tmp_path, "--db", str(pointer))) as (read, write):
         async with ClientSession(read, write) as session:

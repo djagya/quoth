@@ -13,21 +13,30 @@ the `v*` tags.
   `memory_search` (what that assistant's `evidence_bundle` returns for a question: up to 6
   accepted memories and the note excerpts). Both read the sidecar's existing `/v1/core` and
   `/v1/evidence`, the search as a dry run, so it is not logged as the assistant's tool use.
-  No tool can propose, review, edit or forget, and an error names a code (`sidecar_unavailable`,
-  `busy`), never a path. `--db` alone still serves `evidence_bundle` only. How to connect
-  Claude Desktop and Cursor is in `docs/MCP.md`; ChatGPT needs a remote server with sign-in,
-  which is not built.
+  No tool can propose, review, edit or forget, and an error names a code (`sidecar_unavailable`),
+  never a path. Calls reach the sidecar in parallel, as a client sends them. When the sidecar
+  cannot search the notes, `memory_search` still answers with the memories it found and the
+  sidecar's code (`evidence_unconfigured`, `evidence_unavailable`), as the assistant's own
+  tool does. `--db` alone still serves `evidence_bundle` only; `--vault` and `--retrieval`
+  need `--db`. How to connect Claude Desktop and Cursor is in `docs/MCP.md`; ChatGPT needs a
+  remote server with sign-in, which is not built.
 - **`quoth mcp --self-check`** calls each served tool once in the checking process (no MCP
   client, no child process) and exits 0 with `OK quoth mcp: <tools>` or 1 with
-  `FAIL quoth mcp: <tool> (<code>)`. Through `--socket` it loads no model. The nightly refresh
-  uses it after a switch, on the copy of the model its gate already loaded, instead of
-  starting a `quoth mcp` child that loaded the model a second time.
+  `FAIL quoth mcp: <tool> (<code>)`. A snapshot that answers with no excerpt fails it
+  (`no_evidence`), as it fails the nightly. Through `--socket` it loads no model, so a
+  scheduled job runs that form hourly; the `--db` form loads BGE-M3 again, in its own
+  process. The nightly refresh uses it after a switch, on the copy of the model its gate
+  already loaded, instead of starting a `quoth mcp` child that loaded the model a second
+  time.
 
 ### Removed
 
 - The nightly's stdio probe (`stdio_probe`, `probe_env`, `probe_payload`, `tool_error_class`):
   `nightly.py` no longer imports `mcp.client`, and the receipt's `self_check` says
   `in_process` where it said `stdio`.
+- `nightly.ProbeError`: a failed self-check is the self-check's own `CheckFailed`. The
+  receipt does not change (`self_check_error: {code, class}`), and the check keeps the
+  stdio probe's bound of 180 seconds.
 
 ## 0.20.5 — the memory panel becomes its own page behind Cloudflare Access
 

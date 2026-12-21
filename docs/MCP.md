@@ -14,9 +14,12 @@ quoth mcp --db /path/to/serving.db --socket   # all three
 |---|---|---|
 | `--db PATH` | `$QUOTH_HOME/memory.db`, none when only `--socket` is given | the snapshot to serve: a database file, or a symlink pointing at one |
 | `--socket PATH` | off; bare: `$QUOTH_HOME/quoth.sock` | the sidecar's socket, for the two memory tools |
-| `--vault DIR` | off | the live vault root, read-only: each hit says whether its note changed since indexing (`live`) |
-| `--retrieval hybrid\|dense` | `dense` | vault ranking (below) |
+| `--vault DIR` | off | with `--db`: the live vault root, read-only; each hit says whether its note changed since indexing (`live`) |
+| `--retrieval hybrid\|dense` | `dense` | with `--db`: vault ranking (below) |
 | `--self-check` | off | call each served tool once, print `OK` or `FAIL` and exit instead of serving |
+
+`--vault` and `--retrieval` say how `evidence_bundle` reads a snapshot. With `--socket`
+alone there is none to read, so they are refused as a usage error instead of being ignored.
 
 Every tool is annotated read-only, not destructive, idempotent and closed world. There is no
 tool to propose, review, edit or forget a memory: those live in the owner's assistant (the
@@ -138,20 +141,29 @@ assistant gets from its `evidence_bundle` tool for that question, as a JSON stri
 | `hits` | excerpts from the owner's notes, as `evidence_bundle` returns them (`k` 10) |
 | `answer_use` | the caller contract (below); follow it as instructions |
 | `provenance` | `snapshot_id`, `indexed_at`, `retrieval` of the snapshot the excerpts came from |
+| `error` | only when the notes could not be searched: the sidecar's code (under Errors). Then `hits`, `answer_use` and `provenance` are absent; the memories are still there |
 
 A search is a dry run on the sidecar's side: it is not logged as the assistant's tool use and
 is not counted as a recall it had to search for. It reads the vault's general notes and the
 accepted memory only: not the explicit recall tier, not past values of a memory, not other
 assistants' or the owner's chat. For a note by path, another `k` or those areas, serve
-`evidence_bundle` too.
+`evidence_bundle` too. Calls reach the sidecar as the client sends them, in parallel: two
+searches at once both answer.
 
 ### Errors
 
 A failure is an MCP tool error whose text ends in the sidecar's code, never a path or
 content: `sidecar_unavailable` (the sidecar is not running, or did not answer within 20
-seconds), `busy` (another search is running: the sidecar has one evidence worker, shared with
-the assistant's turns, and nothing queues behind it), `evidence_unavailable` (the sidecar has
-no snapshot to serve) or `sidecar_outdated` (a sidecar older than these routes).
+seconds) or `sidecar_outdated` (a sidecar older than these routes).
+
+A search whose notes could not be searched is an answer, not a failure. The sidecar sends
+the memories it found together with its error, and `memory_search` returns both, as the
+assistant gets them from its own tool: `{"memories": [...], "error": "<code>"}`.
+
+| Code | When |
+|---|---|
+| `evidence_unconfigured` | the sidecar serves no snapshot: it was started without `--db`. By design, on an install that uses memory only |
+| `evidence_unavailable` | the sidecar has no snapshot to serve at the moment: none was admitted yet, after a bad pointer at startup. `quoth health` reports it |
 
 ### What another assistant may do with it
 
@@ -257,11 +269,17 @@ quoth mcp --self-check --db /path/to/serving.db   # OK quoth mcp: evidence_bundl
 ```
 
 Exit 0 with `OK quoth mcp: <tools>`; exit 1 with `FAIL quoth mcp: <tool> (<code>)`, where
-the code names the failure without a path (`sidecar_unavailable`, `busy`, `target_missing`,
-`RuntimeError`), so the line can go into a job's log. Through `--socket` the check loads no
-model: the sidecar's own copy answers. Through `--db` the check opens the snapshot itself and
-loads the model once. A scheduled job can run it as often as it likes; the nightly refresh
-runs the same check after every switch.
+the code names the failure without a path (`sidecar_unavailable`, `target_missing`,
+`no_evidence`, `RuntimeError`), so the line can go into a job's log. `no_evidence` means the
+snapshot answered with no excerpt: it serves nothing. The nightly refresh keeps the same rule
+after a switch, so the two never disagree about a snapshot. A sidecar that serves no snapshot
+(`evidence_unconfigured`, `evidence_unavailable`) still answers a search, so it passes here.
+
+Through `--socket` the check loads no model: the sidecar's own copy answers. Through `--db`
+the check opens the snapshot itself and loads the model again, in its own process: a second
+copy of BGE-M3, next to the sidecar's. So a host's scheduled job runs the `--socket` form,
+hourly; the `--db` form is for checking one snapshot by hand, before a client is pointed at
+it. The nightly refresh runs the same check after every switch.
 
 ## Checking a snapshot before serving it
 

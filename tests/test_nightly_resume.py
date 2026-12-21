@@ -228,9 +228,9 @@ def metrics(h5, h10, expected):
     monkeypatch.setattr(nightly, 'get_embedder', lambda *a, **kw: QueryFake())
     monkeypatch.setattr(quality, 'get_embedder', lambda *a, **kw: QueryFake())
 
-    def synthetic_check(selected, identity):
+    def synthetic_check(selected, identity, run_embedder):
         # Real read-only admission/retrieval; deterministic local model instead
-        # of the production stdio/model self-check (already covered separately).
+        # of the production model self-check (already covered separately).
         conn, admitted = open_snapshot(selected.resolve())
         try:
             assert admitted == identity
