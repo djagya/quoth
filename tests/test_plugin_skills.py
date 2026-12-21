@@ -93,7 +93,7 @@ def test_wheel_packages_skills_and_the_memory_page():
 
 def test_review_skill_reads_hash_numbers_as_memory_ids_not_round_items():
     skill = (SKILLS / "memory-review" / "SKILL.md").read_text(encoding="utf-8")
-    assert "`#12`) is never an item number" in skill
+    assert "`#12`) is never an item number" in " ".join(skill.split())
     section = skill[skill.index("## 4c. Memory ids"):skill.index("## 5. After the review")]
     assert '"forget #12"' in section and "action=forget id=12" in section
     assert '"#12: new text"' in section and "action=edit id=12" in section
