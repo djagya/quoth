@@ -232,6 +232,12 @@ def test_a_plugin_of_another_version_warns_on_the_sidecar_row(tmp_path, fake, he
     assert rows_by_name(everything(tmp_path, fake))["quoth/sidecar"]["status"] == "PASS"
 
 
+def test_a_plugin_that_names_no_version_warns_on_the_sidecar_row(tmp_path, fake, heartbeat):
+    fake.body["plugin_version"] = "unknown"  # what the sidecar records for a pre-version plugin
+    row = rows_by_name(everything(tmp_path, fake))["quoth/sidecar"]
+    assert row["status"] == "WARN" and "the Hermes plugin runs unknown: reinstall it" in row["detail"]
+
+
 def test_a_plugin_version_mismatch_shows_whatever_state_the_sidecar_row_is_in(tmp_path, fake, heartbeat):
     fake.body["plugin_version"] = "0.1.0"
     fake.body["reranker"] = {"status": "unavailable", "attempts": 2, "retry_in_s": 30}

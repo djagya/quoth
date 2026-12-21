@@ -1154,6 +1154,18 @@ def test_the_sidecar_reports_the_version_of_the_plugin_that_calls_it(served, pro
     assert app.health()["plugin_version"] == quoth.__version__
 
 
+def test_a_plugin_that_sends_no_version_is_recorded_as_unknown(served, provider):
+    app, _ = served
+    app.plugin_version = None
+    conn = sys.modules["_quoth_test_plugin"]._client._UnixConnection(provider._client.socket_path, 5)
+    conn.request("POST", "/v1/prefetch", body=b'{"query": "tea"}', headers={"Content-Type": "application/json"})
+    conn.getresponse().read()
+    conn.close()
+    assert app.health()["plugin_version"] == "unknown"
+    provider.system_prompt_block()  # a current plugin names its version again
+    assert app.health()["plugin_version"] == quoth.__version__
+
+
 def test_each_memory_tool_call_writes_one_outcome_line(served, provider):
     app, _ = served
     records = []

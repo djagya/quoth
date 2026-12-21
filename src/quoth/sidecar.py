@@ -2026,6 +2026,8 @@ class _Handler(BaseHTTPRequestHandler):
             version, _, notes = agent[len(PLUGIN_AGENT):].partition(" ")
             app.plugin_version = version[:40]
             app.plugin_refresh = "unsupported" if REFRESH_UNSUPPORTED in notes.split() else None
+        elif name in ("prefetch", "propose"):  # only the plugin calls these; one that names no version is an old one
+            app.plugin_version = "unknown"
         body, result = {}, None
         try:
             body = self._read_body() if method == "POST" else {}
