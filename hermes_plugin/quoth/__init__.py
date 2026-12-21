@@ -426,10 +426,11 @@ def _refresh(home: str, seen: Path) -> None:
         try:
             status = _request_prompt_refresh(home)
             # Recorded once Hermes took it, unless a chat prompt was built without a core meanwhile:
-            # that one has nothing to "see", so the next look must ask again.
-            if status == 0 and _coreless == coreless:
+            # that one has nothing to "see", so the next look must ask again. Checked after the write, so a
+            # core-less prompt landing at any point (its own unlink included) leaves no record.
+            if status == 0:
                 seen.write_text(asked + "\n", encoding="utf-8")
-                if _coreless != coreless:  # a core-less prompt landed between the check and the write
+                if _coreless != coreless:
                     seen.unlink(missing_ok=True)
             elif status == EXIT_NO_COMMAND:
                 _client.NOTES.append(UNSUPPORTED)
