@@ -651,9 +651,8 @@ def test_an_existing_ledger_gets_the_link_indexes_at_open(tmp_path):
     conn.close()
 
 
-def test_a_restated_date_survives_the_upgrade_that_drops_the_use_counts(tmp_path):
-    # A ledger as main left it (migrations 1-5): "I live in Berlin" said on 2026-11-01, restated to 2026-04-01.
-    path = tmp_path / "main.db"
+def _main_ledger(path):
+    """A connection to a new ledger as main left it: migrations 1-5."""
     old = sqlite3.connect(path, isolation_level=None)
     old.execute("CREATE TABLE ledger_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL,"
                 " applied_at TEXT NOT NULL DEFAULT 'x')")
@@ -661,6 +660,30 @@ def test_a_restated_date_survives_the_upgrade_that_drops_the_use_counts(tmp_path
         for statement in core._statements(sql):
             old.execute(statement)
         old.execute("INSERT INTO ledger_migrations(version, name) VALUES (?, ?)", (version, name))
+    return old
+
+
+def test_a_migration_another_process_just_applied_is_not_applied_again(tmp_path, monkeypatch):
+    # Processes open main's ledger at once: each reads 1-5 as applied, and only one may drop the columns.
+    path = tmp_path / "main.db"
+    _main_ledger(path).close()
+    real = core._tx
+
+    def another_process_first(conn):
+        monkeypatch.setattr(core, "_tx", real)
+        core.open_ledger(path).close()  # between this opener's first read and its transaction
+        return real(conn)
+    monkeypatch.setattr(core, "_tx", another_process_first)
+    conn = core.open_ledger(path)
+    assert [r[0] for r in conn.execute("SELECT version FROM ledger_migrations")] == [1, 2, 3, 4, 5, 6]
+    assert "use_count" not in [r[1] for r in conn.execute("PRAGMA table_info(claims)")]
+    conn.close()
+
+
+def test_a_restated_date_survives_the_upgrade_that_drops_the_use_counts(tmp_path):
+    # A ledger as main left it (migrations 1-5): "I live in Berlin" said on 2026-11-01, restated to 2026-04-01.
+    path = tmp_path / "main.db"
+    old = _main_ledger(path)
     old.execute("INSERT INTO claims(id, text, kind, origin, proposer, review_status, valid_from, recorded_at,"
                 " reviewed_at, subject_key) VALUES (1, 'I live in Berlin.', 'identity', 'owner_statement', 'job',"
                 " 'accepted', '2026-11-01T00:00:00.000Z', ?, ?, 'city')", (NOW, NOW))

@@ -112,6 +112,8 @@ def open_ledger(path: str | Path) -> sqlite3.Connection:
                 raise RuntimeError(f"ledger migration {version} name mismatch")
             continue
         with _tx(conn):
+            if conn.execute("SELECT 1 FROM ledger_migrations WHERE version = ?", (version,)).fetchone():
+                continue  # another process applied it while this one waited for the write lock
             for statement in _statements(sql):
                 conn.execute(statement)
             if conn.execute("PRAGMA foreign_key_check").fetchone() is not None:
