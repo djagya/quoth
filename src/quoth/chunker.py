@@ -203,23 +203,29 @@ def chunk_markdown(content: str) -> tuple[dict, list[Chunk]]:
 
 
 
-def note_text(chunks) -> str:
-    """A note's text again from its chunks ((line_start, line_end, text) in chunk order): each line once, in
-    line order, so a passage that two chunks split reads whole. A line `_split_line` cut into pieces is joined
-    back where each piece repeats the end of the one before. Lines no chunk holds are left out."""
+def note_runs(chunks) -> list[str]:
+    """A note's text again from its chunks ((line_start, line_end, text) in chunk order), as runs of consecutive
+    lines: each line once, in line order, so a passage that two chunks split reads whole. A line `_split_line`
+    cut into pieces is joined back where each piece repeats the end of the one before. A line no chunk holds
+    (an encoded-data line, a heading with nothing under it) ends its run: words on either side of it are not
+    adjacent in the note."""
     pieces: dict[int, list[str]] = {}
     for start, end, text in chunks:
         parts = text.split("\n")
         for no, line in zip(range(start, end + 1), parts if len(parts) == end - start + 1 else [text]):
             if line not in pieces.setdefault(no, []):
                 pieces[no].append(line)
-    lines = []
+    runs: list[list[str]] = []
     for no in sorted(pieces):
         line, *rest = pieces[no]
         for piece in rest:
             line += piece[next((k for k in range(min(len(line), len(piece)), 0, -1) if line.endswith(piece[:k])), 0):]
-        lines.append(line)
-    return "\n".join(lines)
+        if runs and no - 1 in pieces:
+            runs[-1].append(line)
+        else:
+            runs.append([line])
+    return ["\n".join(run) for run in runs]
+
 
 MAX_ALIASES = 8
 MAX_ALIAS_CHARS = 80

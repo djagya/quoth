@@ -10,7 +10,7 @@ import logging
 
 from . import recall_defaults as D
 from . import serving_cache, snapshot_contract
-from .chunker import note_text
+from .chunker import note_runs
 from .embed.backends import MODELS
 from .evidence import evidence_bundle
 from .live import FACTS_KEY, LiveCheck
@@ -144,7 +144,7 @@ class ReadOnlyEvidence:
 
     def quote_in_note(self, path: str, quote: str) -> dict | None:
         """{"note_date": …, "explicit": …} when `quote` lies within the indexed text of note `path`
-        (`note_text`: across chunk boundaries too), else None.
+        (`note_runs`: across chunk boundaries too, never across a line no chunk holds), else None.
 
         Verifies a memory quoted from the owner's notes: whitespace and Unicode form are
         normalized as for chat quotes. Every served note counts, private areas included;
@@ -160,7 +160,7 @@ class ReadOnlyEvidence:
             ids = list(st.catalog().by_path.get(path, ()))
             rows = conn.execute("SELECT line_start, line_end, text FROM chunks"
                                 f" WHERE id IN ({','.join('?' * len(ids))}) ORDER BY id", ids).fetchall() if ids else []
-            if want not in _normalize_quote(note_text(rows)):
+            if not any(want in _normalize_quote(run) for run in note_runs(rows)):
                 return None
             return {"note_date": st.dates().by_path.get(path, (None, "none"))[0],
                     "explicit": st.catalog().by_chunk[ids[0]][1] in snapshot_contract.explicit_scopes()}
