@@ -132,8 +132,9 @@ recommendation; recorded as the assistant's proposal and always reviewed), `vali
 (when the fact became true, `YYYY-MM-DD` or an ISO time; default: when the cited message was
 sent, or the cited note's validated writing date), `auto` (add at once, unreviewed: only with
 the owner's verified words, refused for inferences with `auto_needs_owner_words`; the claim
-stays pending and the result says `auto_refused` for consent (`consent_needs_review`), words or a source
-with a claim that is not a live value (dropped, expired, forgotten or corrected: `has_history`), another value the same source gave the
+stays pending and the result says `auto_refused` for consent (`consent_needs_review`), words or a quote
+shared with a claim that is not a live value (dropped, expired, forgotten or corrected: `has_history`), a quote that
+overlaps a live claim's (a compaction copy, a message sent again: `same_quote`), another value the same source gave the
 same subject at the same instant (compared by day) without `supersedes` (`same_source`), another value of the subject dated at the same instant as its current one, or on the same day when either is only a date (a date is its midnight), without `supersedes` (`same_date`), a `supersedes` naming a claim dated after it (`dated_before_named`) or a note of the explicit recall tier
 (`private_note`); a note without a checked date needs `valid_from`, `valid_from_required`),
 `subject_key` (a stable slot such as `home_city`), `supersedes` (claim id), `confidence`
@@ -579,7 +580,7 @@ Integer fields are clamped to their range (`max(lo, min(n, hi))`); for example `
 ```json
 {"ok": true, "schema": "quoth-sidecar/v1", "version": "0.17.0", "status": "green",
  "ledger": {"status": "green", "reasons": [], "pending": 2, "accepted_current": 10,
-            "oldest_pending_age_days": 0.0, "dropped_copies": 0, "unreviewed": 0},
+            "oldest_pending_age_days": 0.0, "unreviewed": 0},
  "evidence": {"status": "ok", "state": "admitted", "snapshot_id": "<sha256>", "pointer": true,
               "watcher": {"interval_s": 5.0, "last_poll_age_s": 1.2}},
  "quote_verification": true,
@@ -593,8 +594,7 @@ Integer fields are clamped to their range (`max(lo, min(n, hi))`); for example `
 `status` is `red` when the ledger is red (more than 40 pending, the oldest older than 14
 days, core picks more than 2 days behind accepted memory, or with `--core-dir` a stale core)
 or `evidence.status` is anything but `ok` or
-`disabled`. `ledger.dropped_copies` counts pending copies of memories the owner already
-dropped (the review's `dropped_copies` bucket); `ledger.unreviewed` counts auto-added memories
+`disabled`. `ledger.unreviewed` counts auto-added memories
 the owner has not reviewed yet. `core_picks` reports the scheduled job's stored core pick
 (`picked_at`, `age_days`, `behind_days`, `picked`, `refused`; [LEDGER.md](LEDGER.md#health)):
 red with `ledger.reasons` `core_picks_behind` when a change to accepted memory made after what the
