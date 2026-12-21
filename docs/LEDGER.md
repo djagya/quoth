@@ -174,7 +174,8 @@ in `supersedes` a claim dated after it: the owner confirms the correction), or, 
 note is of the explicit recall tier (`private_note`). The sidecar refuses `auto` for a cited
 note without a checked date unless `valid_from` is given (`valid_from_required`). Duplicates
 go through the reconcile below first. When `auto` was asked for, the claim's `proposed` event records the outcome:
-`auto: true`, or `auto_refused` with the code.
+`auto: true`, or `auto_refused` with the code. A `private_note` refusal is not recorded: the sidecar turns `auto`
+off before the ledger sees the proposal, so only the reply says it.
 
 An auto-added claim is **unreviewed** (`auto_accepted` = 1 and no `reviewed_at`): recall
 serves it at once, with its date; the core block carries it only when the scheduled job picks
@@ -379,7 +380,7 @@ forgotten or has its auto-add undone leaves the core at the next compile. Unrevi
 carry `[unreviewed]`, the assistant's reviewed inferences `[inferred]`. `--publish DIR` writes immutable `core-<sha12>.md` and `.json` (mode 0444),
 atomically repoints `core.md` and `core.json`, and records the version in `core_versions`. The
 sidecar serves `core.md` from `--core-dir` and republishes it after a review changes accepted
-memory, after an auto-add, and after a pick.
+memory, after an auto-add or a restatement, and after a pick.
 
 **Core picks.** Which memories fill the core is picked by a scheduled job (the assistant's
 nightly memory job), never by hand and never in a chat; quoth only renders what was stored.
