@@ -213,8 +213,8 @@ def self_check(*, db_path: str | None = None, socket: str | None = None, vault: 
     names what answered; `snapshot_id` and `hits` come with a snapshot). A source that cannot
     be opened, a tool that does not answer, or ``evidence_bundle`` answering with no excerpt
     (``no_evidence``: the snapshot serves nothing) is `CheckFailed`: its tool and a path-free
-    code. A sidecar that serves no snapshot answers a search with its error code, by design:
-    that passes. `embedder` is an already loaded `model` (the nightly reuses the gate's copy).
+    code. A sidecar started without a snapshot (``evidence_unconfigured``) passes, by design;
+    one whose snapshot cannot be served (``evidence_unavailable``) fails. `embedder` is an already loaded `model` (the nightly reuses the gate's copy).
     """
     tools, report = [], {"in_process": True}
     if db_path is not None:
