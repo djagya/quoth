@@ -510,6 +510,12 @@ def test_an_http_0_9_request_is_refused_with_the_strict_headers(live_port, shape
     assert capfd.readouterr().err == ""  # no traceback on stderr
 
 
+def test_a_connection_closed_without_a_request_gets_no_reply(live_port):
+    with socket.create_connection(("127.0.0.1", live_port), timeout=3) as client:
+        client.shutdown(socket.SHUT_WR)
+        assert client.recv(1) == b""  # a 400 here would go to a peer that is gone, and log a traceback
+
+
 def test_an_idle_connection_is_closed(live_port, monkeypatch):
     """About real time: the handler's socket timeout, shortened here, closes a client that sends nothing."""
     assert QuietHandler.timeout and QuietHandler.timeout <= 60  # http.server's default is None: wait forever

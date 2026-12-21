@@ -586,3 +586,8 @@ def test_a_memorys_last_lookup_comes_from_the_prefetch_log(tmp_path, quoth_socke
     mn.prefetch_log.flush()
     at = claim(ids["second"])["lookup"]["at"]
     assert datetime.fromisoformat(at).date() == datetime.now(timezone.utc).date()
+
+
+def test_the_page_waits_as_long_as_the_assistants_own_search():
+    from quoth import mcp_server
+    assert MemoryViews().sidecar_timeout == mcp_server.SIDECAR_TIMEOUT

@@ -147,7 +147,7 @@ class MemoryViews:
     def __init__(self, *, ledger_path: Path | None = None, core_dir: Path | None = None,
                  core_budget: int = CORE_BUDGET, sidecar_socket: Path | None = None,
                  nightly_receipts: Path | None = None, heartbeat: Path | None = None,
-                 sidecar_timeout: float = 10.0):
+                 sidecar_timeout: float = 20.0):  # as long as the assistant's own search waits
         self.ledger_path = Path(ledger_path) if ledger_path else None
         self.core_dir = Path(core_dir) if core_dir else None
         self.core_budget = core_budget

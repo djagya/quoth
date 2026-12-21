@@ -69,7 +69,8 @@ const memory = {
     claim: {...claim(id), proposer: 'assistant:cron', evidence_locator: 'hermes:tg1:1', evidence_quote: id === 2 ? 'I keep the kayak in the green shed.' : null,
       reason: 'synthetic', valid_from: '2026-10-01T10:00:00.000Z', since: '2026-10-01T10:00:00.000Z', until: null,
       reviewed_at: id === 2 ? null : '2026-10-01T11:00:00.000Z', review_note: 'approved via hermes:tg1:9',
-      ...(id === 2 ? {auto_accepted: 1, quote_verified: 1, origin: 'owner_statement', authority: 'owner'} : {}),
+      ...(id === 2 ? {auto_accepted: 1, quote_verified: 1, origin: 'owner_statement', authority: 'owner', since: '2019-03-01T00:00:00.000Z'} : {}),
+      ...(id === 7 ? {quote_verified: 1, origin: 'owner_note', authority: 'owner', evidence_locator: 'HOME/shed.md:1-3', evidence_quote: 'Kayak: green shed.'} : {}),
       ...(id === 1 ? {superseded_by: 2, current: false} : {}), ...(id === 3 ? {review_status: 'pending', reviewed_at: null} : {}),
       ...(id === 6 ? {review_status: 'rejected', current: false} : {})},
     suggestion: id === 3 ? {action: 'duplicate', duplicate_of: 2, suggested_kind: null, rewrite: null, note: 'same shed', suggested_by: 'assistant', suggested_at: '2026-10-03'} : null,
@@ -159,6 +160,11 @@ const lastClaimsBody = () => JSON.parse(calls.filter(([p]) => p === '/memory/cla
   assert.equal(row('Nightly pick').dataset.status, 'green'); assert(row('Nightly pick').textContent.includes('28 memories picked · 3 refused'));
   assert(row('Vault refresh').textContent.includes('HOLD'));
   assert(find('Recent vault refreshes', 'summary') && body.querySelectorAll('*').some(x => x.tag === 'td' && x.textContent === 'HOLD'));
+  // An opened fold stays open when Overview redraws.
+  const refreshes = () => find('Recent vault refreshes', 'summary').parent;
+  assert.equal(refreshes().open, false);
+  refreshes().open = true; for (const fn of refreshes().listeners.toggle) fn();
+  find('Overview').click(); await flush(); assert.equal(refreshes().open, true, 'the redraw closed the open fold');
   assert(body.querySelectorAll('*').some(x => x.attrs['aria-label'] === 'Last 1 runs: 1 HOLD'), 'night strip has no text summary');
   assert(find('A newer core is ready', 'span'), 'the core banner is missing');
   assert.equal(body.querySelector('.quoth-nav button').attrs['aria-current'], 'page');
@@ -202,6 +208,13 @@ const lastClaimsBody = () => JSON.parse(calls.filter(([p]) => p === '/memory/cla
   assert(!find('You reviewed this wording', 'span') && find('The assistant\'s summary, not your words · rejected', 'span'), 'a rejected wording reads as approved: ' + text());
   memory.claims.items.pop();
   find('Back to memories').click(); await flush();
+  // A quote from a note was checked against the note, not the chat.
+  memory.claims.items.push(claim(7));
+  find('Overview').click(); await flush(); find('Memories').click(); await flush();
+  find('#7').click(); await flush();
+  assert(find('From your note · checked against it', 'span') && !find('checked against your chat', 'span'), 'a note quote reads as chat: ' + text());
+  memory.claims.items.pop();
+  find('Back to memories').click(); await flush();
   const pick = label => body.querySelectorAll('*').find(x => x.tag === 'select' && x.parent?._text === label);
   pick('Your review').change('unreviewed'); await flush(); assert.deepEqual(lastClaimsBody(), {review: 'unreviewed', offset: 0, limit: 50});
   pick('Your review').change(''); await flush();
@@ -214,6 +227,8 @@ const lastClaimsBody = () => JSON.parse(calls.filter(([p]) => p === '/memory/cla
   assert(find('Memory #2', 'h2') && find('The assistant\'s summary, not your words', 'span') && find('Synthetic memory 2 about the blue shed', 'blockquote'));
   assert(find('I keep the kayak in the green shed.', 'blockquote') && find('You wrote this · checked against your chat', 'span'));
   assert(find('Where it came from', 'h3') && find('A message in your chat', 'dd') && find('hermes:tg1:1', 'dd') && find('2026-10-01', 'dd'));
+  // The start of a fact is not the day it was said.
+  assert(find('Dated', 'dt') && find('2019-03-01', 'dd') && !find('Said', 'dt'), 'a stated start reads as the day it was said: ' + text());
   assert(find('forget #2', 'q') && find('#2: new text', 'q'), 'no copy-ready phrases: ' + text());
   assert(find('Last looked up', 'dt') && find('A search by the assistant returned it on 2026-10-20 (the core and automatic recall are not counted)', 'dd'), 'no last lookup: ' + text());
   assert(body.querySelectorAll('.quoth-tell .quoth-copy').length >= 2 && !find('Nevermore.', 'p'));

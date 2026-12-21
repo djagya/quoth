@@ -172,6 +172,7 @@
 .quoth-key i { width:.65rem; height:.65rem; border-radius:3px; display:inline-block; }
 .quoth-actions { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:1rem; margin:1.4rem 0 .4rem;
   padding-top:1.2rem; border-top:1px solid var(--q-line); }
+.quoth-tell + .quoth-tell { margin-top:.5rem; }
 .quoth-tell { margin:0; display:flex; flex-wrap:wrap; align-items:center; gap:.4rem; }
 .quoth-meta:has(> .quoth-dot) { display:flex; align-items:center; gap:.5rem; }
 .quoth-stats { display:grid; grid-template-columns:repeat(2, minmax(0,1fr)); gap:1rem; margin:0 0 1.25rem; }
@@ -372,6 +373,7 @@ details[open] > summary > .quoth-chevron { transform:rotate(180deg); }
 .quoth-ask .quoth-field { margin-top:0; }
 .quoth-results { margin-top:1.25rem; }
 .quoth-recall { display:grid; grid-template-columns:minmax(0,1.5fr) minmax(0,1fr); gap:1.25rem; align-items:start; }
+.quoth-recall + .quoth-card { margin-top:1.25rem; }
 .quoth-recall > .quoth-card:first-child { grid-row:span 2; }
 .quoth-recall .quoth-card { margin:0; }
 .quoth-plainlist { margin:.5rem 0 0; padding-inline-start:1.2rem; font:500 .85rem/1.5 var(--q-mono); }

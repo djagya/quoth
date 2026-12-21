@@ -13,6 +13,7 @@
   const NEW_FILTERS = () => ({status: '', kind: '', authority: '', q: '', added: 'week', review: ''});
   const memoryState = {filters: NEW_FILTERS(), offset: 0, detail: null, back: null};
   const reviewState = {mode: 'order', drops: new Set()};
+  let refreshesOpen = false;  // Overview redraws every minute; an opened fold stays open
   const WHO = {owner: 'you', assistant: 'the assistant', imported: 'imported'};
   const UNAVAILABLE = {
     ledger_unconfigured: 'Ledger not configured: start the control sidecar with --ledger.',
@@ -346,7 +347,7 @@
   // The memories the jobs added from the owner's own words, which the owner has not looked at.
   function unreviewedBox(parent, n) {
     const box = node('div', undefined, 'quoth-unreviewed'); parent.append(box);
-    box.append(node('p', plural(n, 'memory', 'memories') + ' added from your chats without your review. The assistant already recalls them.', 'quoth-plan'));
+    box.append(node('p', plural(n, 'memory', 'memories') + ' added from your chats without your review. The assistant already recalls the ones still current.', 'quoth-plan'));
     const tell = node('p', 'To go through them, say ', 'quoth-tell'); say(tell, '/quoth review'); box.append(tell);
     iconButton('next', 'See them in Memories', showUnreviewed, box, 'quoth-quiet');
   }
@@ -480,6 +481,7 @@
   function refreshRuns(parent, out) {
     if (out.receipts_state !== 'ok' || !out.receipts.length) return;
     const fold = node('details', undefined, 'quoth-raw'); parent.append(fold);
+    fold.open = refreshesOpen; fold.addEventListener('toggle', () => { refreshesOpen = fold.open; });
     fold.append(node('summary', 'Recent vault refreshes · ' + out.receipts.length));
     strip(fold, out.receipts);
     table(fold, ['Recorded', 'Outcome', 'Reasons'], out.receipts.slice(0, 14).map(r => [
@@ -588,7 +590,7 @@
     if (c.evidence_quote) {
       words.append(node('blockquote', c.evidence_quote));
       const caption = node('figcaption'); words.append(caption);
-      caption.append(node('span', c.quote_verified ? 'You wrote this · checked against your chat' : 'Quoted, but not matched to your chat'));
+      caption.append(node('span', (c.origin === 'owner_note' ? ['From your note · checked against it', 'From your note, not checked against it'] : ['You wrote this · checked against your chat', 'Quoted, but not matched to your chat'])[c.quote_verified ? 0 : 1]));
     } else { words.dataset.none = 'true'; words.append(node('p', 'No quote of yours is on record for this memory.', 'quoth-meta')); }
     const columns = node('div', undefined, 'quoth-detail'); pane.append(columns);
     const main = node('div'); columns.append(main);
@@ -596,7 +598,7 @@
     const dl = node('dl', undefined, 'quoth-fields'); from.append(dl);
     field(dl, 'Source', origin(c));
     if (c.evidence_locator) field(dl, 'Locator', c.evidence_locator);
-    field(dl, 'Said', day(c.since || c.valid_from || c.recorded_at));
+    field(dl, 'Dated', day(c.since || c.valid_from || c.recorded_at));  // when it became true, else when it was said or noted
     field(dl, 'Recorded', day(c.recorded_at));
     if (out.lookup) field(dl, 'Last looked up', (out.lookup.at ? 'A search by the assistant returned it on ' + day(out.lookup.at)
       : 'No search by the assistant returned it in the last ' + out.lookup.days + ' days') + ' (the core and automatic recall are not counted)');

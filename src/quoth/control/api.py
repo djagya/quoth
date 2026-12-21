@@ -149,7 +149,7 @@ class QuietHandler(WSGIRequestHandler):
             pass
 
     def parse_request(self):
-        if not self.raw_requestline.strip():  # a blank request line: http.server would close without a word
+        if self.raw_requestline and not self.raw_requestline.strip():  # a blank request line: http.server would close without a word
             self.requestline, self.command = "", None  # what send_error reads, which parse_request has not set yet
             return self._refuse(HTTPStatus.BAD_REQUEST, "Bad request syntax")
         if not super().parse_request():
