@@ -70,6 +70,7 @@ _TRAILING_TAG_RE = re.compile(r"\n+" + SENDER_TAG + r"\s*$")
 _SUMMARY_PREFIXES = ("[CONTEXT COMPACTION", "[CONTEXT SUMMARY")
 _SUMMARY_END = "--- END OF CONTEXT SUMMARY — respond to the message below, not the summary above ---"
 _MERGED_DELIMITER = "[END OF PRIOR CONTEXT — COMPACTION SUMMARY BELOW]"
+_REPLAY_HEADER = "[STILL IN PROGRESS"
 _MERGED_HEADER = "[PRIOR CONTEXT — for reference only; not a new message]"
 # The end of the gateway's note on an image it described (gateway/run_inbound.py): its last line names the file.
 _IMAGE_NOTE_END = re.compile(r"image_url: [^\n\]]*\]")
@@ -173,16 +174,20 @@ def _transport_text(text: str) -> str:
 def _live_turn(raw: str) -> str:
     """The user turn a compaction carrier holds, read as Hermes's `split_user_originated_turn` reads it: the
     text before the merged delimiter, or the tail after the summary's last end marker; "" for a carrier with
-    neither (a standalone handoff, or a format not parsed: fail closed). Any other text as it is."""
+    neither (a standalone handoff, or a format not parsed: fail closed). Hermes restates a still-running task
+    after the carrier's end marker or as its own row, behind a one-line header; the task under it is a fresh
+    inbound row, so the header goes and `_authored_payload` reads it. Any other text as it is."""
+    turn = raw
     if _MERGED_DELIMITER in raw:
         prior, _, summary = raw.partition(_MERGED_DELIMITER)
-        if not summary.lstrip().startswith(_SUMMARY_PREFIXES):
-            return raw
-        prior = prior.strip()
-        return prior[len(_MERGED_HEADER):].strip() if prior.startswith(_MERGED_HEADER) else prior
-    if raw.startswith(_SUMMARY_PREFIXES):
-        return raw.rpartition(_SUMMARY_END)[2].strip()
-    return raw
+        if summary.lstrip().startswith(_SUMMARY_PREFIXES):
+            prior = prior.strip()
+            turn = prior[len(_MERGED_HEADER):].strip() if prior.startswith(_MERGED_HEADER) else prior
+    elif raw.startswith(_SUMMARY_PREFIXES):
+        turn = raw.rpartition(_SUMMARY_END)[2].strip()
+    if turn.startswith(_REPLAY_HEADER):
+        return turn.partition("]\n")[2].strip()
+    return turn
 
 
 def _authored_payload(text: str) -> tuple[str, str | None]:

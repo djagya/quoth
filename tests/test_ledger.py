@@ -109,6 +109,9 @@ def test_verifier_accepts_only_owner_authored_telegram_text(state_db):
 _SUMMARY_END = "--- END OF CONTEXT SUMMARY — respond to the message below, not the summary above ---"
 _MERGED_HEADER = "[PRIOR CONTEXT — for reference only; not a new message]"
 _MERGED_DELIMITER = "[END OF PRIOR CONTEXT — COMPACTION SUMMARY BELOW]"
+_REPLAY = ("[STILL IN PROGRESS — this is the active request, restated after the compaction boundary because it "
+           "was not finished yet. Continue it; do not start over.]\n")
+_REPLY = '[Replying to: "you are allergic to penicillin"]\n\n'
 _IMAGE = ("[The user sent an image~ Here's what I can see:\nA red bike by a wall.]\n"
           "[If you need a closer look, use vision_analyze with image_url: /tmp/img_1.jpg ~]")
 
@@ -122,15 +125,43 @@ _IMAGE = ("[The user sent an image~ Here's what I can see:\nA red bike by a wall
     # The merged form: the turn before the delimiter, without the prior-context header.
     (_MERGED_HEADER + "\nI sold the kayak yesterday.\n\n" + _MERGED_DELIMITER
      + "\n[CONTEXT COMPACTION — REFERENCE ONLY] the owner sold a red bike.", "I sold the kayak yesterday."),
+    # Hermes restates a still-running task behind a header; the assistant's quoted words stay the assistant's.
+    ("[CONTEXT COMPACTION — REFERENCE ONLY] Earlier.\n" + _SUMMARY_END + "\n\n" + _REPLAY + _REPLY
+     + "[Ari] I am not allergic.", "I am not allergic."),
+    (_REPLAY + _REPLY + "[Ari] I am not allergic.", "I am not allergic."),
+    (_REPLAY + "[Ari] I sold the kayak yesterday.", "I sold the kayak yesterday."),
+    (_REPLAY, None),
     # A standalone summary holds no turn of the owner's: fail closed.
     ("[CONTEXT COMPACTION — REFERENCE ONLY] Earlier: the owner sold a red bike.", None),
     # An image description is the gateway's; the caption after it, opened by the sender tag, is the owner's.
     (_IMAGE + "\n\n[Ari] Bought this bike today.", "Bought this bike today."),
     (_IMAGE + "\n\nBought this bike today.", None),
     (_IMAGE, None),
-], ids=["summary-tail", "last-end-marker", "merged", "standalone", "image-caption", "image-no-tag", "image-only"])
+], ids=["summary-tail", "last-end-marker", "merged", "carrier-replay-reply", "replay-reply", "replay", "replay-only", "standalone", "image-caption", "image-no-tag", "image-only"])
 def test_owner_text_is_the_tail_after_the_last_machine_block(content, owner_text):
     assert _authored(content, "telegram") == owner_text
+
+
+def test_a_restated_task_does_not_make_the_assistants_quoted_words_the_owners(state_db):
+    # Hermes restates a still-running task: onto a compaction carrier, or as a row of its own. The row under
+    # the header is a fresh inbound row, so its `[Replying to: ...]` words are the assistant's.
+    carrier = ("[CONTEXT COMPACTION — REFERENCE ONLY] Earlier.\n" + _SUMMARY_END + "\n\n" + _REPLAY + _REPLY
+               + "[Ari] No, that is wrong.")
+    db = sqlite3.connect(state_db)
+    db.executemany("INSERT INTO messages(id, session_id, role, active, timestamp, content, compacted)"
+                   " VALUES (?, 'tg1', 'user', 1, ?, ?, 0)",
+                   [(9, 9.0, carrier), (10, 10.0, _REPLAY + _REPLY + "[Ari] No, that is wrong.")])
+    db.commit()
+    db.close()
+    verify = StateDbVerifier(state_db)
+    for message in (9, 10):
+        assert not verify(f"hermes:tg1:{message}", "you are allergic to penicillin")
+        assert verify(f"hermes:tg1:{message}", "No, that is wrong.")
+    ledger = core.open_ledger(state_db.parent / "l.db")
+    with pytest.raises(core.LedgerRejected, match="quote_not_verified"):
+        _owner(ledger, verify, text="The owner is allergic to penicillin.", locator="hermes:tg1:9",
+               quote="you are allergic to penicillin", auto=True)
+    ledger.close()
 
 
 def test_owner_statement_requires_verified_quote(ledger, state_db):
