@@ -565,7 +565,7 @@ def test_prefetch_log_records_turns_and_tool_calls_without_text(provider, served
     assert len(files) == 1 and oct(files[0].stat().st_mode & 0o777) == "0o600"
     raw = files[0].read_text()
     assert "tomatoes" not in raw and "basil" not in raw and "tg1" not in raw
-    turn, tool = [r for r in map(json.loads, raw.splitlines()) if r["type"] in ("prefetch", "tool")]
+    turn, tool, outcome = [r for r in map(json.loads, raw.splitlines()) if r["type"] in ("prefetch", "tool")]
     assert turn["type"] == "prefetch" and turn["session"] == session_hash("tg1")
     assert turn["query_len"] == len(query) and len(turn["query_sha256"]) == 64
     assert set(turn["stores"]) >= {"claims", "vault"} and turn["status"]["vault"] == "ok"
@@ -573,6 +573,7 @@ def test_prefetch_log_records_turns_and_tool_calls_without_text(provider, served
     assert {"total", "claims_lexical", "vault"} <= set(turn["ms"])
     assert tool["type"] == "tool" and tool["tool"] == "evidence_bundle"
     assert tool["session"] == turn["session"] and tool["k"] == 3 and tool["results"]
+    assert (outcome["tool"], outcome["outcome"], outcome["session"]) == ("propose_claim", "add", turn["session"])
     report = online(log_dir)
     assert report["turns"] == 1 and report["probable_miss_rate"] == 1.0
     assert report["injected_rate"]["vault"] == 1.0 and "tomatoes" not in json.dumps(report)
@@ -1004,6 +1005,20 @@ def test_the_sidecar_reports_the_version_of_the_plugin_that_calls_it(served, pro
     assert app.health()["plugin_version"] == quoth.__version__
 
 
+def test_each_memory_tool_call_writes_one_outcome_line(served, provider):
+    app, _ = served
+    records = []
+    app.prefetch_log = types.SimpleNamespace(write=records.append, close=lambda: None)
+    added = _call(provider, "propose_claim", text="Alex likes sorrel soup.", kind="taste", reason="said so")
+    _call(provider, "review_claims", action="accept", ids=[added["claim"]["id"]], approval_quote="yes")
+    _call(provider, "review_claims", action="summary")
+    lines = [r for r in records if r["type"] == "tool"]
+    assert [(r["tool"], r["action"], r["outcome"]) for r in lines] == [
+        ("propose_claim", None, "add"), ("review_claims", "accept", "approval_quote_not_found"),
+        ("review_claims", "summary", "ok")]
+    assert "sorrel" not in json.dumps(records) and "tg1" not in json.dumps(records)
+
+
 def test_plugin_is_available_once_configured_before_the_sidecar_listens(monkeypatch, tmp_path):
     plugin = _load_plugin(monkeypatch, REPO / "hermes_plugin" / "quoth")
     assert plugin.QuothMemoryProvider(socket_path=str(tmp_path / "quoth.sock")).is_available()
@@ -1072,7 +1087,7 @@ def test_sigterm_stops_the_sidecar_cleanly(tmp_path):
         shutil.rmtree(short, ignore_errors=True)
     assert "stopping" in "".join(err)
     lines = [json.loads(line) for f in plog.glob("*") for line in f.read_text().splitlines()]
-    assert [r["reason"] for r in lines if r["type"] == "counters"][-1] == "close"
+    assert [r["type"] for r in lines] == ["instance"]  # the log opened; no turn, nothing else
 
 
 def test_guide_asks_for_same_turn_proposals_with_the_owners_words(monkeypatch):
