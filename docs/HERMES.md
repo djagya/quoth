@@ -71,13 +71,18 @@ Hermes builds a system prompt. Hermes keeps a running chat's prompt (it replays 
 for the prompt cache), so after the core changes (a review, a forget, the nightly pick, a CLI
 write) the plugin asks Hermes to refresh: it runs `hermes sessions refresh-prompts` for the
 profile once per change, and every running chat rebuilds its prompt once, on its next turn
-(one prompt-cache miss per chat). It checks at each turn's start and after each
-`propose_claim` and `review_claims` call, against the core's sha256 in
-`$HERMES_HOME/quoth-core.sha256`, written when Hermes took the request. A prompt built while
-the sidecar did not answer has no core: the plugin then removes that file, so the first turn
-the sidecar answers asks for a refresh again. Each request names the plugin's version
-(`User-Agent: quoth-plugin/<version>`); `quoth health` warns when it differs from the
-sidecar's. The recall status count is the claims, vault excerpts and both lanes' excerpts
+(one prompt-cache miss per chat). The plugin asks right after a `propose_claim` or
+`review_claims` reply, or a review-card tap, whose `core.published` says the core changed; a
+background check of the core's sha256 every 60 seconds (off the turn path: a hung sidecar delays
+no turn) notices changes made elsewhere (the CLI, the nightly job, a sidecar restart). Both compare
+with `$HERMES_HOME/quoth-core.sha256`, written when Hermes took the request; one request runs at a
+time. A chat's own prompt built while the sidecar did not answer has no core: the plugin then removes
+that file, so the next check that finds the sidecar asks for a refresh again. A Hermes without
+`sessions refresh-prompts` (exit 2) is asked once: the plugin logs one warning and stops asking, and
+`quoth health` shows the sidecar row WARN (running chats keep an old core until they restart). Each
+request names the plugin's version (`User-Agent: quoth-plugin/<version>`, then `refresh-unsupported`
+when that applies); `quoth health` warns when the version differs from the sidecar's, whatever state
+that row is in. The recall status count is the claims, vault excerpts and both lanes' excerpts
 injected in the turn.
 
 ### Plugin configuration (`$HERMES_HOME/quoth.json`)

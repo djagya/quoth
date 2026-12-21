@@ -738,7 +738,8 @@ line per `evidence_bundle` and `episode_search` call of the assistant (`{"type":
 "tool", "session", "k", "who", "results": [locators]}`; dry runs, such as the memory page's
 searches and `/quoth recall`, are not logged); one per `propose_claim` and `review_claims`
 call with its outcome (`{"type": "tool", "tool", "session", "action", "outcome": decision or
-error code, "auto_refused"}`); and one per skipped injected turn (`{"type": "skip", "reason":
+error code, "auto_refused"}`; only the assistant's own calls, which carry a `proposer`: a review-card
+tap is not logged); and one per skipped injected turn (`{"type": "skip", "reason":
 "not_authored"}`). No query, excerpt or claim text is logged (tests check the encoded bytes);
 the query hash is unsalted and locators carry note paths, so treat the log as private. Writes
 go through a bounded queue to one thread and are never fsynced; a full queue or an I/O error
