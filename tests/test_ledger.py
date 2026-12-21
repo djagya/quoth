@@ -52,9 +52,9 @@ def state_db(tmp_path):
 
 
 def _owner(conn, verifier, text="Ari lives in Quendorf.", kind="identity", confidence=0.95,
-           locator="hermes:tg1:1", **kw):
+           locator="hermes:tg1:1", quote="moved to Quendorf", **kw):
     return core.propose(conn, text=text, kind=kind, origin="owner_statement", proposer="foreground",
-                        evidence_quote="moved to Quendorf", evidence_locator=locator,
+                        evidence_quote=quote, evidence_locator=locator,
                         confidence=confidence, verifier=verifier, **kw)
 
 
@@ -126,7 +126,9 @@ def test_auto_add_only_for_owners_verified_words(ledger, state_db):
     verify = StateDbVerifier(state_db)
     # Without auto, even the owner's verified words wait for review, whatever the kind.
     assert _owner(ledger, verify, confidence=1.0)["claim"]["review_status"] == "pending"
-    fact = _owner(ledger, verify, text="Ari prefers living in Quendorf.", kind="preference", auto=True)
+    # Other words of the same message: a quote that overlaps the first claim's would wait (same_quote).
+    fact = _owner(ledger, verify, text="Ari prefers living in Quendorf.", kind="preference", auto=True,
+                  quote="Quendorf last spring")
     assert fact["auto_accepted"] and fact["claim"]["review_status"] == "accepted"
     assert fact["claim"]["authority"] == "owner" and fact["claim"]["reviewed_at"] is None
     with pytest.raises(core.LedgerRejected, match="auto_needs_owner_words"):
@@ -194,7 +196,7 @@ def test_accepting_supersession_retires_old_value(ledger):
 
 # ------------------------------------------------------------------ review actions
 
-def test_reject_edit_forget_expire_and_health(ledger):
+def test_reject_edit_forget_and_health(ledger):
     p = core.propose(ledger, text="Ari hates mornings.", kind="preference",
                      origin="assistant_proposal", proposer="bg", now=T0)["claim"]
     q = core.propose(ledger, text="Ari reads before sleep.", kind="preference",
@@ -211,7 +213,7 @@ def test_reject_edit_forget_expire_and_health(ledger):
     assert core.recall(ledger, "runs Sunday") == []
     health = core.health(ledger, max_pending_age_days=14, now="2026-10-27T09:00:00.000Z")
     assert health["status"] == "red" and health["reasons"] == ["pending_queue_old"]
-    assert core.expire_pending(ledger, 14, now="2026-10-27T09:00:00.000Z") == [q["id"]]
+    core.reject(ledger, q["id"])
     assert core.health(ledger, now="2026-10-27T09:00:00.000Z")["status"] == "green"
 
 
@@ -246,9 +248,9 @@ def test_compile_core_budget_order_and_labels(ledger):
     assert out["chars"] <= out["limit"] == 480
     assert out["text"].startswith(HEADER)
     assert out["text"].index("## Identity") < out["text"].index("## Preferences")
-    day = core.get(ledger, a["id"])["recorded_at"][:10]  # undated claims hold since they were recorded
-    assert f"- Name: Platypus. (since {day})\n" in out["text"]
-    assert f"- Prefers short answers. (since {day}) [inferred]\n" in out["text"]
+    day = core.get(ledger, a["id"])["recorded_at"][:10]  # an undated claim shows the day it was said
+    assert f"- Name: Platypus. (said on {day})\n" in out["text"]
+    assert f"- Prefers short answers. (said on {day}) [inferred]\n" in out["text"]
     assert "Ran 5 km" not in out["text"]
     assert out["claim_ids"][:2] == [a["id"], b["id"]] and out["dropped_ids"]
     assert set(out["dropped_ids"]) <= {c["id"] for c in filler}
@@ -279,32 +281,40 @@ def test_cli_round_trip(tmp_path, capsys):
     capsys.readouterr()
     assert main(["--ledger", db, "compile-core"]) == 0
     line = next(x for x in capsys.readouterr().out.splitlines() if "Uses Linux" in x)
-    assert line.startswith("- Uses Linux at home. (since ") and line.endswith(") [inferred]")
+    assert line.startswith("- Uses Linux at home. (said on ") and line.endswith(") [inferred]")
     assert main(["--ledger", db, "accept", str(claim["id"])]) == 3  # refused
     assert json.loads(capsys.readouterr().err) == {"error": "not_pending"}
 
 
 def test_cli_propose_takes_valid_from_and_auto(tmp_path, state_db, capsys):
     from quoth.ledger.cli import main
+    sdb = sqlite3.connect(state_db)
+    sdb.executemany("INSERT INTO messages(id, session_id, role, active, timestamp, content, compacted)"
+                    " VALUES (?, 'tg1', 'user', 1, ?, ?, 0)",
+                    [(10, 10.0, "[Ari] I lived in Brask before that."), (11, 11.0, "[Ari] Now I live in Ostrava.")])
+    sdb.commit()
+    sdb.close()
     db = str(tmp_path / "l.db")
     base = ["--ledger", db, "propose", "--kind", "identity", "--origin", "owner_statement",
-            "--quote", "moved to Quendorf last spring", "--locator", "hermes:tg1:1",
             "--state-db", str(state_db), "--subject-key", "city"]
-    assert main([*base, "--text", "Lives in Quendorf.", "--valid-from", "2026-03-01", "--auto"]) == 0
+    first = ["--quote", "moved to Quendorf last spring", "--locator", "hermes:tg1:1"]
+    assert main([*base, *first, "--text", "Lives in Quendorf.", "--valid-from", "2026-03-01", "--auto"]) == 0
     out = json.loads(capsys.readouterr().out)
     assert out["auto_accepted"] is True and out["claim"]["valid_from"] == "2026-03-01T00:00:00.000Z"
     assert out["claim"]["review_status"] == "accepted" and out["claim"]["reviewed_at"] is None
     # An earlier date arriving later is history; without --auto the claim waits.
-    assert main([*base, "--text", "Lived in Brask.", "--valid-from", "2025-01-01", "--auto"]) == 0
+    assert main([*base, "--quote", "lived in Brask", "--locator", "hermes:tg1:10",
+                 "--text", "Lived in Brask.", "--valid-from", "2025-01-01", "--auto"]) == 0
     late = json.loads(capsys.readouterr().out)["claim"]
     assert late["review_status"] == "accepted" and late["current"] is False and late["superseded_by"] == 1
-    assert main([*base, "--text", "Lives in Ostrava.", "--valid-from", "2026-05-01"]) == 0
+    assert main([*base, "--quote", "live in Ostrava", "--locator", "hermes:tg1:11",
+                 "--text", "Lives in Ostrava.", "--valid-from", "2026-05-01"]) == 0
     assert json.loads(capsys.readouterr().out)["claim"]["review_status"] == "pending"
     # --auto without the owner's verified words is refused, and a bad date too.
     assert main(["--ledger", db, "propose", "--text", "x is y", "--kind", "taste",
                  "--origin", "assistant_proposal", "--auto"]) == 3
     assert json.loads(capsys.readouterr().err) == {"error": "auto_needs_owner_words"}
-    assert main([*base, "--text", "Has a boat.", "--valid-from", "last spring"]) == 3
+    assert main([*base, *first, "--text", "Has a boat.", "--valid-from", "last spring"]) == 3
     assert json.loads(capsys.readouterr().err) == {"error": "valid_from_invalid"}
 
 
@@ -327,23 +337,16 @@ def test_cli_propose_dates_a_citing_owner_statement_by_its_message(tmp_path, sta
     assert late["valid_from"] == "2025-12-06T05:46:40.000Z" and late["current"] is False and late["superseded_by"] == 1
 
 
-def test_cli_expire_dry_run_changes_nothing_and_defaults_to_quoth_home(tmp_path, monkeypatch, capsys):
+def test_cli_defaults_to_quoth_home(tmp_path, monkeypatch, capsys):
     from quoth.ledger.cli import main
     monkeypatch.setenv("QUOTH_HOME", str(tmp_path / "home"))
     conn = core.open_ledger(tmp_path / "home" / "ledger.db")
     old = core.propose(conn, text="Old pending thing.", kind="taste", origin="assistant_proposal",
                        proposer="assistant", now=T0)["claim"]["id"]
     conn.close()
-    assert main(["expire", "--days", "1", "--dry-run"]) == 0
-    assert json.loads(capsys.readouterr().out) == {"would_expire": [old]}
-    conn = core.open_ledger(tmp_path / "home" / "ledger.db")
-    assert core.get(conn, old)["review_status"] == "pending"
-    conn.close()
-    assert main(["expire", "--days", "1"]) == 0
-    assert json.loads(capsys.readouterr().out) == {"expired": [old]}
+    assert main(["queue"]) == 0
+    assert [q["id"] for q in json.loads(capsys.readouterr().out)] == [old]
 
-
-# ------------------------------------------------------------------ 0004: owner/assistant values
 
 def _old_ledger(path):
     """A ledger at migration 0003 holding the stored values written before 0004."""
@@ -389,7 +392,7 @@ def test_0004_migrates_stored_identity_values_in_place(tmp_path):
     path = tmp_path / "ledger.db"
     _old_ledger(path)
     conn = core.open_ledger(path)
-    assert [r[0] for r in conn.execute("SELECT version FROM ledger_migrations ORDER BY version")] == [1, 2, 3, 4, 5]
+    assert [r[0] for r in conn.execute("SELECT version FROM ledger_migrations ORDER BY version")] == [1, 2, 3, 4, 5, 6]
     rows = conn.execute("SELECT id, origin, proposer, supersedes, superseded_by FROM claims ORDER BY id").fetchall()
     assert [tuple(r) for r in rows] == [
         (1, "owner_statement", "foreground", None, 2), (2, "owner_statement", "owner", 1, None),
@@ -431,7 +434,7 @@ def test_0004_migrates_stored_identity_values_in_place(tmp_path):
     assert core.claim_events(conn, 3)[-1]["actor"] == "owner"
     conn.close()
     conn = core.open_ledger(path)  # reopening applies nothing again
-    assert conn.execute("SELECT count(*) FROM ledger_migrations").fetchone()[0] == 5
+    assert conn.execute("SELECT count(*) FROM ledger_migrations").fetchone()[0] == 6
     conn.close()
 
 
