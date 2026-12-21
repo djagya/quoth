@@ -240,10 +240,23 @@ def self_check(*, db_path: str | None = None, socket: str | None = None, vault: 
                 answer = call(views)
             except Exception as exc:
                 raise CheckFailed(name, _token(exc)) from None
-            error = json.loads(answer).get("error") if name == "memory_search" else None
-            if error and error != "evidence_unconfigured":  # no notes by design passes; a broken snapshot does not
-                raise CheckFailed(name, error)
+            if name == "memory_search":
+                reply = json.loads(answer)
+                error = reply.get("error")
+                if error and error != "evidence_unconfigured":  # no notes by design passes; a broken snapshot does not
+                    raise CheckFailed(name, error)
+                if not error and not reply.get("hits"):
+                    raise CheckFailed(name, "no_evidence")  # the --db form's rule: a snapshot that serves nothing
             tools.append(name)
+        # A pointer the sidecar rejected leaves it serving the old snapshot: searches answer, health says why.
+        try:
+            evidence = views._sidecar("GET", "/v1/health", single_flight=False,
+                                      allow_unhealthy=True).get("evidence") or {}
+        except Exception as exc:
+            raise CheckFailed("health", _token(exc)) from None
+        if evidence.get("status") not in ("ok", "disabled"):
+            status = str(evidence.get("status"))
+            raise CheckFailed("health", status if _TOKEN.fullmatch(status) else "evidence_error")
     return {**report, "tools": tools}
 
 

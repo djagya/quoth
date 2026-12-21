@@ -274,7 +274,10 @@ the code names the failure without a path (`sidecar_unavailable`, `target_missin
 snapshot answered with no excerpt: it serves nothing. The nightly refresh keeps the same rule
 after a switch, so the two never disagree about a snapshot. A sidecar started without
 a snapshot (`evidence_unconfigured`) passes here; one whose snapshot cannot be served
-(`evidence_unavailable`) fails, though the tool still returns the memories it found.
+(`evidence_unavailable`) fails, though the tool still returns the memories it found. The
+`--socket` form also fails a search that returns no excerpt (`no_evidence`), and reads the
+sidecar's health: a pointer it rejected (`FAIL quoth mcp: health (pointer_rejected)`) fails
+even while the old snapshot still answers.
 
 Through `--socket` the check loads no model: the sidecar's own copy answers. Through `--db`
 the check opens the snapshot itself and loads the model again, in its own process: a second

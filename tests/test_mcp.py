@@ -258,6 +258,38 @@ async def test_both_sources_serve_exactly_three_read_only_tools(db, tmp_path):
                 assert (await session.call_tool(name, {"text": "x", "question": "x"})).is_error
 
 
+_HEALTHY = (200, {"ok": True, "schema": "quoth-sidecar/v1", "evidence": {"status": "ok"}})
+
+
+@pytest.mark.parametrize("search, health, failed", [
+    # The sidecar keeps serving the old snapshot after rejecting a new pointer: searches answer.
+    ((200, {"ok": True, "memories": [], "hits": [{"path": "a.md"}]}),
+     (503, {"schema": "quoth-sidecar/v1", "evidence": {"status": "pointer_rejected"}}), ("health", "pointer_rejected")),
+    # A snapshot that serves no excerpt fails here as it does through --db.
+    ((200, {"ok": True, "memories": [], "hits": []}), _HEALTHY, ("memory_search", "no_evidence")),
+])
+def test_the_socket_self_check_goes_red_where_the_db_form_would(monkeypatch, search, health, failed):
+    from quoth.control import memory
+
+    core = (200, {"ok": True, "text": "core text"})
+    monkeypatch.setattr(memory, "_UnixConnection", _ScriptedSidecar(core, search, health))
+    with pytest.raises(mcp_server.CheckFailed) as caught:
+        mcp_server.self_check(socket=SOCKET)
+    assert (caught.value.tool, caught.value.error) == failed
+
+
+def test_the_nightly_loads_the_self_check_before_any_pointer_moves():
+    """A late import after the switch could load another release or a broken `mcp` and skip
+    the rollback (main restored the pointer). The nightly holds the module from its own import."""
+    import inspect
+
+    from quoth import nightly
+
+    assert nightly.mcp_server is mcp_server
+    assert "import" not in inspect.getsource(nightly.probe)
+    assert "mcp_server import" not in inspect.getsource(nightly._run)
+
+
 class _ScriptedSidecar:
     """Stands where the sidecar's socket is: each connection answers with the next scripted
     reply (`(status, payload)`, a callable returning one, or an exception to raise), and every
@@ -341,7 +373,8 @@ def test_a_search_keeps_the_memories_the_sidecar_sends_with_its_error(monkeypatc
     memory_item = {"id": 7, "kind": "identity", "text": "Alex lives in Quendorf."}
     reply = (503, {"ok": False, "error": code, "memories": [memory_item]})
     core = (200, {"ok": True, "text": "core text"})
-    monkeypatch.setattr(memory, "_UnixConnection", _ScriptedSidecar(reply, core, reply))
+    no_notes = (200, {"ok": True, "schema": "quoth-sidecar/v1", "evidence": {"status": "disabled"}})
+    monkeypatch.setattr(memory, "_UnixConnection", _ScriptedSidecar(reply, core, reply, no_notes))
     tools = _tools(mcp_server.build_server(socket=SOCKET))
     assert json.loads(tools["memory_search"]("where does Alex live?")) == {
         "error": code, "memories": [memory_item]}
@@ -546,7 +579,10 @@ def test_self_check_calls_each_served_tool_once_in_this_process(bge_db, tmp_path
                         lambda *a, **kw: pytest.fail("a second load of the model"))
     asked = []
     monkeypatch.setattr(mcp_server, "core_text", lambda views: asked.append("core") or "core")
-    monkeypatch.setattr(mcp_server, "search_text", lambda question, views: asked.append(question) or "{}")
+    monkeypatch.setattr(mcp_server, "search_text",
+                        lambda question, views: asked.append(question) or '{"hits": [{"path": "a.md"}]}')
+    from quoth.control import memory
+    monkeypatch.setattr(memory, "_UnixConnection", _ScriptedSidecar(_HEALTHY))
     model = Loaded()
 
     assert mcp_server.self_check(db_path=str(bge_db), embedder=model) == {

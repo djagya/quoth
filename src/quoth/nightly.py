@@ -37,6 +37,7 @@ from .evals.suite import (Suite, SuiteError, compare_suites, load_entry, load_su
 from .freshness import model_contract, status, successor
 from .gold_drift import ExcessiveDrift, report_only, resolve, snapshot_identities, snapshot_inventory
 from .heartbeat import check, write_heartbeat
+from . import mcp_server  # at import, not after a switch: a broken install fails before any pointer moves
 from .quality import daily as daily_quality, evaluate as evaluate_quality
 from .refresh import (REBASE_CONTRACT_FILES, SERVING_CONTRACT_FILES, _json_write, code_digests,
                       index_code_digests, sha)
@@ -427,12 +428,11 @@ def probe(pointer, identity, run_embedder, *, seconds=SELF_CHECK_SECONDS):
     its tool and code. A check still running after ``seconds`` is `TimeoutError`; it runs on
     a daemon thread, so it can hold up neither the run nor its exit.
     """
-    from .mcp_server import self_check
     out = {}
 
     def check():  # its failure travels back to the run: the thread itself prints nothing
         try:
-            out['report'] = self_check(db_path=str(pointer), embedder=run_embedder())
+            out['report'] = mcp_server.self_check(db_path=str(pointer), embedder=run_embedder())
         except BaseException as error:
             out['error'] = error
 
@@ -665,8 +665,7 @@ def _run(pointer: Path, vault: Path, staging: Path, receipts: Path, gate_set=Non
         except (Exception, DeadlineReached) as error:
             receipt['outcome'] = 'INCOMPLETE' if isinstance(error, DeadlineReached) else 'FAIL'
             receipt['reasons'] = ['internal_deadline'] if isinstance(error, DeadlineReached) else [stage + '_failed']
-            from .mcp_server import CheckFailed  # what a failed self-check raises: a tool and a code, never a path
-            if isinstance(error, CheckFailed):
+            if isinstance(error, mcp_server.CheckFailed):  # a tool and a code, never a path
                 receipt['self_check_error'] = {'code': 'probe_tool_error', 'class': error.error}
             if isinstance(error, SuiteGateError):
                 receipt['reasons'] = [error.code]
