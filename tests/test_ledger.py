@@ -125,12 +125,14 @@ _IMAGE = ("[The user sent an image~ Here's what I can see:\nA red bike by a wall
      None),
     # The merged form: the turn before the delimiter, without the prior-context header.
     (_MERGED_HEADER + "\nI sold the kayak yesterday.\n\n" + _MERGED_DELIMITER
-     + "\n[CONTEXT COMPACTION — REFERENCE ONLY] the owner sold a red bike.", "I sold the kayak yesterday."),
-    # Hermes restates a still-running task behind a header; the assistant's quoted words stay the assistant's.
+     + "\n[CONTEXT COMPACTION — REFERENCE ONLY] the owner sold a red bike.\n" + _SUMMARY_END,
+     "I sold the kayak yesterday."),
+    # Hermes restates a still-running task behind a header, at the time of the compaction: not a message of the
+    # owner's (the original row, archived, is), so no owner words.
     ("[CONTEXT COMPACTION — REFERENCE ONLY] Earlier.\n" + _SUMMARY_END + "\n\n" + _REPLAY + _REPLY
-     + "[Ari] I am not allergic.", "I am not allergic."),
-    (_REPLAY + _REPLY + "[Ari] I am not allergic.", "I am not allergic."),
-    (_REPLAY + "[Ari] I sold the kayak yesterday.", "I sold the kayak yesterday."),
+     + "[Ari] I am not allergic.", None),
+    (_REPLAY + _REPLY + "[Ari] I am not allergic.", None),
+    (_REPLAY + "[Ari] I sold the kayak yesterday.", None),
     (_REPLAY, None),
     # A standalone summary holds no turn of the owner's: fail closed.
     ("[CONTEXT COMPACTION — REFERENCE ONLY] Earlier: the owner sold a red bike.", None),
@@ -174,7 +176,7 @@ def test_message_copies_are_the_rows_with_its_time_and_owner_words(state_db, tmp
 
 def test_a_restated_task_does_not_make_the_assistants_quoted_words_the_owners(state_db):
     # Hermes restates a still-running task: onto a compaction carrier, or as a row of its own. The row under
-    # the header is a fresh inbound row, so its `[Replying to: ...]` words are the assistant's.
+    # the header holds no owner words, so nothing in it verifies, the assistant's `[Replying to: ...]` included.
     carrier = ("[CONTEXT COMPACTION — REFERENCE ONLY] Earlier.\n" + _SUMMARY_END + "\n\n" + _REPLAY + _REPLY
                + "[Ari] No, that is wrong.")
     db = sqlite3.connect(state_db)
@@ -186,7 +188,7 @@ def test_a_restated_task_does_not_make_the_assistants_quoted_words_the_owners(st
     verify = StateDbVerifier(state_db)
     for message in (9, 10):
         assert not verify(f"hermes:tg1:{message}", "you are allergic to penicillin")
-        assert verify(f"hermes:tg1:{message}", "No, that is wrong.")
+        assert not verify(f"hermes:tg1:{message}", "No, that is wrong.")
     ledger = core.open_ledger(state_db.parent / "l.db")
     with pytest.raises(core.LedgerRejected, match="quote_not_verified"):
         _owner(ledger, verify, text="The owner is allergic to penicillin.", locator="hermes:tg1:9",

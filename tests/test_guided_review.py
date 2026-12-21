@@ -15,7 +15,7 @@ from quoth.claim_index import ClaimIndex
 from quoth.episodes import TICK_LOCK
 from quoth.ledger import core
 from quoth.ledger.authored import is_assent, parse_review_reply, previous_authored, turn_approval
-from conftest import hermes_compact
+from conftest import SUMMARY_END, hermes_compact
 from test_sidecar import REPO, _call, _load_plugin, provider, served, snapshot_db  # noqa: F401 (fixtures)
 
 T0 = "2026-10-01T09:00:00.000Z"
@@ -636,6 +636,63 @@ def test_a_compaction_carrier_does_not_restart_the_approvals_cap(provider, serve
     assert len(_call(provider, "review_claims", action="undo", approval_quote="undo")["results"]) == cap
     with app.lock:  # undone under either copy: the approval is spent for both
         assert core.batch_used(app.conn, approving, f"hermes:tg1:{carrier}") == {"decisions": cap, "undone": True}
+
+
+_REPLAY = ("[STILL IN PROGRESS — this is the active request, restated after the compaction boundary because it was "
+           "not finished yet. Continue it; do not start over.]")
+
+
+def hermes_restate(state_db, message_id, layout):
+    """Hermes compacts mid-turn and restates the still-running task (context_compressor `_reappend_inflight_user_task`):
+    the original row is archived (compacted = 1) and the task comes back behind the replay header at the time of the
+    compaction, not the original's: onto a standalone summary row ("carrier") or as a row of its own ("row")."""
+    db = sqlite3.connect(state_db)
+    db.execute("UPDATE messages SET active = 0, compacted = 1 WHERE id = ?", (message_id,))
+    content = db.execute("SELECT content FROM messages WHERE id = ?", (message_id,)).fetchone()[0]
+    n = db.execute("SELECT max(id) FROM messages").fetchone()[0] + 1
+    summary = "[CONTEXT COMPACTION — REFERENCE ONLY] Earlier, the owner talked about the garden."
+    restated = f"{summary}\n{SUMMARY_END}\n\n{_REPLAY}\n{content}" if layout == "carrier" else f"{_REPLAY}\n{content}"
+    db.execute("INSERT INTO messages(id, session_id, role, active, compacted, timestamp, content)"
+               " VALUES (?, 'tg1', 'user', 1, 0, ?, ?)", (n, float(n) + 0.5, restated))
+    db.commit()
+    db.close()
+    return n
+
+
+@pytest.mark.parametrize("layout", ["carrier", "row"])
+def test_undo_after_a_restated_task_still_undoes_the_approving_messages_decisions(provider, served, state_db, layout):
+    # The restated task is a fresh row at a new time: it is not a copy of the approving message, and it holds no
+    # owner words, so the message right before "undo" is still the original.
+    app, _ = served
+    with app.lock:
+        _, b = _seed(app.conn, "Claim A.", "Claim B.")
+    approving = say(state_db, "ok, drop 2")
+    assert _call(provider, "review_claims", action="reject", ids=[b], approval_quote="ok, drop 2")["results"]
+    hermes_restate(state_db, int(approving.rsplit(":", 1)[1]), layout)
+    assistant_replies(state_db)
+    say(state_db, "undo")
+    out = _call(provider, "review_claims", action="undo", approval_quote="undo")
+    assert out.get("ok") and [r["id"] for r in out["results"]] == [b], out
+    with app.lock:
+        assert core.get(app.conn, b)["review_status"] == "pending"
+
+
+@pytest.mark.parametrize("layout", ["carrier", "row"])
+def test_a_restated_task_does_not_restart_the_approvals_cap(provider, served, state_db, layout):
+    app, _ = served
+    cap = core.BUCKET_CAP
+    with app.lock:
+        ids = _seed(app.conn, *[f"Junk number {i}." for i in range(cap + 1)])
+        for cid in ids:
+            core.suggest(app.conn, cid, action="reject", by="assistant")
+    approving = say(state_db, "yes")
+    assert len(_call(provider, "review_claims", action="apply", ids=ids[:cap], approval_quote="yes")["results"]) == cap
+    hermes_restate(state_db, int(approving.rsplit(":", 1)[1]), layout)
+    out = _call(provider, "review_claims", action="apply", ids=ids[cap:], approval_quote="yes")
+    # Refused, and nothing applied: the restated row holds no owner words (so no "yes" in the turn).
+    assert out.get("error") in ("approval_cap_reached", "approval_quote_not_found") and not out.get("results"), out
+    with app.lock:
+        assert core.get(app.conn, ids[cap])["review_status"] == "pending"
 
 
 _FORWARDED = ("[The user sent a document: notes.txt. Its content is below.]\n\n[Content of notes.txt]:\nShopping list.\n"

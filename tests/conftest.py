@@ -91,14 +91,14 @@ def hermes_compact(state_db: Path, message_id: int, layout: str = "summary") -> 
     """Hermes compacts while message `message_id` is the live turn (hermes_state_messages.py): it hides that row
     (active = 0, compacted = 0) and inserts a carrier row holding the summary and the message, with the message's
     timestamp. `layout`: "summary" (the summary, its end marker, the turn) or "merged" (the turn, the delimiter,
-    the summary). Returns the carrier's id."""
+    the summary, its end marker). Returns the carrier's id."""
     import sqlite3
     db = sqlite3.connect(state_db)
     session, ts, content = db.execute("SELECT session_id, timestamp, content FROM messages WHERE id = ?",
                                       (message_id,)).fetchone()
     summary = "[CONTEXT COMPACTION — REFERENCE ONLY] Earlier, the owner talked about the garden."
     carrier = (f"{summary}\n{SUMMARY_END}\n\n{content}" if layout == "summary"
-               else f"{MERGED_HEADER}\n{content}\n\n{MERGED_DELIMITER}\n{summary}")
+               else f"{MERGED_HEADER}\n{content}\n\n{MERGED_DELIMITER}\n{summary}\n{SUMMARY_END}")
     db.execute("UPDATE messages SET active = 0, compacted = 0 WHERE id = ?", (message_id,))
     carrier_id = db.execute("SELECT max(id) FROM messages").fetchone()[0] + 1
     db.execute("INSERT INTO messages(id, session_id, role, active, compacted, timestamp, content)"

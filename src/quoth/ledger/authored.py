@@ -174,8 +174,9 @@ def _live_turn(raw: str) -> str:
     text before the merged delimiter, or the tail after the summary's end marker; "" for a carrier with
     neither (a standalone handoff, or a format not parsed: fail closed), or with a second end marker (one is
     not Hermes's: a summary quoting it, or a forwarded file holding it). Hermes restates a still-running task
-    after the carrier's end marker or as its own row, behind a one-line header; the task under it is a fresh
-    inbound row, so the header goes and `_authored_payload` reads it. Any other text as it is."""
+    after the carrier's end marker or as its own row, behind a one-line header, at the time of the compaction:
+    that is no message of the owner's (the original row, archived, still is), so "" for it. Any other text as it
+    is."""
     turn = raw
     if _MERGED_DELIMITER in raw:
         prior, _, summary = raw.partition(_MERGED_DELIMITER)
@@ -184,9 +185,7 @@ def _live_turn(raw: str) -> str:
             turn = prior[len(_MERGED_HEADER):].strip() if prior.startswith(_MERGED_HEADER) else prior
     elif raw.startswith(_SUMMARY_PREFIXES):
         turn = raw.partition(_SUMMARY_END)[2].strip() if raw.count(_SUMMARY_END) == 1 else ""
-    if turn.startswith(_REPLAY_HEADER):
-        return turn.partition("]\n")[2].strip()
-    return turn
+    return "" if turn.startswith(_REPLAY_HEADER) else turn
 
 
 def _authored_payload(text: str) -> tuple[str, str | None]:

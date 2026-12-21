@@ -245,6 +245,9 @@ carries the message into a new one, and it can keep copies. A message is its tim
 row of a message counts as one: a proposal's source (`has_history`, `same_source`), `cited_by`, an approval's
 decisions and its cap, and `undo`, which reaches the message right before it (the previous one with other
 words or another time). Nothing is stored for this, so a claim citing any copy keeps its links.
+A task Hermes restates after a compaction (behind its "[STILL IN PROGRESS" header, at the time of the
+compaction) is not a copy: it holds no owner words, and the original row, archived, still carries the
+approval and the quotes.
 
 **Presort assist** (`action=assist`, read-only): near-duplicate clusters among pending and
 accepted claims (BGE-M3 cosine ≥ 0.85) and, per claim, its top vault hit (locator, score,
