@@ -42,11 +42,13 @@ A claim's `valid_from` is the date it became true in the world. The proposer giv
 refused), else the sidecar takes the date of the cited source: when the owner's message was
 sent, or the cited note's validated writing date (filename date equal to its `created`).
 Without either, it is the time the claim was proposed (`recorded_at`). It is stored beside
-`recorded_at` (when memory recorded it) and `evidence_locator`, and an edit keeps it. Recall, the
-core and the review card show a date given as a day, or an earlier day the owner's words restated it
-to ("The same fact again"), as "since 2026-12-09" (when the fact began), and a date with a time of day
-(a message's send time, or when the claim was proposed) as "said on 2026-12-09": no date was stated or
-restated, so it is the day the words were said. Earlier releases dated a claim by its acceptance; opening
+`recorded_at` (when memory recorded it) and `evidence_locator`, and an edit keeps it. Recall and the
+core show a date given as a day, or an earlier day the owner's words restated it
+to ("The same fact again"), as "since 2026-12-09" (when the fact began). A date with a time of day
+(a message's send time, or when the claim was proposed) reads "said on 2026-12-09": no date was stated or
+restated, so it is the day the words were said. A claim in the assistant's own words
+(`assistant_proposal`), which the owner never said, reads "noted on 2026-12-09" instead. The review card and
+`digest bucket=unreviewed` give the bare date ("since 2026-12-09" on the card) either way. Earlier releases dated a claim by its acceptance; opening
 such a ledger dates those claims once by when they were proposed (an edit by its original),
 files the values of each instant in the order they stood (the current one last, in `day_place`, a
 column migration 5 adds), then settles each subject it touched by those dates (only
@@ -360,7 +362,7 @@ current claim that replaced them (`ledger.core.history`, `quoth.history`):
 The owner's `/quoth item N` still shows any claim's whole trail, past values or not.
 
 `compile-core` renders accepted current claims of the core kinds (episodes never), each
-exactly as stored and dated `(since YYYY-MM-DD)` or `(said on YYYY-MM-DD)` as recall shows it, by section (consent
+exactly as stored and dated `(since YYYY-MM-DD)`, `(said on YYYY-MM-DD)` or `(noted on YYYY-MM-DD)` as recall shows it, by section (consent
 first), up to `budget × (1 − headroom)` characters (default 6000 × 0.8 = 4,800). In order:
 
 1. consent claims (permissions and boundaries), never cut, even past the limit;

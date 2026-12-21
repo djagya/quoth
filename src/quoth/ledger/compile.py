@@ -100,7 +100,7 @@ def compile_core(conn, budget_chars: int = CORE_BUDGET, headroom: float = 0.2, *
     for row in first + rest:
         line = "- " + row["text"].replace("\n", " ").strip()
         if row["id"] in since:
-            line += f" ({dated(since[row['id']][0])})"
+            line += f" ({dated(since[row['id']][0], AUTHORITY[row['origin']])})"
         if AUTHORITY[row["origin"]] == "assistant":
             line += " [inferred]"
         if not _reviewed(row):

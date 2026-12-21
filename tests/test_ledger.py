@@ -389,7 +389,7 @@ def test_compile_core_budget_order_and_labels(ledger):
     assert out["text"].index("## Identity") < out["text"].index("## Preferences")
     day = core.get(ledger, a["id"])["recorded_at"][:10]  # an undated claim shows the day it was said
     assert f"- Name: Platypus. (said on {day})\n" in out["text"]
-    assert f"- Prefers short answers. (said on {day}) [inferred]\n" in out["text"]
+    assert f"- Prefers short answers. (noted on {day}) [inferred]\n" in out["text"]
     assert "Ran 5 km" not in out["text"]
     assert out["claim_ids"][:2] == [a["id"], b["id"]] and out["dropped_ids"]
     assert set(out["dropped_ids"]) <= {c["id"] for c in filler}
@@ -420,7 +420,7 @@ def test_cli_round_trip(tmp_path, capsys):
     capsys.readouterr()
     assert main(["--ledger", db, "compile-core"]) == 0
     line = next(x for x in capsys.readouterr().out.splitlines() if "Uses Linux" in x)
-    assert line.startswith("- Uses Linux at home. (said on ") and line.endswith(") [inferred]")
+    assert line.startswith("- Uses Linux at home. (noted on ") and line.endswith(") [inferred]")
     assert main(["--ledger", db, "accept", str(claim["id"])]) == 3  # refused
     assert json.loads(capsys.readouterr().err) == {"error": "not_pending"}
 

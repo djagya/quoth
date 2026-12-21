@@ -53,7 +53,7 @@ def test_without_picks_the_core_is_every_reviewed_claim_consent_first(ledger):
     assert out["claim_ids"] == [consent, fix, ident, taste]  # (kind order, consent first; id)
     assert out["text"].startswith(HEADER) and out["limit"] == 4800  # the owner's 4,800 characters
     assert out["text"].index("## Consent and boundaries") < out["text"].index("## Corrections")
-    assert _lines(out["text"])[0] == f"- May book trains without asking. (said on {DAY}) [inferred]"
+    assert _lines(out["text"])[0] == f"- May book trains without asking. (noted on {DAY}) [inferred]"
     assert "cello" not in out["text"] and "5 km" not in out["text"]
 
 
@@ -67,7 +67,7 @@ def test_the_header_says_plainly_what_each_marker_means(ledger):
     unreviewed = _auto(ledger, "Plays the cello.")
     _pick(ledger, [owner, inferred, unreviewed])
     lines = _lines(compile_core(ledger)["text"])
-    assert lines == [f"- Name: Platypus. (said on {DAY})", f"- Likes green tea. (said on {DAY}) [inferred]",
+    assert lines == [f"- Name: Platypus. (said on {DAY})", f"- Likes green tea. (noted on {DAY}) [inferred]",
                      "- Plays the cello. (since 2026-09-01) [unreviewed]"]
     assert "Unmarked lines were reviewed by the owner." in HEADER
     assert "[unreviewed]: your summary of the owner's words (the quote was checked, the wording was not)." in HEADER

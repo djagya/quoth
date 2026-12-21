@@ -633,10 +633,12 @@ def _spans(conn, rows) -> dict[int, tuple[str, str | None]]:
     return out
 
 
-def dated(since: str) -> str:
-    """How a value's start reads: "since D" for a date stated as a day, "said on D" when none was stated
-    (the value is dated when its words were written or recorded, an instant)."""
-    return f"{'since' if since[10:] in ('', 'T00:00:00.000Z') else 'said on'} {since[:10]}"
+def dated(since: str, authority: str) -> str:
+    """How a value's start reads: "since D" for a date stated as a day. When none was stated (the value is dated
+    when its words were written or recorded, an instant): "said on D", or "noted on D" for the assistant's own
+    words, which the owner never said."""
+    undated = "noted on" if authority == "assistant" else "said on"
+    return f"{'since' if since[10:] in ('', 'T00:00:00.000Z') else undated} {since[:10]}"
 
 
 def spans(conn, claim_ids: Iterable[int]) -> dict[int, tuple[str, str | None]]:

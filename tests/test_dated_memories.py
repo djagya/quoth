@@ -2038,13 +2038,16 @@ def test_a_restatement_counts_as_a_re_proposal_in_health(conn):
 
 # ------------------------------------------------------------------ since, or said on
 
-@pytest.mark.parametrize("since,shown", [
-    ("2026-03-01T00:00:00.000Z", "since 2026-03-01"),  # a day the owner stated
-    ("2026-03-01", "since 2026-03-01"),
-    ("2026-03-01T14:05:09.120Z", "said on 2026-03-01"),  # when the words were written: no day was stated
-    ("2026-03-01T00:00:00.001Z", "said on 2026-03-01")])
-def test_a_start_reads_since_a_stated_day_or_said_on_the_day_of_the_words(since, shown):
-    assert core.dated(since) == shown
+@pytest.mark.parametrize("since,authority,shown", [
+    ("2026-03-01T00:00:00.000Z", "owner", "since 2026-03-01"),  # a day the owner stated
+    ("2026-03-01", "owner", "since 2026-03-01"),
+    ("2026-03-01", "assistant", "since 2026-03-01"),
+    ("2026-03-01T14:05:09.120Z", "owner", "said on 2026-03-01"),  # when the words were written: no day was stated
+    ("2026-03-01T00:00:00.001Z", "owner", "said on 2026-03-01"),
+    ("2026-03-01T14:05:09.120Z", "imported", "said on 2026-03-01"),
+    ("2026-03-01T14:05:09.120Z", "assistant", "noted on 2026-03-01")])  # the owner never said the assistant's words
+def test_a_start_reads_since_a_stated_day_else_said_on_or_noted_on(since, authority, shown):
+    assert core.dated(since, authority) == shown
 
 
 def test_the_core_and_recall_say_said_on_for_a_memory_with_no_stated_date(app):
@@ -2052,9 +2055,13 @@ def test_the_core_and_recall_say_said_on_for_a_memory_with_no_stated_date(app):
     said = _propose(app, text="Ari lives in Quendorf.", quote="moved to Quendorf", locator="hermes:tg1:1",
                     auto=True)["claim"]
     stated = _fact(app.conn, "Ari keeps a cat.", "2026-03-01", key="pet")["claim"]
-    for cid in (said["id"], stated["id"]):
+    guessed = core.propose(app.conn, text="Ari may like Quendorf.", kind="identity", origin="assistant_proposal",
+                           proposer="t", valid_from="2025-12-07T09:00:00Z")["claim"]
+    for cid in (said["id"], stated["id"], guessed["id"]):
         core.accept(app.conn, cid, now=NOW)
     text = compile_core(app.conn)["text"]
     assert "- Ari lives in Quendorf. (said on 2025-12-06)\n" in text and "- Ari keeps a cat. (since 2026-03-01)\n" in text
+    assert "- Ari may like Quendorf. (noted on 2025-12-07) [inferred]\n" in text
     lines = app.prefetch({"query": "where does Ari live Quendorf"})["text"].splitlines()
     assert f"- #{said['id']} identity (said on 2025-12-06): Ari lives in Quendorf." in lines
+    assert f"- #{guessed['id']} identity (noted on 2025-12-07): Ari may like Quendorf. [inferred]" in lines

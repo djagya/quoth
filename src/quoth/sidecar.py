@@ -1869,7 +1869,7 @@ def format_recall(claims: list[dict], hits: list[dict], vault_note: str | None =
                 lines.append(f"  - #{c['id']} previously ({history.span(c)}; replaced by #{c['superseded_by']},"
                              f" not current): {c['text']}{tag}")
             else:
-                since = f" ({ledger.dated(c['since'])})" if c.get("since") else ""
+                since = f" ({ledger.dated(c['since'], c['authority'])})" if c.get("since") else ""
                 lines.append(f"- #{c['id']} {c['kind']}{since}: {c['text']}{tag}")
     if hits:
         label = indexed_label(indexed_at)
