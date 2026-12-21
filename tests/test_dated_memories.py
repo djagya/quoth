@@ -24,6 +24,7 @@ from quoth.evidence_service import ReadOnlyEvidence
 from quoth.ingest import ingest_vault
 from quoth.ledger import core
 from quoth.ledger.authored import StateDbVerifier, _authored, message_time, not_injected_sql
+from quoth.ledger.cli import main as ledger_cli
 from quoth.ledger.compile import compile_core
 from quoth.control.memory import MemoryViews
 from quoth.refresh import sha
@@ -1664,6 +1665,20 @@ def test_a_carrier_holds_the_owners_words_and_the_history_of_the_message_it_carr
     again = _propose(app, text="Ari's home gets afternoon sun.", quote="gets sun all afternoon", locator=carrier,
                      auto=True)
     assert not again["auto_accepted"] and again["auto_refused"] == "has_history"
+
+
+def test_cli_propose_from_a_carrier_has_the_history_of_the_message_it_carries(app, tmp_path, capsys):
+    _add_rows(app, [(201, "tg3", DAY0 + 10, BERLIN)], sessions=("tg3",))
+    first = _propose(app, text="Ari lives in Berlin.", quote="I moved to a flat in Berlin",
+                     locator="hermes:tg3:201", auto=True)
+    core.forget(app.conn, first["claim"]["id"], "wrong")
+    carrier = f"hermes:tg3:{hermes_compact(app.state_db, 201)}"
+    assert ledger_cli(["--ledger", str(tmp_path / "ledger.db"), "propose", "--kind", "environment",
+                       "--origin", "owner_statement", "--text", "Ari's home gets afternoon sun.",
+                       "--quote", "gets sun all afternoon", "--locator", carrier, "--auto",
+                       "--state-db", str(app.state_db)]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["auto_accepted"] is False and out["auto_refused"] == "has_history"
 
 
 def test_a_claim_citing_the_newest_copy_keeps_cited_by_and_has_history(app):
