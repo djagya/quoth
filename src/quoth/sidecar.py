@@ -1141,9 +1141,10 @@ class Quoth:
             locator, origin = None, "assistant_proposal"
         # The source is checked by its field: a note against the snapshot, a message in state.db.
         # When the fact became true: as given, else when the cited note or message was written.
-        valid_from, refused = _opt_str(body, "valid_from"), None
+        valid_from, refused, restate = _opt_str(body, "valid_from"), None, True
         if origin == "owner_note":
             note = self._note_quote(locator, quote)
+            restate = not (note and note["explicit"])  # a private note's words never date a memory unreviewed
             verifier = lambda _locator, _quote: note is not None  # noqa: E731
             if note and fields["auto"] and note["explicit"]:
                 fields["auto"], refused = False, "private_note"  # a private note's words wait for review
@@ -1157,13 +1158,14 @@ class Quoth:
         with self.lock:
             result = ledger.propose(
                 self.conn, origin=origin, reason=reason, evidence_quote=quote or None,
-                evidence_locator=locator, verifier=verifier, valid_from=valid_from, **fields)
+                evidence_locator=locator, verifier=verifier, valid_from=valid_from, restate=restate, **fields)
         refused = result.get("auto_refused", refused)
         out = {"decision": result["decision"], "auto_accepted": result["auto_accepted"],
                "claim": _claim_view(result["claim"]), "closest": result["closest"],
-               **({"auto_refused": refused} if refused else {})}
-        if result["auto_accepted"]:
-            # Accepted memory changed without a review: publish the core.
+               **({"auto_refused": refused} if refused else {}),
+               **({"restated": result["restated"]} if "restated" in result else {})}
+        if result["auto_accepted"] or "restated" in result:
+            # Accepted memory, or a core line's date, changed without a review: publish the core.
             core = self._republish_core()
             if core is not None:
                 out["core"] = core

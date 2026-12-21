@@ -41,9 +41,10 @@ refused), else the sidecar takes the date of the cited source: when the owner's 
 sent, or the cited note's validated writing date (filename date equal to its `created`).
 Without either, it is the time the claim was proposed (`recorded_at`). It is stored beside
 `recorded_at` (when memory recorded it) and `evidence_locator`, and an edit keeps it. Recall, the
-core and the review card show a date given as a day as "since 2026-12-09" (when the fact began), and
-a date with a time of day (a message's send time, or when the claim was proposed) as "said on
-2026-12-09": no date was stated, so it is the day the words were said. Earlier releases dated a claim by its acceptance; opening
+core and the review card show a date given as a day, or an earlier day the owner's words restated it
+to ("The same fact again"), as "since 2026-12-09" (when the fact began), and a date with a time of day
+(a message's send time, or when the claim was proposed) as "said on 2026-12-09": no date was stated or
+restated, so it is the day the words were said. Earlier releases dated a claim by its acceptance; opening
 such a ledger dates those claims once by when they were proposed (an edit by its original),
 files the values of each instant in the order they stood (the current one last, in `day_place`, a
 column migration 5 adds), then settles each subject it touched by those dates (only
@@ -108,14 +109,32 @@ the shorter quote; case and punctuation folded; any source), whatever their stat
   edits to its last wording): `noop_duplicate`, and nothing is stored. A re-run of a day, or the
   owner saying it again, adds nothing, and a re-run of the words an owner's edit replaced leaves
   the edit standing.
+- **The same words, in the owner's verified words, dated earlier than the claim it repeats** (a
+  backfilled morning page saying again what a later chat said): still `noop_duplicate`, and the
+  claim's dates, its review status and which value is current stay exactly as they were. One
+  `restated` event on the claim records the earlier date, the proposal's `evidence_locator` and its
+  origin; the reply carries `restated` (that date). It takes what an auto-add takes: an
+  `owner_statement`, or an `owner_note` whose quote was verified, and words, a quote and a source with
+  no history but live values (below). Anything else (an inference, an import, an unverified note, a
+  note of the explicit recall tier in the sidecar, the same or a later date, words the owner dropped
+  before) is a plain re-proposal (`propose(restate=False)`). Dates compare as
+  instants (a date is its midnight, UTC).
+
+  Recall, the review card, `digest bucket=unreviewed`, the past values and the control panel show a
+  value **since** the earliest of its own date and the dates it was restated to (through the owner's
+  edits) that no other value of its subject reaches: none dated before it, or of its instant and
+  filed under it, starts at or after that date. A past value is shown until the next value is shown
+  to start, when that is before its stored end. This is read each time and never stored, so a value
+  that arrives later between a restated date and the value's start just moves the shown "since" to
+  the first restated date after it.
 - **A quote that overlaps a live claim's quote**, in other words (a message Hermes copied when it
   compacted the chat, a message sent again, a note and a message saying it alike): stored, pending
   (`same_quote`); it expires no pending proposal. The owner tells whether it is the same fact.
-- **Words or a quote with any other history** (a claim with the same words, or with an
-  overlapping quote, is not a live value: rejected, expired, forgotten, or a wording an owner's edit
+- **Words, a quote or a source with any other history** (a claim with the same words, an
+  overlapping quote or the same source (`evidence_locator`), is not a live value: rejected, expired, forgotten, or a wording an owner's edit
   replaced, whether or not the edit still stands; any words, any subject): the proposal is stored
   but stays pending (`auto_refused` = `has_history`). Auto adds only when nothing about these
-  words or this quote has a history other than a live value; anything else waits for review,
+  words, quote or source has a history other than a live value; anything else waits for review,
   from a re-run, another message or a backfill. An owner's correction counts as a removal.
 - **The same source gave another live value of the same subject key at the same instant** (the
   same day), in other words, and the proposal names no `supersedes`: stored, pending
@@ -133,10 +152,6 @@ the shorter quote; case and punctuation folded; any source), whatever their stat
   which stays current, and kept as history from that day, unless it names the current value in
   `supersedes` (then it is filed last and replaces it).
 - Otherwise it is a new claim (the decisions under "Write-time reconcile").
-
-Recall, the review card, `digest bucket=unreviewed`, the past values and the control panel show a
-value from its own start (its first wording's date). A past value is shown until the next value is
-shown to start, when that is before its stored end. This is read each time, never stored.
 
 ## Auto-add
 
@@ -171,7 +186,7 @@ and stay in the core. Health counts `unreviewed`.
 
 | Decision | When |
 |---|---|
-| `noop_duplicate` | the same words as a current claim, or as a live value dated the same day ("The same fact again"); counted as a re-proposal |
+| `noop_duplicate` | the same words as a current claim, or as a live value dated the same day ("The same fact again"); counted as a re-proposal. With `restated` (a date), the owner's verified words dated it earlier: recorded, shown, nothing moved |
 | `replace_pending` | a pending claim with the same `subject_key` exists and is not dated later; it expires (latest wins) |
 | `supersede_proposed` | its subject has a current accepted claim (the same `subject_key`, or explicit `supersedes`); on acceptance the dates decide which is current, except that one named in `supersedes` is always replaced |
 | `add` | otherwise |
@@ -458,7 +473,7 @@ Claim records and reports print as JSON.
 | `nudge` | print one review reminder when claims wait, nothing otherwise (read-only) |
 | `compile-core [--budget 6000] [--headroom 0.2] [--publish DIR]` | print, or publish, the core block |
 
-`accept`, `reject`, `edit`, `forget` and `undo-auto` take `--via LOCATOR`, the owner's approving
+`accept`, `reject`, `edit` and `forget` take `--via LOCATOR`, the owner's approving
 message: it is recorded as the decision's batch, so `undo` reverts one message's decisions together.
 
 Exit codes: 0 ok, 1 runtime failure or a red health check, 2 usage error, 3 the ledger

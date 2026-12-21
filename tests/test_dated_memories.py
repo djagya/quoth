@@ -25,6 +25,7 @@ from quoth.ingest import ingest_vault
 from quoth.ledger import core
 from quoth.ledger.authored import StateDbVerifier, _authored, message_time, not_injected_sql
 from quoth.ledger.compile import compile_core
+from quoth.control.memory import MemoryViews
 from quoth.refresh import sha
 from quoth.serving import ServingSnapshot
 from conftest import write_vault
@@ -542,6 +543,18 @@ def test_a_private_note_is_never_auto_added(app, monkeypatch):
     assert out["claim"]["review_status"] == "pending" and out["claim"]["quote_verified"] == 1
 
 
+@pytest.mark.parametrize("auto", [True, False])
+def test_a_private_note_never_restates_a_memory_s_date(app, monkeypatch, auto):
+    monkeypatch.setattr(scopes, "explicit_scopes", lambda: frozenset({"work"}))
+    cid = core.propose(app.conn, text="Ari wants to leave the agency.", kind="project_state", origin="owner_note",
+                       proposer="t", evidence_quote="leave", evidence_locator="ME/Other.md",
+                       verifier=lambda *_: True, valid_from="2026-11-01", auto=True)["claim"]["id"]
+    out = _propose(app, text="Ari wants to leave the agency.", kind="project_state", auto=auto,
+                   quote="leave the agency next spring", note_path="WORK/Private plans.md", valid_from="2025-01-05")
+    assert out["decision"] == "noop_duplicate" and "restated" not in out
+    assert core.spans(app.conn, [cid])[cid][0].startswith("2026-11-01")
+
+
 def test_owner_messages_lists_short_and_repeated_messages_at_once(app):
     db = sqlite3.connect(app.state_db)
     db.executemany("INSERT INTO messages(id, session_id, role, active, compacted, timestamp, content)"
@@ -634,6 +647,29 @@ def test_an_existing_ledger_gets_the_link_indexes_at_open(tmp_path):
     assert [r[0] for r in conn.execute("SELECT version FROM ledger_migrations ORDER BY 1")] == [1, 2, 3, 4, 5, 6]
     assert conn.execute("SELECT text FROM claims").fetchall()[0][0] == "Kept."
     assert "day_place" in {r[1] for r in conn.execute("PRAGMA table_info(claims)")}  # a column, added by migration 5
+    conn.close()
+
+
+def test_a_restated_date_survives_the_upgrade_that_drops_the_use_counts(tmp_path):
+    # A ledger as main left it (migrations 1-5): "I live in Berlin" said on 2026-11-01, restated to 2026-04-01.
+    path = tmp_path / "main.db"
+    old = sqlite3.connect(path, isolation_level=None)
+    old.execute("CREATE TABLE ledger_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL,"
+                " applied_at TEXT NOT NULL DEFAULT 'x')")
+    for version, name, sql in core._migrations()[:5]:
+        for statement in core._statements(sql):
+            old.execute(statement)
+        old.execute("INSERT INTO ledger_migrations(version, name) VALUES (?, ?)", (version, name))
+    old.execute("INSERT INTO claims(id, text, kind, origin, proposer, review_status, valid_from, recorded_at,"
+                " reviewed_at, subject_key) VALUES (1, 'I live in Berlin.', 'identity', 'owner_statement', 'job',"
+                " 'accepted', '2026-11-01T00:00:00.000Z', ?, ?, 'city')", (NOW, NOW))
+    old.execute("INSERT INTO ledger_events(claim_id, action, actor, at, detail) VALUES (1, 'restated', 'job', ?, ?)",
+                (NOW, json.dumps({"valid_from": "2026-04-01T00:00:00.000Z", "locator": "hermes:tg1:3",
+                                  "origin": "owner_statement"})))
+    old.close()
+    conn = core.open_ledger(path)
+    assert core.spans(conn, [1])[1] == ("2026-04-01T00:00:00.000Z", None)
+    assert "- I live in Berlin. (since 2026-04-01)\n" in compile_core(conn)["text"]
     conn.close()
 
 
@@ -1692,27 +1728,206 @@ def test_a_later_date_for_the_same_words_is_a_plain_restatement(conn):
     assert again["decision"] == "noop_duplicate" and core.get(conn, paris)["valid_from"] == "2026-03-01T00:00:00.000Z"
 
 
-# ------------------------------------------------------------------ since, or said on
+# ------------------------------------------------------------------ an earlier restatement
 
 D = {m: "2026-%02d-01T00:00:00.000Z" % m for m in range(1, 13)}  # a date-only valid_from is its day's midnight
+
+
+def _events(conn, cid, action):
+    return [e["detail"] for e in core.claim_events(conn, cid, detail=True) if e["action"] == action]
+
+
+def _rows(conn):
+    return [dict(r) for r in conn.execute("SELECT * FROM claims ORDER BY id")]
 
 
 def _shown(conn, cid):
     return core.spans(conn, [cid])[cid]
 
 
-def test_an_earlier_date_for_the_same_words_is_a_plain_re_proposal(conn):
-    # A backfilled May page says Quendorf again: nothing moves, the September start stays what is shown.
-    brask = _fact(conn, "Lives in Brask.", "2026-02-01", auto=False, accept=True)["claim"]["id"]
-    quendorf = _fact(conn, "Lives in Quendorf.", "2026-09-01", auto=False, accept=True)["claim"]["id"]
-    rows = [dict(r) for r in conn.execute("SELECT * FROM claims ORDER BY id")]
+def _quendorf_since_september(conn, *, auto=False):
+    """Brask from February, then Quendorf from September (current)."""
+    brask = _fact(conn, "Lives in Brask.", "2026-02-01", auto=auto, accept=not auto)["claim"]["id"]
+    quendorf = _fact(conn, "Lives in Quendorf.", "2026-09-01", auto=auto, accept=not auto)["claim"]["id"]
+    return brask, quendorf
+
+
+def test_an_earlier_restatement_is_recorded_and_shown_and_no_date_is_stored(conn):
+    # A backfilled morning page of May says it again: Quendorf is shown since May, Brask until then.
+    brask, quendorf = _quendorf_since_september(conn)
+    rows = _rows(conn)
     out = _fact(conn, "lives in quendorf!", "2026-05-01", loc="hermes:page:2026-05-01")
-    assert out["decision"] == "noop_duplicate" and out["claim"]["id"] == quendorf and set(out) == {
-        "decision", "claim", "closest", "auto_accepted"}
-    assert [dict(r) for r in conn.execute("SELECT * FROM claims ORDER BY id")] == rows
-    assert [e["action"] for e in core.claim_events(conn, quendorf)][-1] == "re_proposed"
+    assert out["decision"] == "noop_duplicate" and out["claim"]["id"] == quendorf and out["restated"] == D[5]
+    assert _rows(conn) == rows  # no copy, nothing pending, valid_from and the order stay as they were
+    assert _events(conn, quendorf, "restated") == [
+        {"valid_from": D[5], "locator": "hermes:page:2026-05-01", "origin": "owner_statement"}]
+    assert _events(conn, quendorf, "re_proposed") == []
+    assert _shown(conn, quendorf) == (D[5], None) and _shown(conn, brask) == (D[2], D[5])
+
+
+def test_an_earlier_restatement_leaves_an_unreviewed_memory_unreviewed_and_the_card_shows_it(conn):
+    brask, quendorf = _quendorf_since_september(conn, auto=True)
+    rows = _rows(conn)
+    out = _fact(conn, "Lives in Quendorf.", "2026-05-01")
+    assert out["restated"] == D[5] and not out["auto_accepted"] and _rows(conn) == rows
+    assert [c["id"] for c in core.unreviewed(conn)] == [brask, quendorf]
+    items = core.digest(conn, bucket=core.UNREVIEWED)["group"]["items"]
+    assert [(i["id"], i["since"], i.get("until")) for i in items] == [
+        (brask, "2026-02-01", "2026-05-01"), (quendorf, "2026-05-01", None)]
+    card = sidecar.review_card(conn, skip=[])["item"]
+    assert (card["id"], card["since"], card["until"]) == (brask, "2026-02-01", "2026-05-01")
+    assert sidecar.review_card(conn, skip=[brask])["item"]["since"] == "2026-05-01"
+
+
+@pytest.mark.parametrize("valid_from", ["2026-09-01", "2026-10-01", "2026-09-01T10:00:00Z"],
+                         ids=["same date", "later date", "later time of the day"])
+def test_a_restatement_dated_the_same_or_later_is_a_plain_re_proposal(conn, valid_from):
+    _, quendorf = _quendorf_since_september(conn)
+    rows = _rows(conn)
+    out = _fact(conn, "Lives in Quendorf.", valid_from)
+    assert out["decision"] == "noop_duplicate" and "restated" not in out and _rows(conn) == rows
+    assert _events(conn, quendorf, "restated") == [] and len(_events(conn, quendorf, "re_proposed")) == 1
+    assert _shown(conn, quendorf) == (D[9], None)
+
+
+@pytest.mark.parametrize("valid_from", ["2026-01-01", "2026-02-01"], ids=["before it", "on its date"])
+def test_a_restatement_never_shows_a_value_across_the_value_before_it(conn, valid_from):
+    # Quendorf said to hold since January would reach over Brask (February): shown since September still.
+    brask, quendorf = _quendorf_since_september(conn)
+    assert _fact(conn, "Lives in Quendorf.", valid_from)["restated"] == valid_from + "T00:00:00.000Z"
     assert _shown(conn, quendorf) == (D[9], None) and _shown(conn, brask) == (D[2], D[9])
 
+
+def test_a_restatement_never_shows_a_value_across_a_value_of_its_own_instant(conn):
+    # Fennel and Ember share September 1; the owner filed Ember under Fennel, so Fennel is current. Fennel said
+    # since May would start before Ember: it stays shown since September. Ember, the older one, may reach back.
+    fennel = _fact(conn, "Works at Fennel.", "2026-09-01", key="job", auto=False, accept=True)["claim"]["id"]
+    ember = _fact(conn, "Works at Ember.", "2026-09-01", key="job", auto=False, accept=True)["claim"]["id"]
+    assert core.get(conn, fennel)["current"] and not core.get(conn, ember)["current"]
+    assert _fact(conn, "Works at Fennel.", "2026-05-01", key="job")["restated"] == D[5]
+    assert core.get(conn, fennel)["current"] and _shown(conn, fennel) == (D[9], None)
+    assert _shown(conn, ember) == (D[9], D[9])
+    _fact(conn, "Works at Ember.", "2026-05-01", key="job", loc="hermes:page:may")  # Ember is a past value:
+    assert _shown(conn, ember) == (D[9], D[9])  # `_identity` matches it only on its own day, as on main
+
+
+def test_an_earlier_restatement_of_an_edited_value_is_shown_for_every_wording(conn):
+    brask, quendorf = _quendorf_since_september(conn)
+    edited = core.edit(conn, quendorf, text="Lives in Quendorf, by the river.", now=NOW)["id"]
+    out = _fact(conn, "Lives in Quendorf, by the river.", "2026-05-01")
+    assert out["restated"] == D[5] and out["claim"]["id"] == edited
+    assert core.get(conn, quendorf)["valid_from"] == core.get(conn, edited)["valid_from"] == D[9]
+    assert _shown(conn, quendorf) == _shown(conn, edited) == (D[5], None) and _shown(conn, brask) == (D[2], D[5])
+
+
+def test_recall_shows_the_restated_since_and_the_past_value_ending_there(app):
+    brask = _fact(app.conn, "Ari lives in Brask.", "2026-02-01")["claim"]["id"]
+    quendorf = _fact(app.conn, "Ari lives in Quendorf.", "2026-09-01")["claim"]["id"]
+    _fact(app.conn, "Ari lives in Quendorf.", "2026-05-01", loc="hermes:page:may")
+    lines = app.prefetch({"query": "where did Ari live Quendorf Brask", "include_history": True})["text"].splitlines()
+    assert any(line.startswith(f"- #{quendorf} identity (since 2026-05-01): Ari lives in Quendorf.") for line in lines)
+    assert any(f"#{brask} previously (from 2026-02-01 until 2026-05-01;" in line for line in lines)
+    claim = MemoryViews(ledger_path=app.ledger_path).claim(quendorf)["claim"]
+    assert (claim["since"], claim["until"], claim["valid_from"]) == (D[5], None, D[9])
+
+
+def test_an_earlier_restatement_keeps_the_core_s_claims_and_dates_its_line_earlier(conn):
+    _, quendorf = _quendorf_since_september(conn)
+    core_before = compile_core(conn)
+    assert "- Lives in Quendorf. (since 2026-09-01)\n" in core_before["text"]
+    assert _fact(conn, "Lives in Quendorf.", "2026-05-01")["restated"] == D[5]
+    after = compile_core(conn)
+    assert after["claim_ids"] == core_before["claim_ids"] == [quendorf]
+    assert "- Lives in Quendorf. (since 2026-05-01)\n" in after["text"]  # as recall shows it
+
+
+@pytest.mark.parametrize("order", ["restated, then the July page", "the July page, then restated",
+                                   "restated, then a pending July value accepted"])
+def test_a_restatement_never_changes_which_value_is_current(conn, order):
+    # Quendorf said in September (current); a May page says Quendorf, a July page says Ostrava. On main Quendorf
+    # stays current: Ostrava (July) is a past value, shown until Quendorf's September start.
+    _, quendorf = _quendorf_since_september(conn)
+    if order.startswith("the July"):
+        ostrava = _fact(conn, "Lives in Ostrava.", "2026-07-01")["claim"]["id"]
+    _fact(conn, "Lives in Quendorf.", "2026-05-01", loc="hermes:page:may")
+    if order.startswith("restated, then the July"):
+        ostrava = _fact(conn, "Lives in Ostrava.", "2026-07-01")["claim"]["id"]
+    elif order.endswith("accepted"):
+        ostrava = _fact(conn, "Lives in Ostrava.", "2026-07-01", auto=False, accept=True)["claim"]["id"]
+    assert core.get(conn, quendorf)["current"] and not core.get(conn, ostrava)["current"]
+    assert core.get(conn, quendorf)["valid_from"] == D[9]
+    assert _shown(conn, quendorf) == (D[9], None) and _shown(conn, ostrava) == (D[7], D[9])
+
+
+@pytest.mark.parametrize("origin", ["assistant_proposal", "imported", "owner_note"])
+def test_only_the_owner_s_verified_words_restate_a_date(conn, origin):
+    # An inference without a quote, an import and an owner note whose quote nobody checked: no-ops, as on main.
+    _, quendorf = _quendorf_since_september(conn)  # reviewed: the owner accepted it
+    rows = _rows(conn)
+    out = core.propose(conn, text="Lives in Quendorf.", kind="identity", origin=origin, proposer="job",
+                       evidence_locator="ME/morning pages/2026-05-01.md" if origin == "owner_note" else None,
+                       evidence_quote="Quendorf" if origin == "owner_note" else None, subject_key="city",
+                       valid_from="2026-05-01", now=NOW)
+    assert out["decision"] == "noop_duplicate" and "restated" not in out and _rows(conn) == rows
+    assert _events(conn, quendorf, "restated") == [] and _shown(conn, quendorf) == (D[9], None)
+
+
+def test_a_re_run_of_the_first_source_after_a_restatement_and_a_newer_value_adds_nothing(conn):
+    # Quendorf auto-added from a September 1 chat; the May page restates it; the owner says Ostrava in November;
+    # the nightly job re-runs the September 1 chat. Quendorf is a past value of its own day: a no-op.
+    quendorf = _fact(conn, "Lives in Quendorf.", "2026-09-01", loc="hermes:tg1:sep1")["claim"]["id"]
+    _fact(conn, "Lives in Quendorf.", "2026-05-01", loc="hermes:page:may")
+    ostrava = _fact(conn, "Lives in Ostrava.", "2026-11-01")["claim"]["id"]
+    count = len(_rows(conn))
+    again = _fact(conn, "Lives in Quendorf.", "2026-09-01", loc="hermes:tg1:sep1")
+    assert again["decision"] == "noop_duplicate" and again["claim"]["id"] == quendorf and not again["auto_accepted"]
+    assert len(_rows(conn)) == count == 2 and core.get(conn, ostrava)["current"]
+    assert _shown(conn, quendorf) == (D[5], D[11])
+
+
+def test_a_value_dated_between_a_restated_date_and_the_start_moves_the_shown_since(conn):
+    # Restated to May and to August; a July value arrives later: Quendorf is shown since August.
+    _, quendorf = _quendorf_since_september(conn)
+    _fact(conn, "Lives in Quendorf.", "2026-05-01", loc="hermes:page:may")
+    _fact(conn, "Lives in Quendorf.", "2026-08-01", loc="hermes:page:aug")
+    assert _shown(conn, quendorf) == (D[5], None)
+    ostrava = _fact(conn, "Lives in Ostrava.", "2026-07-01")["claim"]["id"]
+    assert _shown(conn, quendorf) == (D[8], None) and _shown(conn, ostrava) == (D[7], D[8])
+
+
+def test_a_value_a_correction_dated_before_it_replaced_keeps_its_own_shown_date(conn):
+    # Quendorf (September) restated to July; then the owner confirms Ostrava since May replaces Quendorf. Quendorf
+    # now sorts before Ostrava: shown from July it would overlap Ostrava more than it did; it keeps September.
+    _, quendorf = _quendorf_since_september(conn)
+    _fact(conn, "Lives in Quendorf.", "2026-07-01", loc="hermes:page:july")
+    ostrava = _fact(conn, "Lives in Ostrava.", "2026-05-01", supersedes=quendorf)
+    assert ostrava["auto_refused"] == "dated_before_named"
+    core.accept(conn, ostrava["claim"]["id"], now=NOW)
+    assert core.get(conn, ostrava["claim"]["id"])["current"] and _shown(conn, quendorf)[0] == D[9]
+
+
+def test_words_the_owner_dropped_never_restate_a_date(conn):
+    # Brask from a March message, dropped by the owner; Brask again from a June message, kept after review. A re-run
+    # of the March message repeats the June value but brings back no date the owner dropped.
+    march = _fact(conn, "Lives in Brask.", "2026-03-01", loc="hermes:tg1:march")["claim"]["id"]
+    core.reject(conn, march, now=NOW)
+    june = _fact(conn, "Lives in Brask.", "2026-06-01", loc="hermes:tg1:june")
+    assert june["auto_refused"] == "has_history"
+    core.accept(conn, june["claim"]["id"], now=NOW)
+    again = _fact(conn, "Lives in Brask.", "2026-03-01", loc="hermes:tg1:march")
+    assert again["decision"] == "noop_duplicate" and again["claim"]["id"] == june["claim"]["id"] and "restated" not in again
+    assert _shown(conn, june["claim"]["id"]) == (D[6], None)
+
+
+def test_a_restatement_counts_as_a_re_proposal_in_health(conn):
+    _quendorf_since_september(conn)
+    _fact(conn, "Lives in Quendorf.", "2026-05-01")
+    _fact(conn, "Lives in Brask.", "2026-03-01")  # Brask is a past value: no match, a pending claim (has_history)
+    _fact(conn, "Lives in Quendorf.", "2026-10-01")
+    assert core.health(conn, now=NOW)["last_7d"]["re_proposed"] == 2
+
+
+# ------------------------------------------------------------------ since, or said on
 
 @pytest.mark.parametrize("since,shown", [
     ("2026-03-01T00:00:00.000Z", "since 2026-03-01"),  # a day the owner stated

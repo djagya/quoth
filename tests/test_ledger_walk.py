@@ -36,7 +36,7 @@ KEYS = ["city", "city", "home", None]
 OPS = ["prop"] * 5 + ["propsup", "propsup", "tie", "again", "again", "rerun", "accept", "reject", "edit",
                       "forget", "undo", "undo_auto", "reopen"]
 QUOTES = ["w%d" % n for n in range(12)]  # the words a verified proposal quotes: equal ones overlap
-# Who says it: (origin, verified).
+# Who says it: (origin, verified). Only the owner's verified words restate a date.
 ORIGINS = [("owner_statement", True), ("owner_note", True), ("owner_note", False), ("assistant_proposal", False),
            ("imported", False)]
 END = "9999"  # an open end
@@ -79,9 +79,10 @@ class Walk:
         # value a was filed over value b of its day (`file`, once, when its first wording was accepted).
         self.sup, self.edit_of, self.date, self.undated, self.forgotten = {}, {}, {}, set(), set()
         self.over, self.filed = set(), {}  # filed: value -> the order the owner filed them in
-        # Every proposal the job made, to re-run: (text, (origin, verified), locator, day, key, supersedes, quote);
-        # the values dated when their words were said (no day stated): shown "said on".
-        self.proposals, self.said_on = [], set()
+        # The dates the owner's verified words restated each claim to (on the claim the no-op matched); every
+        # proposal the job made, to re-run: (text, (origin, verified), locator, day, key, supersedes, quote);
+        # the values dated when their words were said (no day stated or restated): shown "said on".
+        self.restated, self.proposals, self.said_on = {}, [], set()
 
     def now(self):
         """The clock, a millisecond past the hour: a time of day, never a day's midnight."""
@@ -152,9 +153,17 @@ class Walk:
         words = normalize(text)
         at = day if day and "T" in day else "%sT00:00:00.000Z" % day if day else now  # a date is its midnight
         if out["decision"] == "noop_duplicate":
-            assert after == rows, "a no-op changed or stored a claim"  # an earlier date too: no date moves
+            assert after == rows, "a no-op changed or stored a claim"  # a restatement too: no date moves
             target = out["claim"]["id"]
             assert _live(rows, next(r for r in rows if r["id"] == target)), ("a no-op onto a claim that no longer stands", target)
+            history = [r for r in rows if (normalize(r["text"]) == words or r["evidence_locator"] == loc
+                                           or verified and r["evidence_quote"] == quote)
+                       and not _live(rows, r)]  # what an auto-add may not have: neither may a restatement
+            earlier = verified and not history and at < self.date[target]  # the owner's words: it held before its date
+            assert out.get("restated") == (at if earlier else None), \
+                ("a restatement not recorded as the origin and dates say", target, origin, verified, at, out)
+            if earlier:
+                self.restated.setdefault(target, []).append(at)
             return None
         assert len(after) == len(rows) + 1, "a proposal stored no claim, or more than one"
         assert not any(normalize(r["text"]) == words and _live(rows, r) and (
@@ -164,8 +173,9 @@ class Walk:
         assert (detail.get("auto"), detail.get("auto_refused")) == (out["auto_accepted"] or None, out.get("auto_refused")), \
             ("the proposed event does not say whether it was added at once, or why it waits", detail, out)
         if out["auto_accepted"]:
-            history = [r for r in rows if normalize(r["text"]) == words and not _live(rows, r)]
-            assert not history, ("auto-added words with a history", history)
+            history = [r for r in rows if (normalize(r["text"]) == words or r["evidence_locator"] == loc)
+                       and not _live(rows, r)]
+            assert not history, ("auto-added words or a source with a history", history)
             copied = [r["id"] for r in rows if r["evidence_quote"] == quote]
             assert not copied, ("auto-added a quote another claim quotes", copied)
             assert out["claim"]["reviewed_at"] is None
@@ -343,21 +353,34 @@ class Walk:
                             ("past values are not listed newest first", full)
 
     def check_spans(self, values):
-        """When each value held, as shown (`core.spans`), from the model: since its own date, read "said on" when no
-        day was stated for it (dated when its words were said) and "since" otherwise. A past value ends at its stored
-        end or where the next value starts; the spans of values the owner did not forget never overlap where the
-        model fixes the order (no value placed beside a replacer dated before it). A forgotten value is shown nowhere
-        and may sit in two subjects: its own span is not checked."""
+        """When each value held, as shown (`core.spans`), from the model: since the earliest date the owner's verified
+        words restated it to (any wording) that no other value reaches, else since its own date. A value reaches it
+        when it starts at or after that date and sorts before the value: dated before it, or of its instant and filed
+        under it. Exact where the model fixes the order (no value placed beside a replacer dated before it, and every
+        value of its instant filed against it); elsewhere one of those dates (one placed by a correction keeps its
+        own). It reads "said on" when no day was stated or restated for it (dated when its words were said), "since"
+        otherwise. A past value ends at its stored end or
+        where the next value is shown to start; the spans of values the owner did not forget never overlap. A
+        forgotten value is shown nowhere and may sit in two subjects: its own span is not checked."""
         shown = core.spans(self.conn, values)
         assert set(shown) == set(values), ("a value has no shown span", values, shown)
         replacers = {v: self.replacers(values, v) for v in values}
         exact = all(self.anchor(replacers, v) == v for v in values)
         for v in (v for v in values if v not in self.forgotten):  # shown nowhere
+            start, me = self.date[v], self.root(v)
+            mates = [self.root(w) for w in values if w != v and self.date[w] == start]
+            floor = start if any(self.beats(me, m) for m in mates) else max(
+                (self.date[w] for w in values if self.date[w] < start), default="")
+            dates = sorted({d for c in self.family(v) for d in self.restated.get(c, ()) if floor < d < start})
             since = shown[v][0]
-            assert since == self.date[v], ("shown since is not the value's date", v, self.date[v], shown[v])
-            said = any(w in self.said_on for w in self.family(v))
+            if exact and all(self.beats(me, m) or self.beats(m, me) for m in mates):
+                assert since == (dates or [start])[0], ("shown since is not the model's", v, start, dates, shown[v])
+            else:
+                assert since in dates + [start], ("shown since is no date the value was given", v, dates, shown[v])
+            said = any(w in self.said_on for w in self.family(v)) if since == start \
+                else not since.endswith("T00:00:00.000Z")  # a restated time of day is no day either
             assert core.dated(since).startswith("said on" if said else "since"), ("a start reads wrong", v, since, said)
-            assert shown[v][1] is None or shown[v][1] <= self.end(v), ("a shown span outgrows its own", v, shown[v])
+            assert since <= start and (shown[v][1] is None or shown[v][1] <= self.end(v)), ("a shown span outgrows its own", v, shown[v])
         if exact:
             spans = sorted((since, until or END) for since, until in (shown[v] for v in values if v not in self.forgotten))
             for (_, until), (since, _) in zip(spans, spans[1:]):

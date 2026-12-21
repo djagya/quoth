@@ -223,7 +223,7 @@ def propose(conn: sqlite3.Connection, *, text: str, kind: str, origin: str, prop
             evidence_locator: str | None = None, confidence: float | None = None,
             subject_key: str | None = None, supersedes: int | None = None,
             verifier: Verifier | None = None, valid_from: str | None = None, auto: bool = False,
-            now: str | None = None) -> dict:
+            now: str | None = None, restate: bool = True) -> dict:
     """Record a claim after write-time reconcile: pending, or with `auto` accepted at once, unreviewed.
 
     `valid_from` is when the fact became true (a date or an ISO time; default: when it was
@@ -242,7 +242,8 @@ def propose(conn: sqlite3.Connection, *, text: str, kind: str, origin: str, prop
     The `proposed` event records `auto` (added at once) or `auto_refused` (why it waits).
 
     Returns {decision, claim, closest, auto_accepted}. decision is one of
-    add | noop_duplicate | replace_pending | supersede_proposed.
+    add | noop_duplicate | replace_pending | supersede_proposed. A `noop_duplicate` the owner's verified
+    words date earlier than the claim it repeats carries `restated`, that date (`_restate`).
     """
     now = now or _now()
     text = (text or "").strip()
@@ -271,9 +272,11 @@ def propose(conn: sqlite3.Connection, *, text: str, kind: str, origin: str, prop
     with _tx(conn):
         same, refused = _identity(conn, normalize(text), evidence_quote, evidence_locator, valid_from, subject_key,
                                   supersedes)
-        if same is not None:
-            _event(conn, same["id"], "re_proposed", proposer, now, origin=origin)
-            return {"decision": "noop_duplicate", "claim": _view(same), "closest": [], "auto_accepted": False}
+        if same is not None:  # a restatement takes what an auto-add takes: verified words without a history
+            restated = _restate(conn, same, valid_from or now, evidence_locator, proposer, now, origin,
+                                restate and verified and refused is None)
+            return {"decision": "noop_duplicate", "claim": _view(same), "closest": [], "auto_accepted": False,
+                    **restated}
         current = _current(conn)
         if supersedes is not None:
             target = conn.execute(f"SELECT * FROM claims WHERE id = ? AND {_CURRENT}", (supersedes,)).fetchone()
@@ -525,44 +528,55 @@ def _settle(conn, claim_id, actor, now, **detail) -> list[int]:
     return restored
 
 
-QUOTE_RUN = 5  # words in a row two quotes share to overlap
-
-
-def _quote_words(quote: str | None) -> list[str]:
-    return _WORD.findall(unicodedata.normalize("NFC", quote or "").casefold())
+QUOTE_RUN = 5  # words in a row two quotes share to overlap, unless one holds the other whole
+QUOTE_LONG = 8  # a run this long overlaps whatever share of the shorter quote it is
+QUOTE_SHARE = 0.6  # the share of the shorter quote's words a shorter run must make up
+_QUOTE_WORD = re.compile(r"\w+(?:'\w+)*")  # "don't" is one word
 
 
 def quotes_overlap(a: str | None, b: str | None) -> bool:
-    """Two quotes share words in a row: QUOTE_RUN of them, or all of the shorter quote (one holds the other)."""
-    wa, wb = _quote_words(a), _quote_words(b)
-    n = min(QUOTE_RUN, len(wa), len(wb))
-    runs = lambda words: {tuple(words[i:i + n]) for i in range(len(words) - n + 1)}  # noqa: E731
-    return n > 0 and not runs(wa).isdisjoint(runs(wb))
+    """Two quotes say the same words: one holds the other whole, or they share QUOTE_RUN words in a row that
+    make up QUOTE_SHARE of the shorter quote (or QUOTE_LONG in a row). An opener two facts share ("I don't want
+    to") is no overlap."""
+    wa, wb = (_QUOTE_WORD.findall(unicodedata.normalize("NFC", q or "").casefold().replace("\u2019", "'")) for q in (a, b))
+    if not wa or not wb:
+        return False
+    short = min(len(wa), len(wb))
+    run, best = [0] * (len(wb) + 1), 0  # the longest run of words the quotes share
+    for x in wa:
+        run = [0] + [run[j] + 1 if x == y else 0 for j, y in enumerate(wb)]
+        best = max(best, *run)
+    return best == short or best >= QUOTE_RUN and (best >= QUOTE_SHARE * short or best >= QUOTE_LONG)
 
 
 def _identity(conn, key, quote, locator, valid_from, subject_key, supersedes) -> tuple[sqlite3.Row | None, str | None]:
     """What a proposal (normalized words `key`, `quote` from source `locator`) repeats, in one lookup over all claims:
-    (live claim, None) is a no-op; (None, reason) stays pending (docs/LEDGER.md, "The same fact again"):
-    "has_history" when these words, or words its quote overlaps (`quotes_overlap`: any source, any status), have a
-    history (dropped, forgotten, reworded); "same_quote" when its quote overlaps a live claim's (a copy, a re-sent
-    message, a page and a message saying it alike); "same_source" for a second value of its subject from its
-    source and day."""
+    (live claim, None) is a no-op that may restate its date, (live claim, "has_history") one that may not;
+    (None, reason) stays pending (docs/LEDGER.md, "The same fact again"):
+    "has_history" when these words, this source, or words its quote overlaps (`quotes_overlap`: any source, any
+    status), have a history (dropped, forgotten, reworded); "same_quote" when its quote overlaps a live claim's (a
+    copy, a re-sent message, a page and a message saying it alike); "same_source" for a second value of its
+    subject from its source and day."""
     rows = conn.execute(f"SELECT *, {_CURRENT} AS cur, review_status = 'accepted' AND NOT {_FORGOTTEN}"
                         f" OR review_status = 'pending' AND {_CURRENT} AS live FROM claims").fetchall()
     by_id = {r["id"]: r for r in rows}
     removed = overlap = False
+    same = None
     for match in rows:
         same_words, same_quote = normalize(match["text"]) == key, quotes_overlap(quote, match["evidence_quote"])
-        if not (same_words or same_quote):
+        if not (same_words or same_quote or locator and match["evidence_locator"] == locator):
             continue
         row = match
         while (edit := by_id.get(row["superseded_by"])) and edit["supersedes"] == row["id"] \
                 and edit["proposer"] == "review_edit" and edit["review_status"] == "accepted":
             row = edit  # the owner's edit words the same value anew
-        if same_words and row["live"] and (match["cur"] or valid_from and _day(row["valid_from"]) == _day(valid_from)):
-            return row, None
+        if same is None and same_words and row["live"] \
+                and (match["cur"] or valid_from and _day(row["valid_from"]) == _day(valid_from)):
+            same = row
         removed = removed or row is not match or not match["live"]  # anything but a live value
         overlap = overlap or same_quote
+    if same is not None:
+        return same, "has_history" if removed else None
     if removed or overlap:
         return None, "has_history" if removed else "same_quote"  # the owner decides, or tells which
     if supersedes is None and subject_key and valid_from and any(
@@ -572,23 +586,49 @@ def _identity(conn, key, quote, locator, valid_from, subject_key, supersedes) ->
     return None, None
 
 
+def _restate(conn, row, at, locator, actor, now, origin, verified) -> dict:
+    """`row`, a live claim (`_identity`), said again as true since `at`. Backed by the owner's verified words
+    whose words and source have no history but live values (`verified`, the rule of an auto-add) and earlier
+    than its start, it is recorded on the claim: one `restated` event with the date,
+    the source and the origin, read by `_spans` (the value's start and order never change). Anything else is
+    a re-proposal (`re_proposed`). Returns the reply's `restated` (the date), or nothing."""
+    if verified and at < (row["valid_from"] or row["recorded_at"]):
+        _event(conn, row["id"], "restated", actor, now, origin=origin, locator=locator, valid_from=at)
+        return {"restated": at}
+    _event(conn, row["id"], "re_proposed", actor, now, origin=origin)
+    return {}
+
+
 def _spans(conn, rows) -> dict[int, tuple[str, str | None]]:
     """{claim id: (since, until)} as shown, for every wording of each value of a subject's claims `rows` (`_values`).
 
-    `since` is the value's start. `until` is its `valid_to`, or the start of the next value dated at or after it
-    (the one `_settle` ends it at) when that is earlier. Read, never stored."""
+    `since` is the earliest of the value's start and the dates the owner restated it to (`restated`, on any
+    wording, through the owner's edits both ways) after the start of every value that sorts before it. A value
+    that sorts before a value dated earlier (a correction dated before what it names placed it there) keeps its
+    own date. `until` is its `valid_to`, or the shown since of the next value dated at or after it (the one
+    `_settle` ends it at) when that is earlier. Read, never stored."""
     values, _ = _values(rows)
     family = {r["id"]: {r["id"]} for r in rows}
     for r in rows:
         if r["proposer"] == "review_edit" and r["supersedes"] in family:
             merged = family[r["id"]] | family[r["supersedes"]]
             family.update((i, merged) for i in merged)
+    restated: dict[int, list[str]] = {}
+    for claim_id, detail in conn.execute("SELECT claim_id, detail FROM ledger_events WHERE action = 'restated'"
+                                         f" AND claim_id IN ({','.join('?' * len(family))})", list(family)):
+        restated.setdefault(claim_id, []).append(json.loads(detail)["valid_from"])
+    since = []
+    for n, (start, first, _) in enumerate(values):
+        floor = max((s for s, _, _ in values[:n]), default="")
+        if any(s < start for s, _, _ in values[n + 1:]):  # placed before a correction dated earlier
+            floor = start
+        since.append(min((d for i in family[first] for d in restated.get(i, ()) if floor < d < start), default=start))
     out = {}
     for n, (start, first, row) in enumerate(values):
         until, newer = row["valid_to"], next((m for m in range(n + 1, len(values)) if values[m][0] >= start), None)
         if until and newer is not None:
-            until = min(until, values[newer][0])
-        out.update((i, (start, until)) for i in family[first])
+            until = min(until, since[newer])
+        out.update((i, (since[n], until)) for i in family[first])
     return out
 
 
@@ -703,8 +743,8 @@ def _reject(conn, claim_id, actor, now, note, batch, duplicate_of) -> dict:
     return _drop_family(conn, claim_id, actor, now, note, batch)
 
 
-# Events that record no decision: presort suggestions and re-proposals of the same text.
-_NO_DECISION = ("suggested", "re_proposed")
+# Events that record no decision: presort suggestions and re-proposals of the same text (one may restate a date).
+_NO_DECISION = ("suggested", "re_proposed", "restated")
 
 
 def _last_decision(conn, claim_id) -> tuple[str | None, dict]:
@@ -1399,6 +1439,7 @@ def health(conn, *, max_pending: int = 40, max_pending_age_days: float = 14,
     oldest_days = round((_parse(now) - _parse(oldest)).total_seconds() / 86400, 2) if oldest else None
     events = dict(conn.execute("SELECT action, count(*) FROM ledger_events WHERE at >= ?"
                                " GROUP BY action", (week,)).fetchall())
+    events["re_proposed"] = events.get("re_proposed", 0) + events.get("restated", 0)  # a restatement re-proposes too
     reasons = []
     if len(pending) > max_pending:
         reasons.append("pending_queue_large")

@@ -197,6 +197,21 @@ def test_auto_add_only_for_owners_verified_words(ledger, state_db):
         _owner(ledger, verify, text="Ari lives in Brask.", auto=True, locator="hermes:cron1:3")
 
 
+@pytest.mark.parametrize("drop", ["reject", "forget"])
+def test_a_message_the_owner_dropped_a_memory_of_adds_nothing_else_unreviewed(ledger, state_db, drop):
+    # Other words and another quote of the same message (so only its locator links them) wait for review.
+    verify = StateDbVerifier(state_db)
+    first = _owner(ledger, verify, text="Lives in Quendorf.", quote="moved to Quendorf")["claim"]["id"]
+    if drop == "reject":
+        core.reject(ledger, first)
+    else:
+        core.accept(ledger, first)
+        core.forget(ledger, first, "wrong")
+    again = _owner(ledger, verify, text="Home is a flat in Quendorf.", quote="last spring", auto=True)
+    assert again["auto_refused"] == "has_history" and not again["auto_accepted"]
+    assert again["claim"]["review_status"] == "pending"
+
+
 def test_undo_auto_accept_restores_superseded(ledger, state_db):
     verify = StateDbVerifier(state_db)
     old = core.propose(ledger, text="Ari lives in Berlin.", kind="identity", origin="assistant_proposal",
@@ -231,6 +246,11 @@ def test_duplicate_is_noop_and_counted(ledger):
     ("I moved to Quendorf last year", "we moved to Quendorf last spring", False),  # only 4 words in a row
     ("moved to Quendorf", "Quendorf last spring", False),
     (None, "moved to Quendorf", False),
+    # An opener two different facts share is no overlap; "don't" is one word, not "don" and "t".
+    ("I don't want to drink coffee after six", "I don't want to be called Dan", False),
+    ("it's going to be a long week", "it's going to be my birthday soon", False),
+    ("I don\u2019t want to drink coffee", "I don't want to drink coffee after six o'clock", True),  # a curly apostrophe too
+    ("one two three four five six seven eight", "x one two three four five six seven eight y z a b c d e f", True),
 ])
 def test_quotes_overlap(a, b, overlap):
     assert core.quotes_overlap(a, b) is overlap and core.quotes_overlap(b, a) is overlap
