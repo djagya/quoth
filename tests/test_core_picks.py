@@ -57,6 +57,24 @@ def test_without_picks_the_core_is_every_reviewed_claim_consent_first(ledger):
     assert "cello" not in out["text"] and "5 km" not in out["text"]
 
 
+def test_the_header_says_plainly_what_each_marker_means(ledger):
+    # D-2410 a: an auto-added line is the assistant's summary of the owner's words, not the owner's
+    # reviewed words; the header names exactly the markers the lines carry.
+    owner = core.propose(ledger, text="Name: Platypus.", kind="identity", origin="owner_note", proposer="t",
+                         evidence_locator="ME/n.md", now=T0)["claim"]["id"]
+    core.accept(ledger, owner, now=T0)
+    inferred = _reviewed(ledger, "Likes green tea.")
+    unreviewed = _auto(ledger, "Plays the cello.")
+    _pick(ledger, [owner, inferred, unreviewed])
+    lines = _lines(compile_core(ledger)["text"])
+    assert lines == [f"- Name: Platypus. (said on {DAY})", f"- Likes green tea. (said on {DAY}) [inferred]",
+                     "- Plays the cello. (since 2026-09-01) [unreviewed]"]
+    assert "Unmarked lines were reviewed by the owner." in HEADER
+    assert "[unreviewed]: your summary of the owner's words (the quote was checked, the wording was not)." in HEADER
+    assert "[inferred]: your inference, reviewed by the owner." in HEADER
+    assert "stated in the owner's own words" not in HEADER
+
+
 def test_picks_follow_consent_and_corrections_in_pick_order_as_stored(ledger):
     consent = _reviewed(ledger, "May book trains without asking.", "consent")
     fix = _reviewed(ledger, "Is not a vegetarian.", "correction")
