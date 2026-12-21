@@ -25,7 +25,7 @@ def _reviewed(conn, text, kind="taste", **kw):
 def _auto(conn, text, kind="taste", key=None, valid_from="2026-09-01"):
     """Added from the owner's verified words, not reviewed yet."""
     out = core.propose(conn, text=text, kind=kind, origin="owner_statement", proposer="t",
-                       evidence_quote="the owner's words", evidence_locator=f"hermes:tg1:{text}",
+                       evidence_quote=text, evidence_locator=f"hermes:tg1:{text}",
                        verifier=lambda loc, q: True, subject_key=key, valid_from=valid_from, auto=True, now=T0)
     assert out["auto_accepted"]
     return out["claim"]["id"]
@@ -53,7 +53,7 @@ def test_without_picks_the_core_is_every_reviewed_claim_consent_first(ledger):
     assert out["claim_ids"] == [consent, fix, ident, taste]  # (kind order, consent first; id)
     assert out["text"].startswith(HEADER) and out["limit"] == 4800  # the owner's 4,800 characters
     assert out["text"].index("## Consent and boundaries") < out["text"].index("## Corrections")
-    assert _lines(out["text"])[0] == f"- May book trains without asking. (since {DAY}) [inferred]"
+    assert _lines(out["text"])[0] == f"- May book trains without asking. (said on {DAY}) [inferred]"
     assert "cello" not in out["text"] and "5 km" not in out["text"]
 
 

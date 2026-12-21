@@ -204,13 +204,3 @@ def test_a_failure_mid_family_rolls_everything_back(ledger, monkeypatch):
         core.reject(ledger, x, batch="hermes:tg1:3")
     assert written == [r1, r2] and _snapshot(ledger) == before
     assert _status(ledger, x, r1, r2) == ["pending"] * 3
-
-
-def test_expiry_still_restores_copies(ledger):
-    """The owner never decided an expired claim: its copies return to review (`target_dropped`)."""
-    x, c = _seed(ledger, "Original X.", "Copy of X.")
-    core.reject(ledger, c, duplicate_of=x, batch="hermes:tg1:2")
-    core.expire_pending(ledger, max_age_days=1, now="2026-12-01T00:00:00.000Z")
-    assert _status(ledger, x, c) == ["expired", "pending"]
-    # C is pending through a restore, but X is not a dropped claim: no family to take it.
-    assert core.duplicate_family(ledger, c)["to_reject"] == []

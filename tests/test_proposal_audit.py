@@ -49,7 +49,7 @@ def ledger_path(tmp_path):
                                      now="2026-09-02T09:00:00.000Z", batch="hermes:s1:101")
     assert all("error" not in r for r in applied)
     core.reject(conn, c14a, now="2026-09-03T09:00:00.000Z")  # CLI: no batch
-    _mirror(conn, "Victor whiskey xray", "2026-09-05T09:00:00.000Z")  # never decided: expires
+    aged = _mirror(conn, "Victor whiskey xray", "2026-09-05T09:00:00.000Z")  # never decided: expired
     # --- inside the window
     c5 = _mirror(conn, "owner likes zebra tea alpha in the morning.", "2026-10-20T10:00:00.000Z")
     core.reject(conn, c5, note="approved via hermes:s2:5", now="2026-10-20T10:30:00.000Z",
@@ -73,7 +73,10 @@ def ledger_path(tmp_path):
     assert [r.get("applied") for r in applied] == ["accept", "duplicate"]
     core.reject(conn, c11, note="approved via hermes:s3:9", now="2026-10-26T09:00:00.000Z",
                 batch="hermes:s3:9")
-    assert len(core.expire_pending(conn, 30, now=NOW)) == 1
+    # Expiry is gone from quoth; the audit still reads ledgers an older release expired claims in.
+    conn.execute("UPDATE claims SET review_status = 'expired' WHERE id = ?", (aged,))
+    conn.execute("INSERT INTO ledger_events(claim_id, action, actor, at, detail) VALUES (?, 'expired_age',"
+                 " 'expiry', ?, '{\"max_age_days\": 30}')", (aged, NOW))
     conn.close()
     return path
 
@@ -99,7 +102,7 @@ def _keys(value):
 def test_outcomes_and_rejection_share(ledger_path):
     out = _run(ledger_path)
     assert out["schema"] == "quoth-proposal-audit/1" and out["ledger"]["opened"] == "ro"
-    assert out["ledger"]["migrations"] == [1, 2, 3, 4, 5]
+    assert out["ledger"]["migrations"] == [1, 2, 3, 4, 5, 6]
     assert out["ledger"]["proposals"] == 14 and out["ledger"]["edit_claims"] == 1
     full = out["all_time"]
     assert {k: full[k] for k in ("total", "accepted", "accepted_edited", "rejected", "duplicate_rejected",
@@ -175,20 +178,6 @@ def test_reproposals_and_repeat_junk(ledger_path):
     assert out["events"]["claims_re_proposed_as_noop_duplicate"] == 1
     assert out["events"]["all_time"]["expired_age"] == 1
     assert sum(sum(day.values()) for day in out["proposals_per_day_last_30d"].values()) == 8
-
-
-def test_a_restatement_counts_as_a_re_proposal(tmp_path):
-    # A morning page dates a memory earlier (`restated`): the job said the same thing again.
-    path = tmp_path / "ledger.db"
-    conn = core.open_ledger(path)
-    for day, loc in (("2026-09-01", "hermes:tg1:1"), ("2026-05-01", "hermes:tg1:2")):
-        out = core.propose(conn, text="Owner lives in Oscarville", kind="identity", origin="owner_statement",
-                           proposer="job", evidence_quote="q", evidence_locator=loc, verifier=lambda l, q: True,
-                           subject_key="home_city", valid_from=day, auto=True, now="2026-10-01T00:00:00.000Z")
-    conn.close()
-    assert out["restated"] == "2026-05-01T00:00:00.000Z"
-    events = _run(path)["events"]
-    assert events["claims_re_proposed_as_noop_duplicate"] == 1 and events["all_time"]["restated"] == 1
 
 
 def test_output_has_no_text_ids_or_locators_and_leaves_the_ledger_unchanged(ledger_path):

@@ -40,7 +40,7 @@ def test_each_memory_change_republishes_the_core(provider, served, state_db, tmp
     _turn(state_db, "ok")
     out = _call(provider, "review_claims", action="accept", ids=[a, b], approval_quote="ok")
     assert out["core"]["claims"] == 2 and out["core"]["published"].startswith(_sha(app))
-    assert f"- Likes green tea. (since {T0[:10]}) [inferred]" in _published(app)
+    assert f"- Likes green tea. (said on {T0[:10]}) [inferred]" in _published(app)
 
     _turn(state_db, "drop 1")
     dropped = _call(provider, "review_claims", action="reject", ids=[c], approval_quote="drop 1")
@@ -97,7 +97,7 @@ def test_without_a_core_dir_nothing_is_published(provider, served, state_db):
     _turn(state_db, "ok")
     out = _call(provider, "review_claims", action="accept", ids=[a], approval_quote="ok")
     assert out["results"][0]["review_status"] == "accepted" and "core" not in out
-    assert f"- Likes green tea. (since {T0[:10]}) [inferred]" in app.core()["text"]  # /v1/core compiles live
+    assert f"- Likes green tea. (said on {T0[:10]}) [inferred]" in app.core()["text"]  # /v1/core compiles live
 
 
 def test_auto_added_memory_enters_the_core_after_the_owners_review(provider, served, state_db, tmp_path):

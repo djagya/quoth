@@ -100,7 +100,7 @@ def test_migration_0003_keeps_suggestions_and_allows_covered(tmp_path):
     conn.close()
 
     conn = core.open_ledger(path)
-    assert [r[0] for r in conn.execute("SELECT version FROM ledger_migrations ORDER BY 1")] == [1, 2, 3, 4, 5]
+    assert [r[0] for r in conn.execute("SELECT version FROM ledger_migrations ORDER BY 1")] == [1, 2, 3, 4, 5, 6]
     rows = [tuple(r) for r in conn.execute("SELECT id, claim_id, action, duplicate_of, replaced_by, topic"
                                            " FROM claim_suggestions ORDER BY id")]
     assert rows == [(1, 1, "stale", None, 2, None), (2, 1, "reject", None, None, None),
@@ -384,17 +384,8 @@ def test_the_reply_is_bound_to_the_action(provider, served, state_db):
     assert decide("apply", "ok", ids[:1])["results"][0]["review_status"] == "accepted"
 
 
-def test_expired_originals_bring_their_duplicates_back(ledger):
-    t, d = _seed(ledger, "Original T.", "Copy of T.")
-    core.suggest(ledger, t, action="accept", by="assistant", suggested_kind="taste")
-    core.suggest(ledger, d, action="duplicate", by="assistant", duplicate_of=t)
-    core.apply_suggestions(ledger, [d], batch="hermes:tg1:2")
-    assert core.get(ledger, d)["review_status"] == "rejected"
-    core.expire_pending(ledger, max_age_days=1, now="2026-12-01T00:00:00.000Z")  # T ages out
-    assert core.get(ledger, t)["review_status"] == "expired"
-    assert core.get(ledger, d)["review_status"] == "pending"  # back in review
-    assert core.claim_events(ledger, d, detail=True)[-1]["detail"] == {"target_dropped": t}
-    # Latest-wins: a newer proposal for the same slot replaces a pending original.
+def test_a_replaced_original_brings_its_duplicates_back(ledger):
+    # Latest-wins: a newer proposal for the same slot replaces a pending original; its copies return to review.
     old = core.propose(ledger, text="Ari's desk is oak.", kind="environment", origin="assistant_proposal",
                        proposer="assistant", subject_key="desk")["claim"]["id"]
     copy = core.propose(ledger, text="The desk is oak.", kind="environment", origin="assistant_proposal",
