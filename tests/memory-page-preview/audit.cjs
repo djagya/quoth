@@ -4,7 +4,7 @@
 const {chromium} = require('playwright');
 
 const base = (process.argv[2] || 'http://127.0.0.1:8765') + '/tests/memory-page-preview/index.html';
-const VIEWS = ['Overview', 'Review queue', 'Memories', 'Core', 'Refresh history'];
+const VIEWS = ['Overview', 'Review', 'Memories', 'Core', 'Ask'];
 
 async function settle(page) {
   await page.waitForSelector('.quoth-content .quoth-view > *');
@@ -60,7 +60,7 @@ function contrast() {
     console.log(`scheme ${name}: panel rgb(${panel.rgb}) ${panel.dark ? 'dark' : 'light'} ${ok ? 'as expected' : 'WRONG, want ' + want}`);
     for (const view of VIEWS) {
       await page.click(`.quoth-nav button[data-view="${view}"]`); await settle(page);
-      if (view === 'Review queue') await page.locator('.quoth-bucket summary').first().click();
+      if (view === 'Review') await page.locator('.quoth-bucket summary').first().click();
       const failures = await page.evaluate(contrast);
       problems += failures.length;
       console.log(`contrast ${name} ${view}: ${failures.length ? failures.length + ' below AA' : 'AA'}`);
@@ -85,7 +85,7 @@ function contrast() {
   // The accessibility tree of the overview and the review queue.
   await page.click('.quoth-nav button[data-view="Overview"]'); await settle(page);
   console.log('--- aria tree: overview\n' + (await page.locator('.quoth-page').ariaSnapshot()).split('\n').slice(0, 60).join('\n'));
-  await page.click('.quoth-nav button[data-view="Review queue"]'); await settle(page);
+  await page.click('.quoth-nav button[data-view="Review"]'); await settle(page);
   console.log('--- aria tree: review (head)\n' + (await page.locator('.quoth-content').ariaSnapshot()).split('\n').slice(0, 45).join('\n'));
   await page.close();
   // Phone: no round item stays under the sticky reply bar once revealed; the tab strip shows its edges;
@@ -94,13 +94,13 @@ function contrast() {
   await phone.goto(base + '?scenario=rich'); await settle(phone);
   const edge = () => phone.evaluate(() => document.querySelector('.quoth-rail').dataset.edge);
   console.log('phone tabs on open: edge', await edge());
-  await phone.click('.quoth-nav button[data-view="Refresh history"]'); await settle(phone);
-  console.log('phone tabs on Refresh history: edge', await edge(), '· active tab fully visible:', await phone.evaluate(() => {
+  await phone.click('.quoth-nav button[data-view="Ask"]'); await settle(phone);
+  console.log('phone tabs on Ask: edge', await edge(), '· active tab fully visible:', await phone.evaluate(() => {
     const r = document.querySelector('.quoth-rail').getBoundingClientRect();
     const b = document.querySelector('.quoth-nav button[aria-current="page"]').getBoundingClientRect();
     return b.left >= r.left && b.right <= r.right;
   }));
-  await phone.click('.quoth-nav button[data-view="Review queue"]'); await settle(phone);
+  await phone.click('.quoth-nav button[data-view="Review"]'); await settle(phone);
   const covered = await phone.evaluate(() => {
     const bar = document.querySelector('.quoth-topic[data-next] .quoth-reply');
     const hits = [];

@@ -1,4 +1,4 @@
-/* Screenshots of the preview page (synthetic data) at three widths, light and dark.
+/* Screenshots of the preview page (synthetic data) at desktop and phone widths, light and dark.
    Needs Playwright with a Chromium build:  NODE_PATH=<dir with playwright> node tests/memory-page-preview/shoot.cjs <out-dir> [base-url]
    Serve the repo root first, e.g. python3 -m http.server 8765. */
 const {chromium} = require('playwright');
@@ -8,7 +8,7 @@ const path = require('node:path');
 const out = process.argv[2] || '.scratch/memory-page-shots/latest';
 const base = (process.argv[3] || 'http://127.0.0.1:8765') + '/tests/memory-page-preview/index.html';
 const only = process.env.ONLY ? process.env.ONLY.split(',') : null;
-const SIZES = [['desktop', 1440, 900], ['laptop', 1024, 768], ['phone', 390, 844]];
+const SIZES = [['desktop', 1440, 900], ['phone', 390, 844]];
 
 async function settle(page) {
   await page.waitForSelector('.quoth-content .quoth-view > *');
@@ -21,58 +21,61 @@ async function goView(page, view) {
 }
 const STEPS = {
   overview: async page => goView(page, 'Overview'),
-  review: async page => goView(page, 'Review queue'),
+  review: async page => goView(page, 'Review'),
   'review-topics': async page => {
-    await goView(page, 'Review queue');
+    await goView(page, 'Review');
     await page.locator('.quoth-topic').first().scrollIntoViewIfNeeded();
     const boxes = page.locator('.quoth-topic').first().locator('.quoth-drop input');
     if (await boxes.count() > 3) { await boxes.nth(2).check(); await boxes.nth(4).check(); }
     await page.locator('.quoth-topic').first().evaluate(el => el.scrollIntoView({block: 'start'}));
   },
   'review-round-end': async page => {
-    await goView(page, 'Review queue');
+    await goView(page, 'Review');
     const boxes = page.locator('.quoth-topic[data-next] .quoth-drop input');
     if (await boxes.count() > 4) { await boxes.nth(2).check(); await boxes.nth(4).check(); }
     await page.locator('.quoth-topic[data-next] .quoth-later, .quoth-topic[data-next]').first().evaluate(el => el.scrollIntoView({block: 'end'}));
   },
   'review-cleanup': async page => {
-    await goView(page, 'Review queue');
+    await goView(page, 'Review');
     await page.locator('.quoth-bucket summary').first().click();
     await page.locator('.quoth-bucket').first().evaluate(el => el.scrollIntoView({block: 'start'}));
   },
   'review-suggestion': async page => {
-    await goView(page, 'Review queue');
+    await goView(page, 'Review');
     await page.click('.quoth-segmented button:nth-child(2)'); await settle(page);
   },
   memories: async page => goView(page, 'Memories'),
-  detail: async page => {
+  'memories-unreviewed': async page => {
     await goView(page, 'Memories');
+    await page.getByLabel('Added').selectOption(''); await settle(page);
+    await page.getByLabel('Your review').selectOption('unreviewed'); await settle(page);
+  },
+  detail: async page => {  // a replaced ("nevermore") memory, found by search over any time
+    await goView(page, 'Memories');
+    await page.getByLabel('Added').selectOption(''); await settle(page);
     await page.fill('.quoth-search input', 'blue shed'); await page.keyboard.press('Enter'); await settle(page);
     await page.locator('.quoth-catalogue tbody tr').last().locator('.quoth-link').click(); await settle(page);
   },
+  'detail-new': async page => {  // the newest memory the nightly job added: a summary, your quote, copy-ready phrases
+    await goView(page, 'Memories');
+    await page.locator('.quoth-catalogue tbody tr').first().locator('.quoth-link').click(); await settle(page);
+  },
   'detail-pending': async page => {
-    await goView(page, 'Review queue');
+    await goView(page, 'Review');
     await page.locator('.quoth-bucket summary').first().click();
     await page.locator('.quoth-bucket .quoth-slip-meta .quoth-link').first().click(); await settle(page);
   },
   core: async page => goView(page, 'Core'),
-  recall: async page => {
-    await goView(page, 'Recall');
+  ask: async page => {
+    await goView(page, 'Ask');
     await page.fill('textarea[data-private]', 'Where did I leave the kayak paddles?');
-    await page.click('text=Show what the assistant would recall');
-    await page.waitForSelector('.quoth-recall'); await page.waitForTimeout(100);
-  },
-  said: async page => {
-    await goView(page, 'What the assistant said');
-    await page.fill('input[data-private]', 'paddles');
-    await page.click('.quoth-ask .quoth-primary');
+    await page.click('text=Show what the assistant gets');
     await page.waitForSelector('.quoth-said'); await page.waitForTimeout(100);
   },
-  night: async page => goView(page, 'Refresh history'),
 };
 const PLAN = [
   ...Object.keys(STEPS).map(step => ['rich', step]),
-  ['empty', 'overview'], ['empty', 'review'], ['empty', 'memories'], ['empty', 'night'],
+  ['empty', 'overview'], ['empty', 'review'], ['empty', 'memories'], ['empty', 'ask'],
   ['error', 'overview'], ['error', 'review'], ['error', 'memories'], ['slow', 'loading'],
 ];
 
@@ -86,7 +89,6 @@ const PLAN = [
       for (const [scenario, step] of PLAN) {
         const name = `${size}-${scheme}-${scenario === 'rich' ? '' : scenario + '-'}${step}`;
         if (only && !only.some(o => name.includes(o))) continue;
-        if (scenario !== 'rich' && size === 'laptop') continue;
         const page = await context.newPage();
         const errors = [];
         page.on('pageerror', e => errors.push(String(e)));
