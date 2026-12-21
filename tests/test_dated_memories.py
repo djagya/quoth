@@ -25,7 +25,6 @@ from quoth.ingest import ingest_vault
 from quoth.ledger import core
 from quoth.ledger.authored import StateDbVerifier, _authored, message_time, not_injected_sql
 from quoth.ledger.compile import compile_core
-from quoth.control.memory import MemoryViews
 from quoth.refresh import sha
 from quoth.serving import ServingSnapshot
 from conftest import write_vault
