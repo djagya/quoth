@@ -512,7 +512,7 @@ Paths default under `$QUOTH_HOME`; the Hermes `state.db` under `$HERMES_HOME`.
 | `--owner-min-score X` | 0.62 | cosine floor for owner-lane excerpts |
 | `--episodes-interval S` | 300 | seconds between background lane ticks |
 | `--episodes-tick-seconds S` | 60 | CPU budget of one lane tick |
-| `--prefetch-log DIR` | off | record-only JSON lines per turn, per evidence job (start, submitted or busy, wait, return, done) and per search tool call: hashes, ids, locators, scores, config and timings, never the query or excerpt text ([EVAL.md](EVAL.md#online-measurement-the-prefetch-log)); on in the [s6 template](../deploy/s6/quoth-sidecar/run) under `$QUOTH_HOME/prefetch-log` |
+| `--prefetch-log DIR` | off | record-only JSON lines per turn (the instance, each prefetch, each skip) and one outcome line per memory or search tool call: hashes, ids, locators, scores, config and timings, never the query or excerpt text ([EVAL.md](EVAL.md#online-measurement-the-prefetch-log)); on in the [s6 template](../deploy/s6/quoth-sidecar/run) under `$QUOTH_HOME/prefetch-log` |
 | `--prefetch-log-days N` | 30 | prune log files older than N days |
 | `--capture-misses DIR` | off | **private, opt-in**: keeps the owner's question text of likely misses (the assistant searched memory within the window after a turn) in `DIR/misses.jsonl` (0600, directory 0700), on this host only, for `quoth eval review` ([EVAL.md](EVAL.md#mining-real-questions)); not in the s6 template |
 | `--capture-misses-window S` | 180 | seconds after a turn (and before the session's next one) in which a search marks it a likely miss |
