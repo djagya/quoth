@@ -33,7 +33,7 @@ PICKS_MAX_BEHIND_DAYS = 2
 _IN_CORE = (f"review_status = 'accepted' AND {_CURRENT}"
             f" AND kind IN ({','.join(repr(k) for k in CORE_KINDS)})")
 # Events that never change accepted memory: proposals, suggestions, pending expiry, picks.
-_NOT_MEMORY = ("proposed", "re_proposed", "suggested", "expired_latest_wins", PICKED)
+_NOT_MEMORY = ("proposed", "re_proposed", "suggested", "expired_latest_wins", "expired_age", PICKED)
 
 
 def _always(row) -> bool:
@@ -154,8 +154,7 @@ def pick(conn, claim_ids: list[int], stamp: str | None, *, actor: str, now: str 
     as of then, and a change made while the job ran counts as new. It is stored as `seen`, never
     later than the newest change (a made-up future stamp cannot hide changes); without one
     `stamp_required`, unparsable `invalid_stamp`. Each id that is not an accepted current claim of a core kind, or that goes in by itself, is
-    refused on its own ({id, error}); a permission or boundary (`consent`) the owner has not reviewed is never
-    picked (`consent_unreviewed`); the rest are stored as the newest pick (a `core_picked`
+    refused on its own ({id, error}); the rest are stored as the newest pick (a `core_picked`
     ledger event). Nothing is stored when every id is refused. Returns {picked, refused}.
     """
     if not stamp:
@@ -170,7 +169,6 @@ def pick(conn, claim_ids: list[int], stamp: str | None, *, actor: str, now: str 
                            " WHERE id = ?", (claim_id,)).fetchone()
         error = ("not_found" if row is None else "not_current" if not row["live"]
                  else "not_core_kind" if row["kind"] not in CORE_KINDS
-                 else "consent_unreviewed" if row["kind"] == "consent" and not _reviewed(row)
                  else "always_in" if _always(row) else None)
         if error:
             refused.append({"id": claim_id, "error": error})

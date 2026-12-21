@@ -175,16 +175,15 @@ def test_pick_refuses_bad_ids_one_by_one_and_stores_the_rest(ledger):
         assert err.value.code == code
 
 
-def test_pick_refuses_a_permission_the_owner_has_not_reviewed(ledger):
-    # D-2410 a: permissions are never auto-picked. Propose already keeps consent pending; an
-    # auto-added one (an older release) is refused by its own code, a reviewed one is in by itself.
+def test_pick_never_takes_a_permission(ledger):
+    # D-2410 a: permissions are never auto-picked, reviewed or not (propose keeps an unreviewed one pending, so
+    # the state is made by hand here).
     unreviewed = _reviewed(ledger, "May order groceries without asking.", "consent")
     ledger.execute("UPDATE claims SET auto_accepted = 1, reviewed_at = NULL WHERE id = ?", (unreviewed,))
     reviewed = _reviewed(ledger, "May book trains without asking.", "consent")
     out = _pick(ledger, [unreviewed, reviewed])
-    assert out["refused"] == [{"id": unreviewed, "error": "consent_unreviewed"},
-                              {"id": reviewed, "error": "always_in"}]
-    assert compile_core(ledger)["claim_ids"] == [reviewed]
+    assert out["picked"] == [] and [r["id"] for r in out["refused"]] == [unreviewed, reviewed]
+    assert picks(ledger) is None
 
 
 def test_core_input_pages_the_pickable_claims_with_a_total_and_the_stamp(ledger):
@@ -233,6 +232,19 @@ def test_health_goes_red_when_memory_changes_after_the_pick_and_waits_two_days(l
     assert core.health(ledger, now="2026-10-05T12:00:00.000Z")["core_picks"]["status"] == "green"
     assert ledger.execute("SELECT count(*) FROM ledger_events WHERE action = ? AND claim_id IS NULL",
                           (PICKED,)).fetchone()[0] == 2
+
+
+def test_an_old_expiry_event_is_no_change_to_memory(ledger):
+    # A ledger an older release expired pending claims in keeps `expired_age` events: they changed no accepted
+    # memory, so one after the pick must not turn the pick's health red.
+    a = _reviewed(ledger, "Likes green tea.")
+    pending = core.propose(ledger, text="Reads at night.", kind="taste", origin="assistant_proposal",
+                           proposer="t")["claim"]["id"]
+    _pick(ledger, [a], now="2026-10-02T03:00:00.000Z")
+    ledger.execute("INSERT INTO ledger_events(claim_id, action, actor, at) VALUES (?, 'expired_age', 'expiry', ?)",
+                   (pending, "2026-10-03T03:00:00.000Z"))
+    assert memory_stamp(ledger) < "2026-10-03T03:00:00.000Z"
+    assert picks_health(ledger, "2026-10-09T03:00:00.000Z")["status"] == "green"
 
 
 def test_a_change_while_the_job_runs_is_offered_next_night_and_health_counts_it(ledger):
