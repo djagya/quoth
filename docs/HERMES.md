@@ -64,11 +64,21 @@ process; if another sidecar is listening on the socket it exits.
 3. else `$QUOTH_HOME/quoth.sock`, with `QUOTH_HOME` defaulting to `$XDG_DATA_HOME/quoth`,
    else `~/.local/share/quoth` (the sidecar's own default).
 
-While the socket is missing, the plugin reports itself unavailable and Hermes falls back to
-its built-in memory. If the sidecar does not answer when a session starts, the session's core
-block starts empty and the plugin refetches it on the next prefetch or system prompt, at most
-once a minute, until it has one. The recall status count is the claims, vault excerpts and
-both lanes' excerpts injected in the turn.
+The plugin is available whenever the socket's directory exists, so its tools are there even
+when the sidecar starts after the gateway (until it answers they return `sidecar_unavailable`);
+without the directory Hermes falls back to its built-in memory. The core is fetched each time
+Hermes builds a system prompt. Hermes keeps a running chat's prompt (it replays it every turn
+for the prompt cache), so after the core changes (a review, a forget, the nightly pick, a CLI
+write) the plugin asks Hermes to refresh: it runs `hermes sessions refresh-prompts` for the
+profile once per change, and every running chat rebuilds its prompt once, on its next turn
+(one prompt-cache miss per chat). It checks at each turn's start and after each
+`propose_claim` and `review_claims` call, against the core's sha256 in
+`$HERMES_HOME/quoth-core.sha256`, written when Hermes took the request. A prompt built while
+the sidecar did not answer has no core: the plugin then removes that file, so the first turn
+the sidecar answers asks for a refresh again. Each request names the plugin's version
+(`User-Agent: quoth-plugin/<version>`); `quoth health` warns when it differs from the
+sidecar's. The recall status count is the claims, vault excerpts and both lanes' excerpts
+injected in the turn.
 
 ### Plugin configuration (`$HERMES_HOME/quoth.json`)
 
@@ -105,7 +115,7 @@ Quote checks and both lanes currently read only sessions whose Hermes source is 
 
 | Hermes hook | Sidecar route | Behaviour |
 |---|---|---|
-| `system_prompt_block` | `GET /v1/core` | the published core block (or a live compile) plus short tool guidance, fetched at session start |
+| `system_prompt_block` | `GET /v1/core` | the published core block (or a live compile) plus short tool guidance, fetched at each prompt build |
 | `prefetch` | `POST /v1/prefetch` | recall for the turn (below); only in primary sessions on an auto-recall platform, and not for trivial prompts |
 | `propose_claim` tool | `POST /v1/propose` | records a pending claim, or with `auto` and the owner's verified words adds it unreviewed |
 | `review_claims` tool | `POST /v1/review` | reads the queue, presorts, applies the owner's decisions; a scheduled job picks the core (`core_input`, `core_pick`: [LEDGER.md](LEDGER.md#compile)) |
@@ -774,7 +784,7 @@ elsewhere (the install ran inside the Hermes container), set `QUOTH_PREFIX_SOURC
 
 | Task | Command |
 |---|---|
-| publish the core after a review | automatic with `--core-dir`: the sidecar republishes after each review decision that changes accepted memory (`core` in the result, `core_publish` in health). By hand, or when a result reports `core.error`: `quoth ledger compile-core --publish "$QUOTH_HOME/core"` (new sessions pick it up) |
+| publish the core after a review | automatic with `--core-dir`: the sidecar republishes after each review decision that changes accepted memory (`core` in the result, `core_publish` in health). By hand, or when a result reports `core.error`: `quoth ledger compile-core --publish "$QUOTH_HOME/core"` (running chats pick it up on their next turn) |
 | queue health | `quoth ledger health` (exit 1 when red) |
 | weekly reminder | `quoth ledger nudge` (one line when claims wait, nothing otherwise) |
 | import existing memory | `quoth ledger seed --file seed.jsonl`, then review |
