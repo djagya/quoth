@@ -77,8 +77,10 @@ background check of the core's sha256 every 60 seconds (off the turn path: a hun
 no turn) notices changes made elsewhere (the CLI, the nightly job, a sidecar restart). Both compare
 with `$HERMES_HOME/quoth-core.sha256`, written when Hermes took the request; one request runs at a
 time; a change that arrives during a running request gets one more request as soon as it ends. A chat's
-own prompt built before the sidecar ever answered has no core: the plugin then removes
-that file (and a request that was running meanwhile does not write it back), so the next check that finds the sidecar asks for a refresh again. A Hermes without
+own prompt built while the sidecar did not answer holds no core or the last one it served: the
+plugin then removes that file (and a request that was running meanwhile does not write it back),
+so the next check that finds the sidecar asks for a refresh again. A flaky sidecar therefore costs
+extra prompt rebuilds rather than leaving a chat on an old core. A Hermes without
 `sessions refresh-prompts` (exit 2) is asked once: the plugin logs one warning and stops asking, and
 `quoth health` shows the sidecar row WARN (running chats keep an old core until they restart). Each
 request names the plugin's version (`User-Agent: quoth-plugin/<version>`, then `refresh-unsupported`
