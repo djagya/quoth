@@ -145,7 +145,7 @@
     if (!c) return null;
     const chain = c.supersedes || c.superseded_by ? [byId[1], byId[replacement.id]].map(x => ({id: x.id, text: x.text, kind: x.kind,
       review_status: x.review_status, current: x.current, ...(x.id === c.id ? {self: true} : {})})) : [];
-    return {claim: {...c, evidence_locator: c.origin === 'owner_statement' ? 'hermes:tg1:' + (4000 + c.id) : null,
+    return {lookup: {at: c.review_status === 'accepted' && c.current ? iso(52) : null, days: 30}, claim: {...c, evidence_locator: c.origin === 'owner_statement' ? 'hermes:tg1:' + (4000 + c.id) : null,
         evidence_quote: c.origin === 'owner_statement' ? 'I ' + c.text.replace(/^The owner /, '').replace(/s\b/, '') : null,
         since: c.recorded_at, until: null,
         reason: c.origin === 'assistant_proposal' ? 'came up twice in conversation' : null, confidence: c.origin === 'assistant_proposal' ? 0.82 : null,
@@ -172,7 +172,7 @@
       {id: 9, kind: 'environment', authority: 'imported', text: 'The owner stores the life vests in the shed loft.', since: '2026-05-02', reviewed: true, label: null},
       {id: 1, kind: 'environment', authority: 'owner', text: 'The owner keeps the kayak in the blue shed.', since: '2026-03-01', reviewed: true, label: 'previously (2026-03-01 to 2026-11-01)'}],
     notes: [{locator: 'HOME/Shed inventory.md:1-6', note_date: '2026-09-14', text: 'Paddles: left rack. Life vests: loft. Kayak moved to the green shed.'},
-      {locator: 'JOURNAL/2026-09.md:41-44', note_date: '2026-09-21', text: 'Cleaned the shed; the paddles went back on the left rack.'}]};
+      {locator: 'JOURNAL/2026-09.md:41-44', note_date: '2026-09-21', text: 'Cleaned the shed; the paddles went back on the left rack.\n' + 'The vests dry on the hooks by the door before they go up to the loft. '.repeat(10)}]};
   const episodes = {answer_use: 'assistant-origin', hits: [
     {locator: 'hermes:tg1:20231', timestamp: iso(70), score: 0.71, text: 'The paddles are on the left rack of the shed, next to the life vests. The kayak itself is in the green shed since the move.'},
     {locator: 'hermes:tg1:19876', timestamp: iso(300), score: 0.64, text: 'You mentioned you prefer calm mornings on the lake; Thursday looks still until ten.'},
