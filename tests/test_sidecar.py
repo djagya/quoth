@@ -485,6 +485,36 @@ def test_dense_claim_recall_finds_meaning_without_shared_words(provider, served)
     assert len(app.claim_index) == 0
 
 
+def test_claim_sync_waits_for_quiet_and_catches_up_in_batches(monkeypatch):
+    """Busy (live turns running): a pass embeds nothing. Quiet: batches until one embeds none."""
+    waits, batches = iter([False, True, True, False]), iter([2, 0])  # busy; quiet: a batch of 2, then 0; busy
+    synced, passes = [], []
+
+    class App:
+        recently_queried = staticmethod(lambda: True)
+
+        def sync_claims(self):
+            synced.append(1)
+            return next(batches)
+
+    class Stop:  # the clock: the idle wait between passes, three passes in all
+        def is_set(self):
+            return len(passes) >= 3
+
+        def wait(self, seconds):
+            passes.append(seconds)
+
+    app = App()
+
+    def quiet(busy):
+        assert busy == app.recently_queried
+        return next(waits)
+
+    monkeypatch.setattr(sidecar, "_wait_quiet", quiet)
+    sidecar._claim_sync_loop(app, 60.0, Stop())
+    assert passes == [60.0, 60.0, 60.0] and len(synced) == 2
+
+
 def test_memory_command_views(provider, served, monkeypatch):
     app, server = served
     plugin = sys.modules["_quoth_test_plugin"]

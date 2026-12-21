@@ -2110,9 +2110,9 @@ def _warm_then_rerank(evidence, model: str, reranker) -> None:
             reranker.start()
 
 
-def _claim_sync_loop(app: Quoth, interval: float) -> None:
-    """Keep the claim index current: embed new accepted claims, drop retired ones."""
-    while True:
+def _claim_sync_loop(app: Quoth, interval: float, stop: threading.Event) -> None:
+    """Keep the claim index current: embed new accepted claims, drop retired ones, until `stop`."""
+    while not stop.is_set():
         try:
             # Catch up in consecutive batches after a restart, each once live turns go quiet,
             # then idle until the next pass.
@@ -2120,7 +2120,7 @@ def _claim_sync_loop(app: Quoth, interval: float) -> None:
                 pass
         except Exception:
             log.warning("claim index sync failed")
-        threading.Event().wait(interval)
+        stop.wait(interval)
 
 
 def _open_episodes(path, model: str, evidence, max_age_days: float | None = None,
@@ -2258,7 +2258,7 @@ def main(argv=None) -> int:
         elif reranker is not None:
             reranker.start()
         if app.claim_index is not None:
-            threading.Thread(target=_claim_sync_loop, args=(app, args.claim_sync_interval),
+            threading.Thread(target=_claim_sync_loop, args=(app, args.claim_sync_interval, threading.Event()),
                              name="quoth-claim-sync", daemon=True).start()
         if episodes is not None or owner_episodes is not None:
             app.start_episodes_worker(args.episodes_interval, args.episodes_tick_seconds)
