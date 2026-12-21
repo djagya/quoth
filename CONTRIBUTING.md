@@ -73,8 +73,11 @@ Examples: `feat(models): verify every download against its pinned sha256`,
 - **Never delete memory.** Forgetting a claim is `valid_to` / `superseded_by`, not `DELETE`.
   The one exception is vault exclusion: a note excluded from indexing is purged from the next
   snapshot, history included.
-- **Read-only serving stays read-only.** `quoth mcp` must expose only `evidence_bundle`.
-- **Public surfaces.** The CLI, the MCP tool, the sidecar's `/v1` API and `quoth.evals` are
+- **Read-only serving stays read-only.** `quoth mcp` exposes only read-only tools:
+  `evidence_bundle`, and with `--socket` the memory tools `memory_core` and `memory_search`.
+  None of them may propose, review, edit or forget a memory, and a tool's error names a code,
+  never a path.
+- **Public surfaces.** The CLI, the MCP tools, the sidecar's `/v1` API and `quoth.evals` are
   the public API. Document changes to them in `docs/`.
 
 ## Privacy

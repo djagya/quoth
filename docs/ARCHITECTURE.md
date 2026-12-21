@@ -23,7 +23,7 @@ Everything runs locally on CPU. Nothing listens on the network.
 | Sidecar | `sidecar.py`, `recall_defaults.py`, `relevance.py`, `rerank.py`, `claim_index.py`, `prefetch_log.py` | The long-running process: loads the model once and serves core, recall, evidence, review and lanes over a Unix socket |
 | Hermes plugin | `hermes_plugin/quoth/` | A stdlib-only memory provider for the Hermes agent that talks to the sidecar |
 | Memory page | `control/`, `web/memory-page/` | A private read-only page: overview, ledger, review queue, core, recall playground, episodes, refresh history. Every request but `/health` needs a valid Cloudflare Access token; without Access it binds loopback only |
-| MCP server | `mcp_server.py` | `quoth mcp`: one read-only tool, `evidence_bundle`, over stdio |
+| MCP server | `mcp_server.py` | `quoth mcp`, over stdio and read-only: `evidence_bundle` from a snapshot (`--db`), and `memory_core` and `memory_search` from the sidecar (`--socket`); `--self-check` calls each served tool once in the checking process |
 | Evals | `evals/` | Eval set v1, a harness that scores the real prefetch path, receipts, compare, threshold sweeps, online log readout |
 
 ## Data flow
@@ -40,6 +40,8 @@ flowchart LR
   SC -->|Unix socket| PL["Hermes plugin"]
   PL --> A["assistant"]
   M --> A
+  SC -->|core, evidence dry run| M2["quoth mcp --socket<br/>memory_core · memory_search"]
+  M2 --> O["other assistants<br/>(Claude Desktop, Cursor)"]
   SC -->|ledger-view, prefetch dry run| W["memory page"]
 ```
 
@@ -57,12 +59,19 @@ flowchart LR
    It formats them as one `<quoth-recall>` block, with one line saying why when the vault
    shows nothing (late, unavailable, nothing above the floor). Every budget, count and floor
    of this path lives in `recall_defaults.py`.
-5. When the assistant wants to keep something, it proposes a claim, with the date it became
+5. Other assistants (Claude Desktop, Cursor) read the same memory through `quoth mcp
+   --socket`: `memory_core` returns the sidecar's `/v1/core`, and `memory_search` its
+   `/v1/evidence` as a dry run, so the search is not logged as the assistant's tool use.
+   They get no tool to propose, review, edit or forget: those exist in the Hermes plugin
+   alone. The tools' errors name a code (`sidecar_unavailable`), never a path. A search
+   whose notes could not be searched still answers: the memories found, with the sidecar's
+   code (`evidence_unconfigured`, `evidence_unavailable`).
+6. When the assistant wants to keep something, it proposes a claim, with the date it became
    true. The claim stays pending until the owner accepts it in chat; one verified against the
    owner's own words (a chat message or a note) may be added at once (`auto`) and reviewed
    later in bulk. A subject's current value and its past
    values follow from its accepted claims ordered by that date, whatever order they arrive in.
-6. `quoth ledger compile-core --publish` (and the sidecar, after each change) writes the core
+7. `quoth ledger compile-core --publish` (and the sidecar, after each change) writes the core
    block the plugin loads at session start: consent claims, never cut, then reviewed
    corrections, then the claims the assistant's nightly job picked (`review_claims`
    `core_pick`, accepted only from a scheduled job), within 4,800 characters. quoth never
@@ -72,8 +81,10 @@ flowchart LR
 ## Trust boundaries
 
 - **Serving is read-only.** Snapshots open with SQLite `mode=ro` and `query_only=ON`,
-  and are checked against their manifest digest before use. `quoth mcp` registers one
-  tool and has no write path. The lane and ledger connections used by read-only views
+  and are checked against their manifest digest before use. `quoth mcp` registers only
+  read-only tools (`evidence_bundle`; the memory tools read two routes of the sidecar's
+  socket, `/v1/core` and `/v1/evidence`) and has no write path. The lane and ledger
+  connections used by read-only views
   (`/v1/ledger-view`) are separate `mode=ro` connections.
 - **The vault is never written.** Nothing in quoth opens a vault file for writing.
 - **The sidecar's Unix socket is its trust boundary.** There is no authentication on top:
