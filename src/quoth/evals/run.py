@@ -180,10 +180,10 @@ class SocketTarget:
         conn = _Conn("localhost", timeout=self.timeout)
         try:
             if body is None:
-                conn.request("GET", route)
+                conn.request("GET", route, headers={"User-Agent": "quoth-eval"})
             else:
                 conn.request("POST", route, body=json.dumps(body).encode("utf-8"),
-                             headers={"Content-Type": "application/json"})
+                             headers={"User-Agent": "quoth-eval", "Content-Type": "application/json"})
             reply = json.loads(conn.getresponse().read())
         except (OSError, ValueError, http.client.HTTPException) as exc:
             raise RunError(f"sidecar unreachable: {type(exc).__name__}") from exc

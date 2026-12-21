@@ -1165,6 +1165,17 @@ def test_a_plugin_that_sends_no_version_is_recorded_as_unknown(served, provider)
     assert app.health()["plugin_version"] == quoth.__version__
 
 
+def test_a_memory_page_search_leaves_the_plugin_version_alone(served, provider):
+    """The page and evals post to /v1/prefetch too, under their own names: an owner's search
+    must not make health tell the owner to reinstall the plugin."""
+    from quoth.control.memory import MemoryViews
+
+    app, _ = served
+    provider.system_prompt_block()
+    MemoryViews(sidecar_socket=provider._client.socket_path).recall({"text": "tea"})
+    assert app.health()["plugin_version"] == quoth.__version__
+
+
 def test_each_memory_tool_call_writes_one_outcome_line(served, provider):
     app, _ = served
     records = []

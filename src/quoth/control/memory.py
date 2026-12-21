@@ -205,7 +205,8 @@ class MemoryViews:
             try:
                 payload = None if body is None else json.dumps(body).encode()
                 conn.request(method, route, body=payload,
-                             headers={"Content-Type": "application/json"} if payload else {})
+                             headers={"User-Agent": "quoth-memory-page",
+                                      **({"Content-Type": "application/json"} if payload else {})})
                 response = conn.getresponse()
                 raw = response.read(MAX_SIDECAR_RESPONSE + 1)
                 status = response.status

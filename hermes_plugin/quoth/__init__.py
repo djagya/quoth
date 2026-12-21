@@ -433,7 +433,8 @@ def _refresh(home: str, seen: Path) -> None:
                 _client.NOTES.append(UNSUPPORTED)
         except OSError:
             status = None
-        _refreshing.release()  # the result is recorded before the slot frees, so a call in between sees it
+        finally:
+            _refreshing.release()  # the result is recorded before the slot frees, so a call in between sees it
         if status == EXIT_NO_COMMAND:
             logger.warning("quoth: this Hermes has no `sessions refresh-prompts`; running chats keep an old core"
                            " until they restart")
