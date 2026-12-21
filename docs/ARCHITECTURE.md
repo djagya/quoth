@@ -97,6 +97,15 @@ flowchart LR
   that note of the serving snapshot. Review decisions need the owner's own reply in the current turn,
   and a review request must state its conversation context; decisions run only in the
   primary context.
+- **These checks hold against the assistant's words, not against its shell.** The owner's
+  messages are read from the agent's `state.db`. When the assistant has a terminal that runs as
+  the same user as the gateway and the sidecar (the usual single-user install, and the reference
+  deployment), it can write `state.db`, `ledger.db` and the socket directly, so it could plant an
+  "owner" reply or record a decision itself. A decision recorded as the owner's is then not proof
+  that the owner made it. quoth accepts this for a one-user install: it detects rather than
+  prevents (each decision is a ledger event with its actor and time, so a daily count of the
+  owner's decisions shows activity the owner did not do). To prevent it, run the assistant's
+  shell as another user, or in a sandbox, that cannot open those files.
 - **Retrieved text is evidence, not instruction.** Every evidence response carries an
   `answer_use` contract that tells the caller to treat excerpts as untrusted data, cite
   them, and never infer absence from missing top-k hits. Lane hits carry their own
