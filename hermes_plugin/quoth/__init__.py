@@ -32,6 +32,7 @@ from pathlib import Path
 import subprocess
 import sys
 import threading
+import time
 from typing import Any
 
 from agent.memory_provider import MemoryProvider, RecallStatus, is_trivial_prompt, spawn_context_thread
@@ -374,12 +375,20 @@ def _error(code: str) -> str:
     return json.dumps({"ok": False, "error": code})
 
 
+def _profile(hermes_home: str) -> str:
+    """The Hermes profile that owns `hermes_home`: `<root>/profiles/<name>` is `<name>`, any other folder is the
+    default profile (named explicitly, so the CLI does not follow the root's saved `active_profile`)."""
+    home = Path(hermes_home)
+    return home.name if home.parent.name == "profiles" else "default"
+
+
 def _request_prompt_refresh(hermes_home: str) -> int | None:
     """Hermes's own prompt refresh for this profile: every continuing session rebuilds its system
     prompt once, on its next turn. Its CLI is the interface every Hermes version keeps. The exit
     status, None when the process did not run."""
     try:
-        done = subprocess.run([sys.executable, "-m", "hermes_cli.main", "sessions", "refresh-prompts", "--json"],
+        done = subprocess.run([sys.executable, "-m", "hermes_cli.main", "--profile", _profile(hermes_home),
+                               "sessions", "refresh-prompts", "--json"],
                               env={**os.environ, "HERMES_HOME": hermes_home}, capture_output=True,
                               timeout=REFRESH_TIMEOUT, check=False)
     except (OSError, subprocess.SubprocessError):
@@ -388,41 +397,50 @@ def _request_prompt_refresh(hermes_home: str) -> int | None:
 
 
 _refreshing = threading.Lock()  # one refresh in flight at a time
+_wanted: str | None = None  # the newest core digest a refresh was asked for
+_coreless = 0  # how many chat prompts were built without a core
 
 
 def note_core(home: str | None, digest: str) -> None:
     """The core now hashes to `digest`: when Hermes was not asked about it yet, ask it to rebuild every
-    running chat's prompt once. Never waits; a refresh already in flight, or a Hermes without the
-    command, means no new request (the next call or check looks again)."""
+    running chat's prompt once. Never waits. A refresh already in flight takes the newest digest when it
+    ends; a Hermes without the command means no request."""
+    global _wanted
     if not home or UNSUPPORTED in _client.NOTES:
         return
+    _wanted = digest
     seen = Path(home) / CORE_SEEN_FILE
     try:
         if seen.read_text(encoding="utf-8").strip() == digest:
             return
     except OSError:
         pass  # never requested: prompts built before this plugin version may hold an old core
-    if not _refreshing.acquire(blocking=False):
-        return
+    if _refreshing.acquire(blocking=False):
+        spawn_context_thread(lambda: _refresh(home, seen), name="quoth-prompt-refresh").start()
 
-    def _refresh():
-        try:  # the result is recorded before the slot frees, so a call in between sees it
+
+def _refresh(home: str, seen: Path) -> None:
+    """Runs with the slot held; one more request at once when the core changed during this one."""
+    while True:
+        asked, coreless = _wanted, _coreless
+        try:
             status = _request_prompt_refresh(home)
-            if status == 0:
-                seen.write_text(digest + "\n", encoding="utf-8")  # recorded only once Hermes took it
+            # Recorded once Hermes took it, unless a chat prompt was built without a core meanwhile:
+            # that one has nothing to "see", so the next look must ask again.
+            if status == 0 and _coreless == coreless:
+                seen.write_text(asked + "\n", encoding="utf-8")
             elif status == EXIT_NO_COMMAND:
                 _client.NOTES.append(UNSUPPORTED)
         except OSError:
             status = None
-        finally:
-            _refreshing.release()
+        _refreshing.release()  # the result is recorded before the slot frees, so a call in between sees it
         if status == EXIT_NO_COMMAND:
             logger.warning("quoth: this Hermes has no `sessions refresh-prompts`; running chats keep an old core"
                            " until they restart")
         elif status != 0:
             logger.warning("quoth: Hermes prompt refresh failed; retrying on the next change or check")
-
-    spawn_context_thread(_refresh, name="quoth-prompt-refresh").start()
+        if status != 0 or _wanted == asked or not _refreshing.acquire(blocking=False):
+            return
 
 
 def core_replied(home: str | None, reply: dict) -> None:
@@ -443,11 +461,10 @@ def check_core(client: SidecarClient, home: str | None) -> None:
         note_core(home, hashlib.sha256((reply.get("text") or "").encode("utf-8")).hexdigest())
 
 
-def _watch_core(client: SidecarClient, home: str | None, stop: threading.Event) -> None:
+def _watch_core(client: SidecarClient, home: str | None, wait=time.sleep) -> None:
     while True:
         check_core(client, home)
-        if stop.wait(CORE_CHECK_SECONDS):
-            return
+        wait(CORE_CHECK_SECONDS)
 
 
 _watching = threading.Lock()
@@ -459,7 +476,7 @@ def start_core_watch(socket_path: str, home: str | None) -> None:
     global _watcher
     with _watching:
         if _watcher is None:
-            _watcher = threading.Thread(target=_watch_core, args=(SidecarClient(socket_path), home, threading.Event()),
+            _watcher = threading.Thread(target=_watch_core, args=(SidecarClient(socket_path), home),
                                         name="quoth-core-watch", daemon=True)
             _watcher.start()
 
@@ -474,6 +491,7 @@ class QuothMemoryProvider(MemoryProvider):
         self._auto_recall = False
         self._home: str | None = None
         self._status: RecallStatus | None = None
+        self._last_core: str | None = None  # the last core the sidecar served: what a failed fetch falls back on
 
     @property
     def name(self) -> str:
@@ -502,25 +520,30 @@ class QuothMemoryProvider(MemoryProvider):
         start_core_watch(self._socket, self._home)
 
     def _core(self) -> str | None:
-        """The current core block, None when the sidecar does not answer with one."""
+        """The core block the sidecar serves now; when it does not answer, the last one it served
+        (None before the first good answer)."""
         if self._client is None:
             return None
         try:
             reply = self._client.get("/v1/core", timeout=PREFETCH_TIMEOUT)
         except SidecarUnavailable:
-            return None
-        return (reply.get("text") or "") if reply.get("ok") else None
+            return self._last_core
+        if reply.get("ok"):
+            self._last_core = reply.get("text") or ""
+        return self._last_core
 
     def on_session_switch(self, new_session_id: str, **kwargs) -> None:
         self._session_id = new_session_id or self._session_id
 
     def system_prompt_block(self) -> str:
+        global _coreless
         core = self._core()
         if core is None:
-            # This prompt has no core. Forget the last request, so the next check that finds the
-            # sidecar answering asks Hermes to rebuild it. Only a chat's own prompt does this: a cron
-            # or subagent prompt is never kept, and must not make every chat rebuild.
+            # This prompt has no core (the sidecar never answered). Forget the last request, so the next check
+            # that finds the sidecar answering asks Hermes to rebuild it. Only a chat's own prompt does this:
+            # a cron or subagent prompt is never kept, and must not make every chat rebuild.
             if self._home and self._context == "primary":
+                _coreless += 1
                 (Path(self._home) / CORE_SEEN_FILE).unlink(missing_ok=True)
             return GUIDE
         return core.strip() + "\n\n" + GUIDE if core.strip() else GUIDE

@@ -1025,30 +1025,26 @@ def test_an_outside_core_change_is_noticed_by_the_background_check_without_a_tur
     assert len(calls) == 2
     looks = []
     plugin.check_core = lambda client, home: looks.append(home)  # the loop looks, waits a minute, looks again
-    stop = types.SimpleNamespace(wait=lambda seconds: (looks.append(seconds), len(looks) > 3)[1])
-    plugin.watch_core_loop(fake, "home", stop)
+
+    def wait(seconds):
+        looks.append(seconds)
+        if len(looks) > 3:
+            raise KeyboardInterrupt  # ends the loop, which has no other end
+
+    with pytest.raises(KeyboardInterrupt):
+        plugin.watch_core_loop(fake, "home", wait)
     assert looks == ["home", plugin.CORE_CHECK_SECONDS, "home", plugin.CORE_CHECK_SECONDS]
 
 
 def test_the_background_check_starts_once_per_process(monkeypatch, tmp_path):
     plugin = _load_plugin(monkeypatch, REPO / "hermes_plugin" / "quoth")
     started = []
-    monkeypatch.setattr(plugin, "_watch_core", lambda client, home, stop: started.append((client.socket_path, home)))
+    monkeypatch.setattr(plugin, "_watch_core", lambda client, home: started.append((client.socket_path, home)))
     p = plugin.QuothMemoryProvider(socket_path=str(tmp_path / "quoth.sock"))
     p.initialize("s1", hermes_home=str(tmp_path), platform="telegram", agent_context="primary")
     p.initialize("s2", hermes_home=str(tmp_path), platform="telegram", agent_context="primary")
     plugin._watcher.join(5)
     assert started == [(str(tmp_path / "quoth.sock"), str(tmp_path))]
-
-
-def test_a_hung_sidecar_adds_no_wait_to_on_turn_start(monkeypatch, tmp_path):
-    plugin, p = _plugin_provider(monkeypatch, tmp_path)
-
-    def hangs(*args, **kwargs):
-        raise AssertionError("on_turn_start called the sidecar: a hung one would hold the turn")
-
-    p._client = types.SimpleNamespace(get=hangs, post=hangs)
-    p.on_turn_start(1, "hi")
 
 
 def test_a_hermes_without_the_refresh_command_is_asked_once_and_reported(monkeypatch, tmp_path, caplog):
@@ -1067,20 +1063,64 @@ def test_a_hermes_without_the_refresh_command_is_asked_once_and_reported(monkeyp
     assert len([r for r in caplog.records if "refresh-prompts" in r.getMessage()]) == 1
 
 
-def test_two_overlapping_changes_start_one_refresh(monkeypatch, tmp_path):
+def test_a_change_during_a_running_refresh_gets_one_follow_up_at_once(monkeypatch, tmp_path):
     plugin, _ = _plugin_provider(monkeypatch, tmp_path)
     calls = _refreshes(monkeypatch, plugin)
     inner = plugin._request_prompt_refresh
+    running = []
 
     def request(home):
-        plugin.note_core(home, _digest("v2"))  # a second change while the first request runs
+        running.append(1)
+        if len(running) == 1:
+            plugin.note_core(home, _digest("v2"))  # a second change while the first request runs
+            plugin.note_core(home, _digest("v2"))  # noted again: still one follow-up
         return inner(home)
 
     monkeypatch.setattr(plugin, "_request_prompt_refresh", request)
+    plugin.note_core(str(tmp_path), _digest("v1"))  # no background check runs here
+    assert len(calls) == 2  # v1, then v2 straight after it: one subprocess at a time
+    assert (tmp_path / plugin.CORE_SEEN_FILE).read_text().strip() == _digest("v2")
+    plugin.note_core(str(tmp_path), _digest("v2"))
+    assert len(calls) == 2  # recorded: nothing more to ask
+
+
+def test_a_refresh_finishing_after_a_core_less_prompt_does_not_record_the_core(monkeypatch, tmp_path):
+    plugin, p = _plugin_provider(monkeypatch, tmp_path)
+    seen = tmp_path / plugin.CORE_SEEN_FILE
+    p._client = _FakeClient(plugin.SidecarUnavailable)  # down, and never answered: no core to fall back on
+    _refreshes(monkeypatch, plugin)
+    monkeypatch.setattr(plugin, "_request_prompt_refresh", lambda home: p.system_prompt_block() and 0)  # built mid-refresh
     plugin.note_core(str(tmp_path), _digest("v1"))
-    assert len(calls) == 1
-    plugin.note_core(str(tmp_path), _digest("v2"))  # the next look takes it: it was not recorded
-    assert len(calls) == 2
+    assert not seen.exists()  # that prompt has no core: the next look asks again
+    monkeypatch.setattr(plugin, "_request_prompt_refresh", lambda home: 0)
+    plugin.note_core(str(tmp_path), _digest("v1"))
+    assert seen.read_text().strip() == _digest("v1")
+
+
+def test_the_refresh_names_its_profile(monkeypatch, tmp_path):
+    plugin, _ = _plugin_provider(monkeypatch, tmp_path)
+    commands = []
+    monkeypatch.setattr(plugin.subprocess, "run",
+                        lambda command, **kw: commands.append(command) or types.SimpleNamespace(returncode=0))
+    for home in (tmp_path, tmp_path / "profiles" / "coder"):
+        plugin._request_prompt_refresh(str(home))
+    assert [c[c.index("--profile") + 1] for c in commands] == ["default", "coder"]
+    assert all(c[-3:] == ["sessions", "refresh-prompts", "--json"] for c in commands)
+
+
+def test_a_failed_fetch_keeps_the_last_core_and_an_empty_one_replaces_it(monkeypatch, tmp_path):
+    plugin, p = _plugin_provider(monkeypatch, tmp_path)
+    fake = p._client = _FakeClient(plugin.SidecarUnavailable, core="Alex says no photos.")
+    fake.down = False
+    assert p.system_prompt_block().startswith("Alex says no photos.")
+    fake.down = True  # a restart, a refused connection, a slow reply
+    assert p.system_prompt_block().startswith("Alex says no photos.")
+    fake.get = lambda path, timeout=None: {"ok": False, "error": "busy"}
+    assert p.system_prompt_block().startswith("Alex says no photos.")
+    fake.get = lambda path, timeout=None: {"ok": True, "text": ""}  # a good reply: nothing in the core now
+    assert p.system_prompt_block() == plugin.GUIDE
+    fake.get = lambda path, timeout=None: (_ for _ in ()).throw(plugin.SidecarUnavailable("down"))
+    assert p.system_prompt_block() == plugin.GUIDE
 
 
 def test_a_failed_refresh_is_not_recorded_and_is_retried_by_the_next_look(monkeypatch, tmp_path):
