@@ -501,7 +501,6 @@ def retention(staging, pointer, previous, held):
             continue
         db.unlink()
         db.with_suffix('.manifest.json').unlink()
-        db.with_suffix('.lock').unlink(missing_ok=True)  # its build lock: no build targets it again
         removed.append(db.name)
     return removed
 
