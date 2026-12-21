@@ -431,12 +431,16 @@
       li.append(dot(status), node('span', label, 'quoth-check-label'), node('span', detail, 'quoth-check-detail'));
       list.append(li);
     };
-    if (sideResult.status === 'fulfilled') {
-      const s = sideResult.value;
+    const s = sideResult.status === 'fulfilled' ? sideResult.value : {error: sideResult.reason?.code};
+    const pageRow = () => {
+      if (!s.page_version) return;
+      const mismatch = s.version && s.version !== s.page_version;
+      row(mismatch ? 'red' : 'green', 'This page', 'v' + s.page_version + (mismatch ? ': the sidecar runs v' + s.version + '; restart the older one' : ''));
+    };
+    if (sideResult.status === 'fulfilled' && !s.error) {
       const why = [...(s.ledger?.reasons || []), ...(s.evidence?.status && !['ok', 'disabled'].includes(s.evidence.status) ? ['vault ' + s.evidence.status] : [])];
       row(s.status, 'Sidecar', (s.status === 'green' ? 'ok' : s.status + ': ' + (why.map(r => REASONS[r] || r).join(', ') || 'no reason given')) + (s.version ? ' · v' + s.version : ''));
-      const mismatch = s.version && s.page_version && s.version !== s.page_version;
-      row(mismatch ? 'red' : 'green', 'This page', 'v' + (s.page_version || '?') + (mismatch ? ': the sidecar runs v' + s.version + '; restart the older one' : ''));
+      pageRow();
       const ev = s.evidence || {};
       row(ev.status === 'ok' ? 'green' : ev.status === 'disabled' ? 'unknown' : 'red', 'Vault snapshot',
         ev.status === 'ok' ? ev.snapshot_id || 'serving' : ev.status || 'unknown');
@@ -447,7 +451,7 @@
           (lane.reasons?.length ? ' · ' + lane.reasons.join(', ') : ''));
       }
       row(s.quote_verification ? 'green' : 'red', 'Quote check', s.quote_verification ? 'your words are verified against chat' : 'off: approvals cannot be verified');
-    } else row('unknown', 'Sidecar', UNAVAILABLE[sideResult.reason?.code] || 'unavailable');
+    } else { row('unknown', 'Sidecar', UNAVAILABLE[s.error] || 'unavailable'); pageRow(); }
     card.append(node('h4', 'Jobs'));
     const jobs = node('ul', undefined, 'quoth-checks'); card.append(jobs);
     const job = (status, label, detail) => {
@@ -459,7 +463,7 @@
       const p = sideResult.value.core_picks;
       job(p.status, 'Nightly pick', p.picked_at ? plural(p.picked, 'memory', 'memories') + ' picked · ' + number(p.refused) + ' refused · ' + ago(p.picked_at) +
         (p.behind_days ? ' · ' + p.behind_days + ' days behind' : '') : 'no pick yet: the core holds the memories you reviewed');
-    } else job('unknown', 'Nightly pick', sideResult.status === 'fulfilled' ? 'not reported' : 'sidecar unavailable');
+    } else job('unknown', 'Nightly pick', s.error || sideResult.status === 'rejected' ? 'sidecar unavailable' : 'not reported');
     if (refreshResult.status === 'fulfilled') {
       const hb = refreshResult.value.heartbeat;
       if (hb?.state === 'ok') {
@@ -529,7 +533,7 @@
       ' of ' + number(out.total) + (filtered ? ' matching' : '') : 'No matches', 'quoth-count'));
     const totals = node('span', undefined, 'quoth-totals'); summary.append(totals);
     totals.append(node('span', 'In the ledger: ', 'quoth-sr'));
-    totals.append(node('span', number(out.counts.added_week) + ' added this week'), node('span', number(out.counts.unreviewed) + ' not reviewed by you'));
+    totals.append(node('span', number(out.counts?.added_week) + ' added this week'), node('span', number(out.counts?.unreviewed) + ' not reviewed by you'));
     for (const [k, v] of Object.entries(out.ledger_totals)) totals.append(node('span', k + ' ' + number(v)));
     if (!out.items.length) {
       empty(pane, f.added === 'week' && !f.status && !f.kind && !f.authority && !f.q && !f.review ? 'Nothing was added this week.' :
@@ -568,8 +572,8 @@
     if (nevermore(c)) says.dataset.never = 'true';
     says.append(node('blockquote', c.text));
     const cite = node('figcaption'); says.append(cite);
-    cite.append(node('span', c.reviewed_at ? 'You reviewed this wording · ' + day(c.reviewed_at)
-      : 'The assistant\'s summary, not your words · ' + (c.review_status === 'pending' ? 'waiting for your review' : 'not reviewed by you')));
+    cite.append(node('span', c.reviewed_at && c.review_status !== 'rejected' ? 'You reviewed this wording · ' + day(c.reviewed_at)
+      : 'The assistant\'s summary, not your words · ' + ({pending: 'waiting for your review', rejected: 'rejected'}[c.review_status] || 'not reviewed by you')));
     if (nevermore(c)) {
       const gone = node('div', undefined, 'quoth-nevermore'); pane.append(gone);
       gone.append(node('p', 'Nevermore.', 'quoth-nevermore-word'));
@@ -594,6 +598,8 @@
     if (c.evidence_locator) field(dl, 'Locator', c.evidence_locator);
     field(dl, 'Said', day(c.since || c.valid_from || c.recorded_at));
     field(dl, 'Recorded', day(c.recorded_at));
+    if (out.lookup) field(dl, 'Last looked up', out.lookup.at ? 'The assistant looked it up on ' + day(out.lookup.at)
+      : 'No lookup in the last ' + out.lookup.days + ' days');
     const change = section(main, 'To change it, say');
     if (c.review_status === 'accepted' && c.current) {
       const forget = node('p', undefined, 'quoth-tell'); say(forget, 'forget #' + c.id); change.append(forget);
@@ -945,11 +951,13 @@
     label.append(text); form.append(label);
     const controls = node('div', undefined, 'quoth-controls'); form.append(controls);
     const output = node('div', undefined, 'quoth-results'); output.setAttribute('aria-live', 'polite'); pane.append(output);
+    let latest = 0;  // each Run or Clear takes a new id
     const run = async () => {
+      const id = ++latest;
       output.replaceChildren();
       if (!text.value.trim()) { message(output, 'Enter a question first.'); return; }
       const requestGeneration = generation, question = text.value;
-      const current = () => output.isConnected && requestGeneration === generation;
+      const current = () => output.isConnected && requestGeneration === generation && id === latest;
       output.append(skeleton());
       let out;
       try { out = await api('/memory/ask', 'POST', {text: question}); }
@@ -996,7 +1004,7 @@
     };
     text.addEventListener('keydown', event => { if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) { event.preventDefault(); run(); } });
     button('Show what the assistant gets', run, controls, 'quoth-primary');
-    button('Clear', () => { text.value = ''; output.replaceChildren(); }, controls);
+    button('Clear', () => { latest += 1; text.value = ''; output.replaceChildren(); }, controls);
     controls.append(node('span', '⌘/Ctrl + Enter runs it', 'quoth-hint'));
   }
 

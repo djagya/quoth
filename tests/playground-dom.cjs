@@ -64,11 +64,14 @@ const memory = {
     filters: {status: ['pending', 'accepted', 'rejected', 'expired', 'current'], kind: ['environment', 'preference'], authority: ['owner', 'assistant', 'imported']},
     items: [claim(3, {review_status: 'pending', current: true, suggestion: 'accept', kind: 'preference', authority: 'imported'}),
             claim(2, {supersedes: 1, auto_accepted: 1, unreviewed: true}), claim(1, {superseded_by: 2, current: false, valid_to: '2026-10-02T00:00:00.000Z'})]},
-  detail: id => ({claim: {...claim(id), proposer: 'assistant:cron', evidence_locator: 'hermes:tg1:1', evidence_quote: id === 2 ? 'I keep the kayak in the green shed.' : null,
+  detail: id => ({...(id === 2 ? {lookup: {at: '2026-10-20T09:00:00.000+00:00', days: 30}} : {}),
+    ...(id === 1 ? {lookup: {at: null, days: 30}} : {}),
+    claim: {...claim(id), proposer: 'assistant:cron', evidence_locator: 'hermes:tg1:1', evidence_quote: id === 2 ? 'I keep the kayak in the green shed.' : null,
       reason: 'synthetic', valid_from: '2026-10-01T10:00:00.000Z', since: '2026-10-01T10:00:00.000Z', until: null,
       reviewed_at: id === 2 ? null : '2026-10-01T11:00:00.000Z', review_note: 'approved via hermes:tg1:9',
       ...(id === 2 ? {auto_accepted: 1, quote_verified: 1, origin: 'owner_statement', authority: 'owner'} : {}),
-      ...(id === 1 ? {superseded_by: 2, current: false} : {}), ...(id === 3 ? {review_status: 'pending', reviewed_at: null} : {})},
+      ...(id === 1 ? {superseded_by: 2, current: false} : {}), ...(id === 3 ? {review_status: 'pending', reviewed_at: null} : {}),
+      ...(id === 6 ? {review_status: 'rejected', current: false} : {})},
     suggestion: id === 3 ? {action: 'duplicate', duplicate_of: 2, suggested_kind: null, rewrite: null, note: 'same shed', suggested_by: 'assistant', suggested_at: '2026-10-03'} : null,
     events: [{at: '2026-10-01T10:00:00.000Z', action: 'proposed', actor: 'assistant', detail: {kind: 'environment'}}],
     chain: id === 3 ? [] : [{id: 1, text: 'Synthetic memory 1', review_status: 'accepted', current: false, ...(id === 1 ? {self: true} : {})},
@@ -103,6 +106,8 @@ const memory = {
                 reasons: ['private_hit@10_regressed'], gold_drift: {renamed: 2, stale: 1}, rollback: null}]},
 };
 let askFails = true;
+const held = [];  // when set, the next ask waits here until the test releases it
+let holdAsk = false;
 const window = {addEventListener() {}};
 const context = {window, document, structuredClone, console, setInterval: () => 1, clearInterval() {},
   fetch: async (url, args) => {
@@ -118,6 +123,7 @@ const context = {window, document, structuredClone, console, setInterval: () => 
     else if (path === '/memory/ask') {
       if (askFails) { askFails = false; return {ok: false, status: 503, json: async () => ({error: {code: 'sidecar_unconfigured', retryable: true}})}; }
       result = memory.ask;
+      if (holdAsk) { holdAsk = false; await new Promise(release => held.push(release)); result = {...memory.ask, memories: [{...memory.ask.memories[0], text: 'Answer to the first question'}]}; }
     }
     else if (path === '/memory/episodes') result = memory.episodes;
     else if (path === '/memory/refresh') result = memory.refresh;
@@ -163,6 +169,10 @@ const lastClaimsBody = () => JSON.parse(calls.filter(([p]) => p === '/memory/cla
   const sidecar = memory.sidecar;
   memory.sidecar = {...sidecar, version: '0.20.4'}; find('Overview').click(); await flush();
   assert.equal(row('This page').dataset.status, 'red'); assert(row('This page').textContent.includes('the sidecar runs v0.20.4'));
+  memory.sidecar = {page_version: '0.20.5', error: 'sidecar_unavailable'}; find('Overview').click(); await flush();
+  assert.equal(row('Sidecar').dataset.status, 'unknown'); assert(row('Sidecar').textContent.includes('sidecar'), row('Sidecar').textContent);
+  assert(row('This page') && row('This page').textContent.includes('v0.20.5'), 'the page lost its version with the sidecar down: ' + text());
+  assert(row('Nightly pick').textContent.includes('sidecar unavailable'));
   memory.sidecar = sidecar;
   // Keyboard: arrows move between views in the sidebar.
   const navButtons = body.querySelectorAll('.quoth-nav button');
@@ -180,6 +190,18 @@ const lastClaimsBody = () => JSON.parse(calls.filter(([p]) => p === '/memory/cla
   assert(!body.querySelectorAll('*').some(x => x.tag === 'th' && x.textContent === 'Presort'));
   find('Show everything').click(); await flush();
   assert.deepEqual(lastClaimsBody(), {offset: 0, limit: 50});
+  // A sidecar older than the page sends no counts: the list still shows.
+  const counts = memory.claims.counts; delete memory.claims.counts;
+  find('Memories').click(); await flush();
+  assert(find('— added this week', 'span') && body.querySelectorAll('*').some(x => x.tag === 'td' && x.textContent === 'imported'), 'no list without counts: ' + text());
+  memory.claims.counts = counts;
+  // A rejected memory was looked at, not approved.
+  memory.claims.items.push(claim(6, {review_status: 'rejected', current: false}));
+  find('Memories').click(); await flush();
+  find('#6').click(); await flush(); assert(find('Memory #6', 'h2') && find('Rejected on 2026-10-01', 'p'));
+  assert(!find('You reviewed this wording', 'span') && find('The assistant\'s summary, not your words · rejected', 'span'), 'a rejected wording reads as approved: ' + text());
+  memory.claims.items.pop();
+  find('Back to memories').click(); await flush();
   const pick = label => body.querySelectorAll('*').find(x => x.tag === 'select' && x.parent?._text === label);
   pick('Your review').change('unreviewed'); await flush(); assert.deepEqual(lastClaimsBody(), {review: 'unreviewed', offset: 0, limit: 50});
   pick('Your review').change(''); await flush();
@@ -193,6 +215,7 @@ const lastClaimsBody = () => JSON.parse(calls.filter(([p]) => p === '/memory/cla
   assert(find('I keep the kayak in the green shed.', 'blockquote') && find('You wrote this · checked against your chat', 'span'));
   assert(find('Where it came from', 'h3') && find('A message in your chat', 'dd') && find('hermes:tg1:1', 'dd') && find('2026-10-01', 'dd'));
   assert(find('forget #2', 'q') && find('#2: new text', 'q'), 'no copy-ready phrases: ' + text());
+  assert(find('Last looked up', 'dt') && find('The assistant looked it up on 2026-10-20', 'dd'), 'no last lookup: ' + text());
   assert(body.querySelectorAll('.quoth-tell .quoth-copy').length >= 2 && !find('Nevermore.', 'p'));
   noDecisions();
   find('Back to memories').click(); await flush(); assert(find('Memories', 'h2'));
@@ -201,6 +224,7 @@ const lastClaimsBody = () => JSON.parse(calls.filter(([p]) => p === '/memory/cla
   assert(find('#1 (this memory)', 'strong') && find('Earlier and later versions', 'h3'));
   assert(find('Nevermore.', 'p') && find('Replaced by #2', 'p'), 'a replaced memory must say so plainly');
   assert(!find('forget #1', 'q'), 'a replaced memory offers no forget phrase');
+  assert(find('No lookup in the last 30 days', 'dd'), 'a memory never looked up does not say so: ' + text());
   assert(find('The full record', 'summary') && find('approved via', 'dd'));
   find('#2 · accepted').click(); await flush(); assert(find('Memory #2', 'h2'));
   find('Back to memories').click(); await flush(); assert(find('Memories', 'h2'));
@@ -248,6 +272,7 @@ const lastClaimsBody = () => JSON.parse(calls.filter(([p]) => p === '/memory/cla
   assert(find('Remember', 'summary') && find('Duplicates', 'summary'));
   find('In review order').click(); await flush();
   find('#3').click(); await flush(); assert(find('Memory #3', 'h2') && find('Suggests', 'dt') && find('review memory', 'q') && !find('forget #3', 'q'));
+  assert(!find('Last looked up', 'dt'), 'a lookup row without a lookup log');
   find('Duplicate of #2').click(); await flush(); assert(find('Memory #2', 'h2'));
   find('Back to review').click(); await flush(); assert(find('Review', 'h2'));
   // Core: its own summary said plainly, each line linked to its memory, the newer core in a banner.
@@ -270,6 +295,17 @@ const lastClaimsBody = () => JSON.parse(calls.filter(([p]) => p === '/memory/cla
   assert(!/paused/i.test(text()), 'a hard-coded paused label');
   assert.equal(JSON.parse(calls.filter(([p]) => p === '/memory/ask').at(-1)[1].body).text, 'where is the kayak');
   assert.deepEqual(JSON.parse(calls.filter(([p]) => p === '/memory/episodes').at(-1)[1].body), {query: 'where is the kayak', k: 5});
+  // A slow first answer never shows under a later question, or after Clear.
+  const question = () => body.querySelectorAll('*').find(x => x.tag === 'textarea' && x.dataset.private);
+  holdAsk = true; find('Show what the assistant gets').click(); await flush();
+  question().value = 'and the paddles'; find('Show what the assistant gets').click(); await flush();
+  held.shift()(); await flush();
+  assert(!find('Answer to the first question', 'p') && find('Synthetic memory 2', 'p'), 'the first answer replaced the second: ' + text());
+  holdAsk = true; find('Show what the assistant gets').click(); await flush();
+  find('Clear').click(); held.shift()(); await flush();
+  assert(!find('Answer to the first question', 'p'), 'an answer appeared after Clear: ' + text());
+  find('Show what the assistant gets').click(); await flush();
+  question().value = 'where is the kayak'; find('Show what the assistant gets').click(); await flush();
   find('Read the core').click(); await flush(); assert(find('Core', 'h2'));
   find('Ask').click(); await flush();
   assert.equal(body.querySelectorAll('*').find(x => x.tag === 'textarea' && x.dataset.private).value, '', 'the private question survived a tab switch');
