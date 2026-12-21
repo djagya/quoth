@@ -1552,9 +1552,12 @@ def test_each_copy_is_listed_and_a_claim_taken_again_from_a_copy_waits_for_revie
     again = _propose(copies, text="Ari has bees on the north terrace.", quote="I keep bees on the north terrace",
                      locator="hermes:tg4:105", auto=True)
     assert first["auto_accepted"] and again["auto_refused"] == "same_quote" and not again["auto_accepted"]
+    # The listing shows every exact copy as used by what any of them gave (the nightly walk skips them all);
+    # beta shares the timestamp but not the words, and the gate message is another message.
     listed = {m["locator"]: [c["id"] for c in m["cited_by"]] for m in copies.owner_messages(DAY)["messages"]}
-    assert listed["hermes:tg3:101"] == [first["claim"]["id"]] and listed["hermes:tg4:105"] == [again["claim"]["id"]]
-    assert listed["hermes:tg3:103"] == []
+    both = [first["claim"]["id"], again["claim"]["id"]]
+    assert [listed[f"hermes:{loc}"] for loc in ("tg3:101", "tg3:103", "tg3:104", "tg4:105")] == [both] * 4
+    assert listed["hermes:tg3:102"] == [] and listed["hermes:tg3:106"] == []
     whole = copies.owner_messages({"locator": "hermes:tg3:103"})["messages"]
     assert set(whole[0]) == {"locator", "timestamp", "text", "truncated", "cited_by"}
 
