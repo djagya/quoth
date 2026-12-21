@@ -18,8 +18,10 @@ def _version() -> str:
     return "unknown"
 
 
-# Every request names the plugin's version; the sidecar's health warns when it differs from its own.
-USER_AGENT = f"quoth-plugin/{_version()}"
+# Every request names the plugin's version, then NOTES (facts the plugin reports about its Hermes,
+# such as "refresh-unsupported"); the sidecar's health warns when the version differs from its own.
+VERSION = _version()
+NOTES: list[str] = []
 
 
 class SidecarUnavailable(RuntimeError):
@@ -53,7 +55,7 @@ class SidecarClient:
         conn = _UnixConnection(self.socket_path, timeout or self.timeout)
         try:
             payload = None if body is None else json.dumps(body, ensure_ascii=False).encode("utf-8")
-            headers = {"User-Agent": USER_AGENT}
+            headers = {"User-Agent": " ".join([f"quoth-plugin/{VERSION}", *NOTES])}
             if payload is not None:
                 headers["Content-Type"] = "application/json"
             conn.request(method, path, body=payload, headers=headers)

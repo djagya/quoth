@@ -6,7 +6,8 @@ Rows (each PASS, WARN or FAIL):
 - ``quoth/heartbeat``      the nightly refresh heartbeat (``quoth-heartbeat/v1``)
 - ``quoth/sidecar``        ``/v1/health`` answers on the socket, evidence ok (the pointer's target
                            admitted), quotes verifiable; WARN while a configured reranker is unavailable
-                           or the Hermes plugin runs another version than the sidecar
+                           or the Hermes plugin runs another version than the sidecar or its Hermes
+                           cannot refresh running chats (a FAIL row stays FAIL, with the note added)
 - ``quoth/review-queue``   pending review backlog (WARN, never FAIL: a backlog is not an outage)
 - ``quoth/core``           the core the assistant loads: FAIL when the scheduled pick is behind or the
                            published core is stale, missing or unreadable
@@ -189,10 +190,16 @@ def check_sidecar(sock_path: Path, *, timeout: float = 5.0) -> list[dict]:
     else:
         rows.append(_row("PASS", "quoth/sidecar", f"v{version} evidence ok"))
     plugin = health.get("plugin_version")
-    if isinstance(plugin, str) and plugin != health.get("version") and rows[0]["status"] == "PASS":
-        rows[0].update(status="WARN", detail=rows[0]["detail"] + (
-            f"; the Hermes plugin runs {plugin if _VERSION.fullmatch(plugin) else '?'}: reinstall it"
-            " (quoth hermes-plugin install --force) and restart the gateway"))
+    notes = []  # about the Hermes plugin, whatever state the row is in; a PASS row becomes WARN
+    if isinstance(plugin, str) and plugin != health.get("version"):
+        notes.append(f"the Hermes plugin runs {plugin if _VERSION.fullmatch(plugin) else '?'}: reinstall it"
+                     " (quoth hermes-plugin install --force) and restart the gateway")
+    if health.get("plugin_refresh") == "unsupported":
+        notes.append("this Hermes has no `sessions refresh-prompts`: running chats keep an old core until"
+                     " they restart; upgrade Hermes")
+    if notes:
+        rows[0].update(status="WARN" if rows[0]["status"] == "PASS" else rows[0]["status"],
+                       detail="; ".join([rows[0]["detail"], *notes]))
     rows[0]["version"] = version if version != "?" else None
     ledger = health.get("ledger") if isinstance(health.get("ledger"), dict) else {}
     known = ledger.get("status") in ("green", "red")

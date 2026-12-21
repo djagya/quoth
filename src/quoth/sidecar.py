@@ -320,6 +320,7 @@ class Quoth:
         self.core_budget = core_budget
         self.last_core_publish = None  # the review's last core publish: {at, published, claims} or {at, error}
         self.plugin_version = None  # the Hermes plugin's, from its last request (User-Agent)
+        self.plugin_refresh = None  # "unsupported" when that request says Hermes cannot refresh prompts
         self.evidence_budget = evidence_budget
         self._evidence_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="quoth-evidence")
         self._evidence_lock = threading.Lock()
@@ -402,7 +403,7 @@ class Quoth:
                "quote_verification": self.state_db is not None,
                "episodes": self._lane_health(self.assistant_lane),
                "owner_episodes": self._lane_health(self.owner_lane),
-               "plugin_version": self.plugin_version,
+               "plugin_version": self.plugin_version, "plugin_refresh": self.plugin_refresh,
                "relevance_gate": self.gate.status(), "retrieval": self.retrieval,
                "live_check": getattr(self.evidence, "live", None) is not None}
         if self.reranker is not None:
@@ -1938,7 +1939,8 @@ _HTTP_ERRORS = {400: "bad_request", 404: "not_found", 405: "method_not_allowed",
                 505: "http_version_not_supported"}
 
 
-PLUGIN_AGENT = "quoth-plugin/"  # the Hermes plugin's User-Agent prefix, then its version
+PLUGIN_AGENT = "quoth-plugin/"  # the Hermes plugin's User-Agent prefix, then its version, then notes
+REFRESH_UNSUPPORTED = "refresh-unsupported"  # note: this Hermes has no `sessions refresh-prompts`
 OUTCOME_TOOLS = {"propose": "propose_claim", "review": "review_claims"}  # routes logged with their outcome
 
 
@@ -2017,7 +2019,9 @@ class _Handler(BaseHTTPRequestHandler):
         app = self.server.app
         agent = self.headers.get("User-Agent") or ""
         if agent.startswith(PLUGIN_AGENT):
-            app.plugin_version = agent[len(PLUGIN_AGENT):][:40]
+            version, _, notes = agent[len(PLUGIN_AGENT):].partition(" ")
+            app.plugin_version = version[:40]
+            app.plugin_refresh = "unsupported" if REFRESH_UNSUPPORTED in notes.split() else None
         body, result = {}, None
         try:
             body = self._read_body() if method == "POST" else {}
@@ -2041,7 +2045,7 @@ class _Handler(BaseHTTPRequestHandler):
                 self._send(503, {"ok": False, "error": "unhealthy", **result})
             else:
                 self._send(200, {"ok": True, **result})
-        if name in OUTCOME_TOOLS:
+        if name in OUTCOME_TOOLS and body.get("proposer"):  # the assistant's tool call, not a review-card post
             app._log_outcome(OUTCOME_TOOLS[name], body, outcome, result)
 
     def do_GET(self):
