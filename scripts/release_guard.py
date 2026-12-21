@@ -13,7 +13,8 @@ instead of a YAML-embedded copy. Hard properties, each backed by tests:
   requirements export the wheel is installed with (every requirement
   carries ``--hash=sha256:``; no editable, path, VCS or self entries);
 - local artifact integrity: SHA256SUMS must cover exactly the three dist
-  files and match freshly computed digests (pure stdlib, no coreutils);
+  files by bare name (so ``sha256sum -c`` works beside the downloaded release
+  assets) and match freshly computed digests (pure stdlib, no coreutils);
 - exact readback: the post-create view must carry the EXACT requested
   tagName, and the RAW asset inventory must match exactly (name set with
   no duplicates, mandatory well-formed sizes, digests when served)
@@ -264,14 +265,14 @@ def plan_release(root: Path, tag: str, source_sha: str) -> dict:
         sums = _parse_sums(sums_file.read_text())
     except ValueError as exc:
         raise fail(f'SHA256SUMS is invalid: {exc}')
-    expected_paths = {f'dist/{p.name}' for p in (wheel, sdist, reqs)}
+    expected_paths = {p.name for p in (wheel, sdist, reqs)}
     if set(sums) != expected_paths:
         raise fail(f'SHA256SUMS must cover exactly {sorted(expected_paths)}, '
                    f'found {sorted(sums)}')
     digests = {}
     for p in (wheel, sdist, reqs):
         digest = _sha256(p)
-        if sums[f'dist/{p.name}'] != digest:
+        if sums[p.name] != digest:
             raise fail(f'checksum mismatch for dist/{p.name}: SHA256SUMS '
                        'does not equal the freshly computed digest')
         digests[p.name] = digest
