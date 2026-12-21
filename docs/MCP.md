@@ -272,8 +272,9 @@ Exit 0 with `OK quoth mcp: <tools>`; exit 1 with `FAIL quoth mcp: <tool> (<code>
 the code names the failure without a path (`sidecar_unavailable`, `target_missing`,
 `no_evidence`, `RuntimeError`), so the line can go into a job's log. `no_evidence` means the
 snapshot answered with no excerpt: it serves nothing. The nightly refresh keeps the same rule
-after a switch, so the two never disagree about a snapshot. A sidecar that serves no snapshot
-(`evidence_unconfigured`, `evidence_unavailable`) still answers a search, so it passes here.
+after a switch, so the two never disagree about a snapshot. A sidecar started without
+a snapshot (`evidence_unconfigured`) passes here; one whose snapshot cannot be served
+(`evidence_unavailable`) fails, though the tool still returns the memories it found.
 
 Through `--socket` the check loads no model: the sidecar's own copy answers. Through `--db`
 the check opens the snapshot itself and loads the model again, in its own process: a second

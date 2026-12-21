@@ -237,9 +237,12 @@ def self_check(*, db_path: str | None = None, socket: str | None = None, vault: 
         views = MemoryViews(sidecar_socket=socket, sidecar_timeout=SIDECAR_TIMEOUT)
         for name, call in (("memory_core", core_text), ("memory_search", lambda v: search_text(PROBE_QUERY, v))):
             try:
-                call(views)
+                answer = call(views)
             except Exception as exc:
                 raise CheckFailed(name, _token(exc)) from None
+            error = json.loads(answer).get("error") if name == "memory_search" else None
+            if error and error != "evidence_unconfigured":  # no notes by design passes; a broken snapshot does not
+                raise CheckFailed(name, error)
             tools.append(name)
     return {**report, "tools": tools}
 

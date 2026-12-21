@@ -345,8 +345,14 @@ def test_a_search_keeps_the_memories_the_sidecar_sends_with_its_error(monkeypatc
     tools = _tools(mcp_server.build_server(socket=SOCKET))
     assert json.loads(tools["memory_search"]("where does Alex live?")) == {
         "error": code, "memories": [memory_item]}
-    # A sidecar serving no snapshot is by design: the self-check counts the search as answered.
-    assert mcp_server.self_check(socket=SOCKET) == {"in_process": True, "tools": MEMORY_TOOLS}
+    # A sidecar started without a snapshot is by design and passes; one whose snapshot cannot be
+    # served (a restart with a bad pointer) fails the check, as the old MCP-client job did.
+    if code == "evidence_unconfigured":
+        assert mcp_server.self_check(socket=SOCKET) == {"in_process": True, "tools": MEMORY_TOOLS}
+    else:
+        with pytest.raises(mcp_server.CheckFailed) as failed:
+            mcp_server.self_check(socket=SOCKET)
+        assert (failed.value.tool, failed.value.error) == ("memory_search", "evidence_unavailable")
 
     monkeypatch.setattr(memory, "_UnixConnection", _ScriptedSidecar(reply, reply))
     with pytest.raises(ToolError, match=f"^{code}$"):
