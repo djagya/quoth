@@ -46,6 +46,7 @@ SYNTHETIC_PREFIXES = (
     "A background subagent you dispatched earlier has finished.",
     "A background fan-out of ",
     "[Your ",
+    "Continue from the compressed conversation context above.",
 )
 # Hermes display kinds of rows the gateway injects into a chat as role='user'.
 INJECTED_DISPLAY_KINDS = ("internal_notification", "hidden", "async_delegation_complete")
@@ -631,15 +632,17 @@ def _turn_message(state_db: str | Path, session_id: str) -> tuple[str, str] | No
     """(locator, owner-authored text) of the message that opened the session's current turn.
 
     The newest user row (injected rows count) must be owner-authored, and no completed
-    assistant reply may follow it (the turn's own tool-call rows may).
+    assistant reply may follow it (the turn's own tool-call rows may). A row holding Hermes's todo list opens no
+    turn: a compaction can re-insert an old answer that way, at a new time.
     """
     try:
         db = sqlite3.connect(f"file:{Path(state_db).resolve()}?mode=ro", uri=True)
         try:
-            newest = db.execute("SELECT id FROM messages WHERE session_id = ? AND role = 'user'"
+            newest = db.execute("SELECT id, content FROM messages WHERE session_id = ? AND role = 'user'"
                                 " AND (active = 1 OR compacted = 1) ORDER BY id DESC LIMIT 1",
                                 (session_id,)).fetchone()
-            if newest is None or db.execute(_completed_reply_sql(db), (session_id, newest[0])).fetchone():
+            if (newest is None or _TODO_HEADER.strip() in str(newest[1])
+                    or db.execute(_completed_reply_sql(db), (session_id, newest[0])).fetchone()):
                 return None
         finally:
             db.close()

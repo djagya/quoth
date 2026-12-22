@@ -141,13 +141,15 @@ _IMAGE = ("[The user sent an image~ Here's what I can see:\nA red bike by a wall
     ("[CONTEXT COMPACTION — REFERENCE ONLY] Earlier.\n" + _SUMMARY_END + "\n\nI sold the kayak yesterday.\n\n" + _TODO
      + "\n- [>] 1. Book trains.", "I sold the kayak yesterday."),
     (_TODO + "\n- [>] 1. Book trains.", None),
+    ("Continue from the compressed conversation context above. This marker exists because no human user turn was "
+     "available.", None),
     # A standalone summary holds no turn of the owner's: fail closed.
     ("[CONTEXT COMPACTION — REFERENCE ONLY] Earlier: the owner sold a red bike.", None),
     # An image description is the gateway's, and nothing after it is told apart from it: fail closed.
     (_IMAGE + "\n\n[Ari] Bought this bike today.", None),
     (_IMAGE + "\n\nBought this bike today.", None),
     (_IMAGE, None),
-], ids=["summary-tail", "two-end-markers", "merged", "carrier-replay-reply", "replay-reply", "replay", "replay-only", "todo-folded", "carrier-todo", "todo-only", "standalone", "image-tag", "image-no-tag", "image-only"])
+], ids=["summary-tail", "two-end-markers", "merged", "carrier-replay-reply", "replay-reply", "replay", "replay-only", "todo-folded", "carrier-todo", "todo-only", "continuation-marker", "standalone", "image-tag", "image-no-tag", "image-only"])
 def test_owner_text_is_the_tail_after_the_last_machine_block(content, owner_text):
     assert _authored(content, "telegram") == owner_text
 

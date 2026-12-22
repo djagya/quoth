@@ -703,6 +703,23 @@ def test_undo_after_a_compaction_reinserts_the_opening_rows_undoes_the_latest_de
         assert [core.get(app.conn, i)["review_status"] for i in (a, b)] == ["rejected", "pending"]
 
 
+def test_an_old_ok_reinserted_with_hermes_todo_list_approves_nothing(provider, served, state_db):
+    # In a turn a background notice opened, a compaction can re-insert the owner's last message below it, with the
+    # todo list appended and a new time (`_ensure_compressed_has_user_turn`, `_fold_todo_snapshot`).
+    app, _ = served
+    with app.lock:
+        a, b = _seed(app.conn, "Claim A.", "Claim B.")
+    say(state_db, "ok, drop 1")
+    assert _call(provider, "review_claims", action="reject", ids=[a], approval_quote="ok, drop 1")["results"]
+    assistant_replies(state_db)
+    say(state_db, "[IMPORTANT: Background process p1 exited with code 0]")
+    say(state_db, "ok, drop 1\n\n[Your active task list was preserved across context compression]\n- [>] 1. Book trains.")
+    out = _call(provider, "review_claims", action="reject", ids=[b], approval_quote="ok, drop 1")
+    assert out.get("error") == "approval_quote_not_found", out
+    with app.lock:
+        assert core.get(app.conn, b)["review_status"] == "pending"
+
+
 @pytest.mark.parametrize("layout", ["carrier", "row"])
 def test_a_restated_task_does_not_restart_the_approvals_cap(provider, served, state_db, layout):
     app, _ = served
