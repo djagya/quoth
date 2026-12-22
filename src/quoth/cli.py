@@ -3,8 +3,8 @@
 Conventions shared by every command:
 
 - Commands with a human-readable form print text by default and JSON with ``--json``.
-  Commands whose result is itself a JSON document (refresh receipts, bundle manifests,
-  freshness reports) always print JSON.
+  Commands whose result is itself a JSON document (refresh receipts, freshness reports)
+  always print JSON.
 - Errors go to stderr. Exit codes: 0 ok, 1 runtime failure, 2 usage error, and 3 or
   more for command-specific states listed in that command's help.
 - Default locations come from ``quoth.paths`` (``QUOTH_HOME``), resolved when the
@@ -160,21 +160,6 @@ def _cmd_freshness(a) -> int:
     return FRESHNESS_EXIT[state]
 
 
-def _cmd_bundle(a) -> int:
-    from .bundle import export_bundle, import_bundle, validate_bundle
-    try:
-        if a.bundle_cmd == "export":
-            result = export_bundle(a.source, a.target, scope=a.scope, resume=a.resume)
-        elif a.bundle_cmd == "validate":
-            result = validate_bundle(a.db, a.manifest)
-        else:
-            result = import_bundle(a.db, a.target, a.manifest)
-    except (OSError, ValueError, RuntimeError, sqlite3.Error, json.JSONDecodeError) as e:
-        return _fail(f"bundle {a.bundle_cmd}", e)
-    print(json.dumps(result, ensure_ascii=False))
-    return 0
-
-
 def _cmd_mcp(a) -> int:
     from .mcp_server import _exit_now, main as mcp_main
     # The snapshot defaults to its state location unless --socket alone names what to serve.
@@ -268,24 +253,6 @@ def build_parser() -> argparse.ArgumentParser:
             _embed_args(pf)
             pf.add_argument("--allow-index-contract-rebase", action="store_true", help=REBASE_HELP)
         pf.set_defaults(func=_cmd_freshness)
-
-    pb = sub.add_parser("bundle", help="portable frozen snapshot bundles, full or one scope;"
-                                       " prints the manifest as JSON")
-    pbs = pb.add_subparsers(dest="bundle_cmd", required=True, metavar="ACTION")
-    pbe = pbs.add_parser("export", help="freeze a bundle from a source DB (the source is only read)")
-    pbe.add_argument("--source", required=True, help="source DB")
-    pbe.add_argument("--target", required=True, help="new output DB; its .manifest.json is written beside it")
-    pbe.add_argument("--scope", default=None, help="export only sources and claims with this scope label")
-    pbe.add_argument("--resume", action="store_true", help="restart this exact unfinished export")
-    pbv = pbs.add_parser("validate", help="verify a bundle's digests, schema, inventory and scope")
-    pbv.add_argument("--db", required=True, help="bundle DB")
-    pbv.add_argument("--manifest", default=None, help="manifest (default: beside the DB)")
-    pbi = pbs.add_parser("import", help="validate a bundle and restore it into a new local DB")
-    pbi.add_argument("--db", required=True, help="bundle DB")
-    pbi.add_argument("--target", required=True, help="new local DB")
-    pbi.add_argument("--manifest", default=None, help="manifest (default: beside the bundle DB)")
-    for parser in (pbe, pbv, pbi):
-        parser.set_defaults(func=_cmd_bundle)
 
     pmc = sub.add_parser("mcp", help="serve read-only evidence and memory over MCP (stdio)")
     pmc.add_argument("--db", default=None,

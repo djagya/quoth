@@ -21,9 +21,8 @@ repository permissions and restores no caches.
 4. writes `artifacts/source-commit.txt` and `artifacts/SHA256SUMS` and uploads the packages
    and artifacts.
 
-The smoke test exercises the installed CLI, full and scoped bundle export, validation and
-import (row-level parity, a physically excluded sentinel, integrity, an unchanged source),
-the installed MCP server (one tool, English and Russian queries with provenance, a call to a
+The smoke test exercises the installed CLI (ingest, embed and search on a synthetic vault,
+integrity, an unchanged database), the installed MCP server (one tool, English and Russian queries with provenance, a call to a
 write tool refused, the database unchanged), the built file inventory (no databases,
 receipts or virtualenvs), the public eval fixture built and scored from the installed package
 (`eval/public/set.jsonl`, vault hit@10 at least 0.8 with the synthetic `hash-ngram` model),

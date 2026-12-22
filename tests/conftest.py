@@ -126,8 +126,8 @@ def hermes_compact(state_db: Path, message_id: int, layout: str = "summary") -> 
 def gate_set(path: Path, rows: list[dict]) -> Path:
     """Write golden-v1 rows (adding ``lang``) and their eval set v1 conversion.
 
-    Returns the converted set (``<path stem>.evalset.jsonl`` next to ``path``), the file the
-    nightly gate's ``--gate-set`` takes; ``path`` keeps the golden-v1 rows for ``--golden``.
+    Returns the converted set (``<path stem>.evalset.jsonl`` next to ``path``, fixture
+    ``tests``), the file a test's nightly suite names.
     """
     from quoth.evals import convert
     import json

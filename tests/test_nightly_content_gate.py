@@ -3,18 +3,11 @@ import json
 from pathlib import Path
 
 from quoth import nightly
+from quoth.evals.compare import DEFAULT_TOLERANCES, compare
 from quoth.freshness import successor
 from quoth.refresh import index_code_digests
-from test_nightly import setup
+from test_nightly import comparison, setup, suite_file
 from test_refresh import FakeEmbedder
-
-
-def metrics(hit=1.0, mrr=1.0, recall=1.0, items=None, gold=None):
-    items = items if items is not None else {'q1': True, 'q2': True}
-    gold = gold if gold is not None else {'q1': ['a.md'], 'q2': ['deleted.md']}
-    return {d: {'n': len(items), 'hit@10': hit, 'mrr@10': mrr, 'recall@10': recall,
-                'items': dict(items), 'gold': {k: list(v) for k, v in gold.items()}}
-            for d in ('private', 'synthetic')}
 
 
 def content_setup(tmp_path):
@@ -27,47 +20,51 @@ def content_setup(tmp_path):
     return src, vault, pointer
 
 
-def run(tmp_path, current, candidate, content=True):
+def run(tmp_path, seen):
+    """One nightly run with a fake suite evaluator that records what the gate hands it."""
     src, vault, pointer = content_setup(tmp_path)
+
+    def evaluate(*args, mode, note_changes, **kwargs):
+        seen.update(mode=mode, note_changes=note_changes)
+        return comparison(guard=('regression', 0)), {}
     receipt = nightly.run(pointer=pointer, vault=vault, staging=tmp_path / 'staging',
-                          receipts=tmp_path / 'receipts', gate_set=tmp_path / 'golden.jsonl',
-                          private_runner=tmp_path / 'runner.py', embedder=FakeEmbedder(),
-                          evaluate=lambda *a: (current, candidate, {}),
+                          receipts=tmp_path / 'receipts', suite=suite_file(tmp_path),
+                          embedder=FakeEmbedder(), suite_evaluate=evaluate,
                           self_check=lambda *a: {'synthetic_fixture': True})
-    return receipt, src, pointer
+    return receipt
 
 
-# ---- pure gate ---------------------------------------------------------------
+# ---- the gate's two modes ----------------------------------------------------
+
+def _set_receipt(hit, items=None):
+    return {'set': {'sha256': 's', 'split': None}, 'status': 'ok',
+            'metrics': {'overall': {'stores': {'vault': {'hit@10': hit}}}},
+            'items': {'vault_hit@10': items or {}}}
+
+
+def _tolerances(**kw):
+    return nightly.suite_tolerances(
+        {**DEFAULT_TOLERANCES, 'metrics': {'metrics.overall.stores.vault.hit@10': {'max_drop': 0.0}}}, **kw)
+
 
 def test_content_tolerance_boundary_and_code_strictness():
-    a = metrics()
-    b = metrics(hit=0.97, mrr=0.97, recall=0.97)
-    assert nightly.gate(a, b, mode='content')[0] == []
-    assert sorted(nightly.gate(a, b, mode='code')[0]) == [
-        'private_hit@10_regressed', 'private_mrr@10_regressed', 'synthetic_recall@10_regressed']
-    b = metrics(hit=0.969, mrr=0.97, recall=0.969)
-    assert nightly.gate(a, b, mode='content')[0] == [
-        'private_hit@10_regressed', 'synthetic_recall@10_regressed']
+    base = _set_receipt(1.0)
+    assert compare(base, _set_receipt(0.97), _tolerances(mode='content'))['exit'] == 0
+    assert compare(base, _set_receipt(0.969), _tolerances(mode='content'))['exit'] == 1
+    assert compare(base, _set_receipt(0.99), _tolerances(mode='code'))['exit'] == 1
 
 
 def test_lost_gold_excused_only_for_changed_or_removed_notes():
-    a = metrics()
-    b = metrics(items={'q1': False, 'q2': False})
-    changes = {'a.md': nightly.GOLD_NOTE_CHANGED, 'deleted.md': nightly.GOLD_NOTE_REMOVED}
-    reasons, lost, excused = nightly.gate(a, b, mode='content', note_changes=changes)
-    assert lost == {'private': ['q1', 'q2'], 'synthetic': ['q1', 'q2']}
-    assert excused['private'] == [{'id': 'q1', 'reason': 'gold_note_changed'},
-                                  {'id': 'q2', 'reason': 'gold_note_removed'}]
-    assert not any('lost_all_gold' in r for r in reasons)
+    a = _set_receipt(1.0, {'q1': True, 'q2': True})
+    b = _set_receipt(1.0, {'q1': False, 'q2': False})
+    both = compare(a, b, _tolerances(mode='content', excused={'q1', 'q2'}))
+    assert both['exit'] == 0 and both['excused_lost_gold'] == ['q1', 'q2']
     # One gold note untouched: that item still blocks.
-    reasons, _, excused = nightly.gate(a, b, mode='content',
-                                       note_changes={'a.md': nightly.GOLD_NOTE_CHANGED})
-    assert [e['id'] for e in excused['synthetic']] == ['q1']
-    assert 'private_lost_all_gold' in reasons and 'synthetic_lost_all_gold' in reasons
+    one = compare(a, b, _tolerances(mode='content', excused={'q1'}))
+    assert one['exit'] == 1 and one['excused_lost_gold'] == ['q1']
     # Code mode never excuses.
-    reasons, _, excused = nightly.gate(a, b, mode='code', note_changes=changes)
-    assert excused == {'private': [], 'synthetic': []}
-    assert 'private_lost_all_gold' in reasons
+    code = compare(a, b, _tolerances(mode='code', excused={'q1', 'q2'}))
+    assert code['exit'] == 1 and code['excused_lost_gold'] == []
 
 
 def test_gate_mode_requires_identical_index_digests(tmp_path):
@@ -101,63 +98,26 @@ def test_gate_mode_requires_identical_index_digests(tmp_path):
 
 # ---- end to end through nightly.run ----------------------------------------
 
-def test_content_only_small_drop_switches(tmp_path):
-    r, src, pointer = run(tmp_path, metrics(), metrics(hit=0.98, mrr=0.975, recall=0.97))
+def test_a_content_only_refresh_runs_the_gate_in_content_mode(tmp_path):
+    seen = {}
+    r = run(tmp_path, seen)
     assert r['outcome'] == 'SWITCH', r['reasons']
-    assert r['gate_mode'] == 'content'
-    assert r['gate']['private_hit10_drop'] == nightly.CONTENT_TOLERANCE
-    assert pointer.resolve() == Path(r['candidate'])
-    text = Path(r['receipt']).read_text()
-    assert 'gold' not in json.loads(text)['current_metrics']['private']
-    assert 'a.md' not in text and 'deleted.md' not in text
+    assert seen == {'mode': 'content', 'note_changes': {'a.md': 'gold_note_changed'}}
+    assert r['gate_mode'] == r['gate']['mode'] == 'content'
+    assert r['gate']['content_max_drop'] == nightly.CONTENT_TOLERANCE
+    assert r['gate']['lost_gold_excused'] == 'gold_note_changed_or_removed'
+    assert 'a.md' not in Path(r['receipt']).read_text()
 
 
-def test_content_only_large_drop_holds(tmp_path):
-    r, src, pointer = run(tmp_path, metrics(), metrics(hit=0.96))
-    assert r['outcome'] == 'HOLD'
-    assert r['gate_mode'] == 'content'
-    assert r['reasons'] == ['private_hit@10_regressed']
-    assert pointer.resolve() == src
-
-
-def test_code_change_small_drop_holds(tmp_path, monkeypatch):
+def test_a_code_change_runs_the_gate_in_code_mode(tmp_path, monkeypatch):
     # Preflight already refuses undeclared index-code changes, so a run reaches the
     # gate in code mode only when gate_mode() cannot prove content-only; force that.
     monkeypatch.setattr(nightly, 'gate_mode', lambda *a, **k: 'code')
-    r, src, pointer = run(tmp_path, metrics(), metrics(hit=0.99))
-    assert r['outcome'] == 'HOLD'
-    assert r['gate_mode'] == 'code'
-    assert r['reasons'] == ['private_hit@10_regressed']
-    assert pointer.resolve() == src
-
-
-def test_lost_gold_on_changed_note_is_excused(tmp_path):
-    # setup() changes a.md; q1's gold is a.md.
-    current = metrics(hit=1.0, items={f'q{i}': True for i in range(1, 41)},
-                      gold={**{f'q{i}': ['deleted.md'] for i in range(2, 41)}, 'q1': ['a.md']})
-    lost = {**current['private']['items'], 'q1': False}
-    candidate = metrics(hit=0.975, mrr=0.975, recall=0.975, items=lost,
-                        gold=current['private']['gold'])
-    r, src, pointer = run(tmp_path, current, candidate)
-    assert r['outcome'] == 'SWITCH', r['reasons']
-    assert r['lost_gold_ids'] == {'private': ['q1'], 'synthetic': ['q1']}
-    assert r['excused_lost_gold'] == {
-        d: [{'id': 'q1', 'reason': 'gold_note_changed'}] for d in ('private', 'synthetic')}
-
-
-def test_lost_gold_on_unchanged_note_holds(tmp_path):
-    # deleted.md is untouched by setup(); q2's gold points at it.
-    current = metrics(hit=1.0, items={f'q{i}': True for i in range(1, 41)},
-                      gold={**{f'q{i}': ['a.md'] for i in range(1, 41)}, 'q2': ['deleted.md']})
-    lost = {**current['private']['items'], 'q2': False}
-    candidate = metrics(hit=0.975, mrr=0.975, recall=0.975, items=lost,
-                        gold=current['private']['gold'])
-    r, src, pointer = run(tmp_path, current, candidate)
-    assert r['outcome'] == 'HOLD'
-    assert r['gate_mode'] == 'content'
-    assert r['reasons'] == ['private_lost_all_gold', 'synthetic_lost_all_gold']
-    assert r['excused_lost_gold'] == {'private': [], 'synthetic': []}
-    assert pointer.resolve() == src
+    seen = {}
+    r = run(tmp_path, seen)
+    assert seen == {'mode': 'code', 'note_changes': None}
+    assert r['gate_mode'] == r['gate']['mode'] == 'code'
+    assert 'content_max_drop' not in r['gate'] and 'lost_gold_excused' not in r['gate']
 
 
 def test_note_changes_reports_changed_removed_not_renamed(tmp_path):

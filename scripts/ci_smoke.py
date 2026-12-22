@@ -1,4 +1,4 @@
-import pathlib,runpy,subprocess,sqlite3,json,hashlib,asyncio,sys,tarfile,zipfile,argparse,tempfile
+import pathlib,subprocess,sqlite3,json,hashlib,asyncio,sys,tarfile,zipfile,argparse,tempfile
 from mcp import ClientSession,StdioServerParameters
 from mcp.client.stdio import stdio_client
 repo=pathlib.Path(__file__).resolve().parents[1]
@@ -8,7 +8,11 @@ if options.require_wheel:
  import quoth
  assert '/site-packages/' in str(quoth.__file__), 'wheel smoke must not import editable source'
 
-t=runpy.run_path(str(repo/'tests/test_bundle.py')); vault=t['_write_vault'](root/'vault'); source=root/'source.db'; t['build_source_db'](source,vault)
+vault=root/'vault'; source=root/'source.db'
+for rel,body in {'NOTES/diary.md':'# Diary\n\nШелест планирует поездку к морю. Kite spot checklist: board, harness, pump.\n',
+                 'KNOWLEDGE/медитация.md':'# Медитация\n\nЕжедневная медитация помогает сосредоточиться.\n',
+                 'WORK/plan.md':'# Plan\n\nQuarterly delivery plan.\n'}.items():
+ (vault/rel).parent.mkdir(parents=True,exist_ok=True); (vault/rel).write_text(body,encoding='utf-8')
 cli=pathlib.Path(sys.executable).parent/'quoth'; receipts=[]
 def invoke(*args):
  p=subprocess.run([str(cli),*map(str,args)],capture_output=True,text=True,timeout=30)
@@ -17,35 +21,17 @@ def invoke(*args):
  assert p.returncode==0,p.stderr
  return p.stdout
 def sha(p):return hashlib.sha256(p.read_bytes()).hexdigest()
-def inventory(p):
- c=sqlite3.connect('file:'+str(p)+'?mode=ro',uri=True); tables=[x[0] for x in c.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")]; result={}
- for n in tables:
-  rows=c.execute('SELECT * FROM "'+n+'"').fetchall(); result[n]={'count':len(rows),'digest':hashlib.sha256(repr(sorted(rows,key=repr)).encode()).hexdigest()}
- assert c.execute('pragma integrity_check').fetchone()[0]=='ok'; assert c.execute('pragma foreign_key_check').fetchall()==[]; c.close(); return result
-with sqlite3.connect(source) as conn: conn.execute('DELETE FROM embeddings')
-invoke('embed','--db',source,'--model','hash-ngram')
-initial=sha(source); output={}
-for scope in (None,'shelest'):
- name=scope or 'full'; bundle=root/(name+'.db'); dest=root/('restored-'+name+'.db')
- args=['bundle','export','--source',source,'--target',bundle]
- if scope: args+=['--scope',scope]
- invoke(*args); invoke('bundle','validate','--db',bundle); invoke('bundle','import','--db',bundle,'--target',dest)
- a=inventory(bundle); b=inventory(dest); assert a==b
- output[name]={'inventory':a,'roundtrip_equal':True,'queries':{}}
- if not scope:
-  src_inventory=inventory(source)
-  for table in ('sources','source_versions','chunks','entities','embeddings'):
-   assert src_inventory[table]==a[table],table
- else:
-  assert t['SENTINEL'].encode() not in bundle.read_bytes() and t['SENTINEL'].encode() not in dest.read_bytes()
-  assert t['SENTINEL'] not in bundle.with_suffix('.manifest.json').read_text()
- for query in ['медитация','kite']:
-  result=json.loads(invoke('search',query,'--db',dest,'--json')); assert result
-  output[name]['queries'][query]=len(result)
+invoke('ingest','--vault',vault,'--db',source); invoke('embed','--db',source,'--model','hash-ngram')
+with sqlite3.connect(source) as conn:
+ assert conn.execute('pragma integrity_check').fetchone()[0]=='ok'; assert conn.execute('pragma foreign_key_check').fetchall()==[]
+initial=sha(source); output={'queries':{}}
+for query in ['медитация','kite']:
+ result=json.loads(invoke('search',query,'--db',source,'--json')); assert result
+ output['queries'][query]=len(result)
 assert sha(source)==initial
 async def mcpcheck():
- db=root/'restored-shelest.db'; before=sha(db); results=[]
- params=StdioServerParameters(command=str(cli),args=['mcp','--db',str(db)])
+ before=sha(source); results=[]
+ params=StdioServerParameters(command=str(cli),args=['mcp','--db',str(source)])
  async with stdio_client(params) as (read,write):
   async with ClientSession(read,write) as sess:
    init=await sess.initialize(); listing=await sess.list_tools(); assert [x.name for x in listing.tools]==['evidence_bundle']
@@ -56,7 +42,7 @@ async def mcpcheck():
     for hit in data['hits']: assert 'path' in hit and 'line_start' in hit and 'date_basis' in hit
     results.append({'query':query,'hit_count':len(data['hits']),'provenance_checked':True})
    r=await sess.call_tool('remember',{'text':'must not write'}); assert r.is_error
- assert sha(db)==before
+ assert sha(source)==before
  return {'queries':results,'mutation_rejected':True,'db_unchanged':True}
 output['mcp']=asyncio.run(mcpcheck()); output['source_unchanged']=sha(source)==initial
 # Check built artifacts, not merely git tracked inventory.
@@ -92,4 +78,4 @@ invoke('health','--help'); ledger_db=root/'ledger.db'
 invoke('ledger','--ledger',ledger_db,'health'); assert invoke('ledger','--ledger',ledger_db,'nudge')==''
 output['box_surface']={'skills':list(hermes_install.SKILLS),'memory_page':True,'health_cli':True,'nudge_empty':True}
 out=pathlib.Path(options.output); out.parent.mkdir(parents=True,exist_ok=True); out.write_text(json.dumps(output,ensure_ascii=False,indent=2))
-print(json.dumps({'full_scoped_cli_roundtrip':True,'source_unchanged':True,'mcp':output['mcp'],'package_inventory_checked':True,'golden_rows':rows},ensure_ascii=False,indent=2))
+print(json.dumps({'cli_ingest_search':True,'source_unchanged':True,'mcp':output['mcp'],'package_inventory_checked':True,'golden_rows':rows},ensure_ascii=False,indent=2))

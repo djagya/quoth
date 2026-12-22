@@ -41,13 +41,11 @@ def accepted_claims(ledger, *, past: bool = False) -> list[dict]:
     """Accepted current claims of a ledger file: what prefetch may inject (read-only). With
     `past`, also the values they replaced (`ledger.core.history`), marked `historical` with
     the date memory stopped holding them: what a past-intent turn may inject."""
-    from ..ledger.core import history
+    from ..ledger.core import accepted_current, history
     resolver = Resolver.open(ledger)
     try:
         out = [{"id": r["id"], "text": r["text"], "subject_key": r["subject_key"], "kind": r["kind"]}
-               for r in resolver.conn.execute(
-                   "SELECT id, text, subject_key, kind FROM claims WHERE review_status = 'accepted'"
-                   " AND valid_to IS NULL AND superseded_by IS NULL ORDER BY id")]
+               for r in accepted_current(resolver.conn)]
         if past:
             values = history(resolver.conn, [c["id"] for c in out])
             out += [{"id": p["id"], "text": p["text"], "subject_key": p["subject_key"], "kind": p["kind"],

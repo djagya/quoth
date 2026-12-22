@@ -1,7 +1,7 @@
 """`eval convert --from private-v2`: the private gate runner's rows as an eval set v2.
 
 Synthetic rows only: the runner's format is `{id, question, expected_paths}` plus optional
-`kind`, `lang`, `origin`, `asked_at` (docs/FRESHNESS.md#the-private-gate-runner).
+`kind`, `lang`, `origin`, `asked_at` (the retired runner; docs/EVAL.md#eval-sets-v1-and-v2).
 """
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from quoth import nightly
 from quoth.evals import load_set
 from quoth.evals.cli import main as eval_main
 from quoth.evals.convert import ConvertError, convert, from_private_v2
-from quoth.evals.gate import gate_rows
+from quoth.evals.format import vault_paths
 
 ROWS = [
     {'id': 'p1', 'question': 'Which bell rings twice?', 'expected_paths': ['MISC/Bell.md'], 'kind': 'ordinary'},
@@ -70,7 +70,7 @@ def test_convert_cli_writes_a_private_v2_set_the_suite_gate_accepts(tmp_path, ca
     assert evalset.manifest['source']['format'] == 'private-v2'
     assert out.stat().st_mode & 0o777 == 0o600
     # The gate sees the same rows the runner judged: p1 and p2 with their paths.
-    judged = {r['id']: r['expected_paths'] for r in gate_rows(evalset) if r['expected_paths']}
+    judged = {r['id']: vault_paths(r) for r in evalset.rows if vault_paths(r)}
     assert judged == {'p1': ['MISC/Bell.md'], 'p2': ['HOME/Bike.md', 'HOME/Shed.md']}
     suite = tmp_path / 'suite.json'
     suite.write_text(json.dumps({'schema': 'quoth-evalsuite/v1', 'name': 'personal', 'fixture': 'private',

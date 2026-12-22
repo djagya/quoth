@@ -1,7 +1,8 @@
 """quoth.evals: eval set v1, converters, the prefetch harness on the public fixture,
-receipts (no text), compare, online readout and gate-metric parity."""
+receipts (no text), compare, online readout and parity with the v0.11.0 path metrics."""
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 
@@ -140,6 +141,19 @@ def test_convert_cli_writes_set_and_manifest_and_checks_package(tmp_path, capsys
     with pytest.raises(ConvertError):
         convert("golden-v3", src, tmp_path / "again.jsonl")
     assert cli_main(["eval", "convert", "--from", "golden-v3", str(src), str(tmp_path / "x.jsonl")]) == 2
+
+
+def test_convert_golden_v3_records_the_source_hash_and_refuses_a_broken_row(tmp_path):
+    src = tmp_path / "golden-v3.jsonl"
+    src.write_text("".join(json.dumps(r) + "\n" for r in V3))
+    expected = hashlib.sha256(src.read_bytes()).hexdigest()
+    out = tmp_path / "out.jsonl"
+    convert("golden-v3", src, out)
+    assert load_set(out).manifest["source"]["sha256"] == expected
+    broken = [{k: v for k, v in V3[0].items() if k != "origin"}]
+    src.write_text("".join(json.dumps(r) + "\n" for r in broken))
+    with pytest.raises(ConvertError, match="not a golden-v3 row"):
+        convert("golden-v3", src, tmp_path / "broken.jsonl")
 
 
 def test_convert_ledger_updates_writes_rows_and_seed(tmp_path):
@@ -376,7 +390,17 @@ def test_compare_is_data_driven():
     assert Receipt(a).status == "ok"
 
 
-# ------------------------------------------------------------------ parity with the gate metrics
+# ------------------------------------------------------------------ parity with the v0.11.0 path metrics
+
+def one_per_note(hits, k=10):
+    """The serving pool's per-note cap (1 hit per note before any repeat, from a 4k-deep
+    dense list), the one deliberate change to the frozen ranking since v0.11.0."""
+    seen, first, rest = set(), [], []
+    for h in hits:
+        (rest if h["path"] in seen else first).append(h)
+        seen.add(h["path"])
+    return (first + rest)[:k]
+
 
 def _gate_metrics(db, evalset, monkeypatch):
     """The v0.11.0 gate's path: dense search -> evidence_bundle(k=10) -> path metrics (frozen),
@@ -390,7 +414,6 @@ def _gate_metrics(db, evalset, monkeypatch):
     embedder = get_embedder("hash-ngram")
     conn = connect_read_only(db)
     try:
-        from test_gate_parity import one_per_note
         bundles = [evidence_bundle(one_per_note(search(conn, r["question"], k=40, retriever="dense",
                                                        model="hash-ngram", embedder=embedder)), k=10)["hits"]
                    for r in evalset.rows]
@@ -490,15 +513,17 @@ def test_online_counts_probable_misses_per_session(tmp_path):
     assert cli_main(["eval", "online", "--log", str(tmp_path), "--days", "7"]) == 0
 
 
-def test_shipped_golden_fixture_is_synthetic():
+def test_shipped_golden_fixture_is_synthetic(tmp_path):
     # eval/golden.jsonl is the SYNTHETIC golden-v1 fixture aligned with tests/conftest.py (the
     # real sets are private and stay on the host); converted, it is a valid eval set v1.
-    from quoth.evals.convert import convert_in_memory, read_jsonl
-    rows = read_jsonl(REPO / "eval" / "golden.jsonl")
+    rows = [json.loads(x) for x in (REPO / "eval" / "golden.jsonl").read_text(encoding="utf-8").splitlines() if x]
     assert rows and all(r["id"].startswith("s") for r in rows)
     assert all(r["expected_paths"] == [] for r in rows if r["kind"] == "adversarial")
     assert {r["lang"] for r in rows} == {"en", "ru"}
-    evalset = convert_in_memory("golden-v1", REPO / "eval" / "golden.jsonl")
+    out = tmp_path / "golden.evalset.jsonl"
+    convert("golden-v1", REPO / "eval" / "golden.jsonl", out)
+    assert validate(out) == []
+    evalset = load_set(out)
     assert [to_golden_v1(r) for r in evalset.rows] == rows
     assert evalset.manifest["source"]["format"] == "golden-v1"
 
