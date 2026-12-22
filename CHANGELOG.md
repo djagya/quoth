@@ -3,7 +3,7 @@
 Notable changes, newest first. Versions follow `version` in `pyproject.toml`; releases are
 the `v*` tags.
 
-## Unreleased
+## 0.21.0
 
 ### Upgrade
 
@@ -19,7 +19,8 @@ the `v*` tags.
   stored pending, never auto-added.
 - **One message, however many rows Hermes keeps.** A message is its timestamp and the owner's words: the copies a
   compaction kept or carried (a row Hermes hid included) share history, `cited_by`, an approval's cap and
-  `undo`, and `owner_messages` lists the message once. A compaction carrier now yields the turn it holds; a carrier with two end markers yields nothing.
+  `undo`, and `owner_messages` lists the message once. A compaction carrier now yields the turn
+  it holds; a carrier with two end markers yields nothing. Hermes's own todo list is never the owner's words.
 - **A memory with no stated day says when it was noted.** The core and recall read "said on D" for the owner's
   words and "noted on D" for the assistant's inferences and imports; a stated day still reads "since D".
 
@@ -39,6 +40,14 @@ the `v*` tags.
   replaced by `POST /memory/ask`.
 - The page shows its own version even when the sidecar is down or busy.
 - A blank request line now gets the 400 page with the strict headers, like every other malformed line.
+
+### Hermes plugin
+
+- **A changed core reaches open chats.** The plugin fetches the core at every prompt build, and after a core
+  change it runs Hermes's `sessions refresh-prompts`, so an open chat rebuilds its prompt once. The memory tools are
+  there whenever quoth is configured, also when the sidecar starts after the gateway.
+- **`evidence_bundle` fills with word matches only through a rare word.** `/quoth recall` is an evidence dry run.
+- **Health:** a core FAIL row, a backlog WARN and a plugin/sidecar version check.
 
 ### MCP
 
@@ -66,7 +75,8 @@ the `v*` tags.
 
 ### Removed
 
-- **`quoth ledger expire`.**
+- **Breaking (CLI): `quoth ledger expire`** and **`quoth eval online --since/--until/--max-turns`** with the late-tail
+  report.
 - The nightly's stdio probe (`stdio_probe`, `probe_env`, `probe_payload`, `tool_error_class`):
   `nightly.py` no longer imports `mcp.client`, and the receipt's `self_check` says
   `in_process` where it said `stdio`.
