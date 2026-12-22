@@ -389,7 +389,7 @@
   }
   function coreBanner(parent, out) {
     if (out.live_differs) message(parent, 'A newer core is ready' + (out.live ? ' (' + plural(out.live.claim_ids.length, 'memory', 'memories') + ')' : '') +
-      '. The assistant gets it at the next publish: after your next review, or with tonight\'s pick.');
+      '. The assistant gets it at the next publish: after a review that changes a memory, or with tonight\'s pick.');
   }
   function assistantKnows(grid, totalsResult, coreResult, sideResult) {
     const card = section(grid, 'What the assistant knows', 'quoth-card');
