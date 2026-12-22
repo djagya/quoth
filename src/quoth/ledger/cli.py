@@ -8,13 +8,14 @@ from __future__ import annotations
 
 import argparse
 import json
+import sqlite3
 import sys
 from pathlib import Path
 
 from .. import paths
 from . import core
 from .authored import StateDbVerifier, message_copies, message_time
-from .compile import CORE_BUDGET, compile_core, core_freshness, publish_core
+from .compile import CORE_BUDGET, compile_core, publish_core, publish_stale
 
 EXIT_REFUSED = 3
 
@@ -37,8 +38,6 @@ def nudge_line(health: dict) -> str:
 
 def _nudge(ledger_path: str) -> int:
     """Read-only (mode=ro + query_only): the cron never creates, migrates or writes the ledger."""
-    import sqlite3
-
     from ..control.memory import connect_ro
     path = Path(ledger_path)
     if not path.is_file():
@@ -59,14 +58,14 @@ def _nudge(ledger_path: str) -> int:
 
 
 def _decided(conn, ledger_path: Path, result: dict) -> int:
-    """Print a decision, then publish the core again when it changed one published beside the ledger (`core/`,
-    where the sidecar's run script keeps it), at the budget it was published at."""
+    """Print a decision, then publish the core again when one published beside the ledger (`core/`, where the
+    sidecar's run script keeps it) no longer matches it, at the budget it was published at."""
     _print(result)
     core_dir = Path(ledger_path).parent / "core"
-    if (core_dir / "core.json").exists() and core_freshness(conn, core_dir)["status"] != "green":
+    if (core_dir / "core.md").exists() or (core_dir / "core.json").exists():
         try:
-            publish_core(conn, core_dir, None)
-        except OSError as exc:  # the decision stands
+            publish_stale(conn, core_dir)
+        except (OSError, sqlite3.Error) as exc:  # the decision stands
             print(json.dumps({"error": "core_publish_failed", "reason": type(exc).__name__}), file=sys.stderr)
             return 1
     return 0

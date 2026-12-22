@@ -68,9 +68,9 @@ def compile_core(conn, budget_chars: int = CORE_BUDGET, headroom: float = 0.2, *
     """Return {text, claim_ids, dropped_ids, chars, limit, budget}; fills to budget*(1-headroom).
 
     `picked` defaults to the stored picks (`picks`). Reviewed corrections go in first, then the
-    picked claims in pick order (only those still accepted and current; an edited or replaced pick
-    goes in as its successor when the owner reviewed that), or without picks the other reviewed
-    claims by (kind, id). A claim that does not fit is dropped (`dropped_ids`). Lines are grouped by kind.
+    picked claims in pick order (one no longer current goes in as the reviewed value its subject
+    has now, if any), or without picks the other reviewed claims by (kind, id). A claim that does
+    not fit is dropped (`dropped_ids`). Lines are grouped by kind.
     """
     if budget_chars <= 0 or not 0 <= headroom < 1:
         raise ValueError("invalid core budget")
@@ -83,21 +83,13 @@ def compile_core(conn, budget_chars: int = CORE_BUDGET, headroom: float = 0.2, *
     if picked is None:  # before the first pick: every reviewed claim
         rest = [r for r in reviewed if not _always(r)]
     else:
-        # An edited or replaced pick stays picked through its reviewed successor; an unreviewed replacement waits for
-        # the next pick. A pick the owner dropped leads to its subject's newest reviewed value.
-        after = {c["id"]: c["superseded_by"] for c in claims(conn)}
-        for (claim_id,) in conn.execute("SELECT id FROM claims WHERE review_status = 'rejected'").fetchall():
-            if claim_id in picked:
-                subject = _subject(_graph(conn, claim_id), claim_id)
-                after[claim_id] = next((r["id"] for r in reversed(subject)
-                                        if r["id"] in rows and _reviewed(rows[r["id"]])), None)
-        reviewed_ids = {i for (i,) in conn.execute("SELECT id FROM claims WHERE reviewed_at IS NOT NULL")}
-        current = []
+        # A pick that is no longer current, whatever ended it, gives its place to the reviewed value its subject has
+        # now; an unreviewed one waits for the next pick.
+        graph, places = _graph(conn), []
         for claim_id in picked:
-            while after.get(claim_id) in reviewed_ids:
-                claim_id = after[claim_id]
-            current.append(claim_id)
-        rest = [rows[i] for i in dict.fromkeys(current) if i in rows and not _always(rows[i])]
+            places += [claim_id] if claim_id in rows else [r["id"] for r in reversed(_subject(graph, claim_id))
+                                                           if r["id"] in rows and _reviewed(rows[r["id"]])][:1]
+        rest = [rows[i] for i in dict.fromkeys(places) if not _always(rows[i])]
     chosen: dict[str, list] = {}
     dropped = []
     length = len(HEADER)
@@ -217,25 +209,27 @@ def published_core(core_dir: str | Path | None) -> dict | None:
 
 def core_freshness(conn, core_dir: str | Path, budget_chars: int | None = None,
                    headroom: float = 0.2) -> dict:
-    """Whether the published core (`core.json` in `core_dir`) still matches the ledger.
+    """Whether the published core (`core.md` and its manifest `core.json` in `core_dir`) still matches the ledger.
 
     Compiles in memory (writes nothing) at `budget_chars` (default: the published manifest's
     budget, else CORE_BUDGET). The compiled text holds nothing that varies with the clock (the
-    dates are the claims' own), so the published core is current exactly when it has the same
-    sha256. `missing` counts the claims the core would carry now that the published core does
-    not, `extra` those it carries that it would no longer carry; both are for display (a change
-    of date, header or budget alone shows 0 and 0 and is still stale). Counts only, never claim text.
+    dates are the claims' own), so the published core is current exactly when `core.md` is that
+    text and `core.json` names its sha256 (a publish cut short can leave one of them behind).
+    `missing` counts the claims the core would carry now that the published core does not, `extra`
+    those it carries that it would no longer carry; both are for display (a change of date, header
+    or budget alone shows 0 and 0 and is still stale). Counts only, never claim text.
 
-    `status` is red with `reason` `core_stale` when the sha256 differs, `core_unpublished`
+    `status` is red with `reason` `core_stale` when either differs, `core_unpublished`
     when nothing is published while the core would carry claims, `core_unreadable` when
-    `core.json` cannot be read.
+    one of the two files is missing or cannot be read.
     """
     manifest_path = Path(core_dir) / "core.json"
     out = {"status": "green", "reason": None, "published_sha": None, "missing": 0, "extra": 0,
            "compiled_at": None}
     manifest = None
-    if manifest_path.exists():
+    if manifest_path.exists() or (Path(core_dir) / "core.md").exists():
         try:
+            served = published_core(core_dir)["text"]
             manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
             published_ids = {int(i) for i in manifest["claim_ids"]}
         except (OSError, ValueError, KeyError, TypeError):
@@ -249,7 +243,8 @@ def core_freshness(conn, core_dir: str | Path, budget_chars: int | None = None,
         return out
     out.update(published_sha=manifest.get("sha256"), compiled_at=manifest.get("compiled_at"),
                missing=len(now_ids - published_ids), extra=len(published_ids - now_ids))
-    if hashlib.sha256(compiled["text"].encode("utf-8")).hexdigest() != manifest.get("sha256"):
+    digest = hashlib.sha256(compiled["text"].encode("utf-8")).hexdigest()
+    if served != compiled["text"] or manifest.get("sha256") != digest:
         out.update(status="red", reason="core_stale")
     return out
 
@@ -269,10 +264,19 @@ def _replace(path: Path, write) -> None:
         os.close(fd)
 
 
+def publish_stale(conn, out_dir: str | Path, budget_chars: int | None = None) -> dict | None:
+    """After anything that may change accepted memory: publish the core when the published one no longer
+    matches the ledger (`core_freshness`), and return its manifest; else None. No caller guesses which decision does."""
+    if core_freshness(conn, out_dir, budget_chars)["status"] == "green":
+        return None
+    return publish_core(conn, out_dir, budget_chars)
+
+
 def publish_core(conn, out_dir: str | Path, budget_chars: int | None = CORE_BUDGET, headroom: float = 0.2) -> dict:
     """Write the compiled core as `core-<sha>` files and repoint core.md/core.json, each replaced whole: a write cut
-    short leaves the core that was published, and blocks no later one. `budget_chars` None keeps the budget of
-    the core published there."""
+    short leaves a whole core, and blocks no later one. The version is recorded first: when the ledger cannot be
+    written the published core stays stale, so the next decision tries again. `budget_chars` None keeps the budget
+    of the core published there."""
     out = Path(out_dir)
     if budget_chars is None:
         try:
@@ -288,6 +292,10 @@ def publish_core(conn, out_dir: str | Path, budget_chars: int | None = CORE_BUDG
                 "claim_ids": compiled["claim_ids"], "dropped_ids": compiled["dropped_ids"],
                 "chars": compiled["chars"], "limit": compiled["limit"], "budget": budget_chars,
                 "compiled_at": _now()}
+    with _tx(conn):
+        conn.execute("INSERT OR IGNORE INTO core_versions(sha256, content, claim_ids, budget)"
+                     " VALUES (?,?,?,?)", (digest, compiled["text"],
+                                           json.dumps(compiled["claim_ids"]), budget_chars))
     md, js = out / (stem + ".md"), out / (stem + ".json")
     for path, payload in ((md, data), (js, (json.dumps(manifest, indent=2, sort_keys=True) + "\n").encode())):
         def write(temporary, payload=payload):
@@ -298,8 +306,4 @@ def publish_core(conn, out_dir: str | Path, budget_chars: int | None = CORE_BUDG
         _replace(path, write)
     for path in (md, js):
         _replace(out / ("core" + path.suffix), lambda temporary, path=path: temporary.symlink_to(path.name))
-    with _tx(conn):
-        conn.execute("INSERT OR IGNORE INTO core_versions(sha256, content, claim_ids, budget)"
-                     " VALUES (?,?,?,?)", (digest, compiled["text"],
-                                           json.dumps(compiled["claim_ids"]), budget_chars))
     return {**manifest, "path": str(out / "core.md")}

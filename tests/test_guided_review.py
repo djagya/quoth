@@ -558,7 +558,6 @@ def test_guided_round_shares_one_batch_and_undo_reverts_it(provider, served, sta
     say(state_db, "undo")
     out = _call(provider, "review_claims", action="undo", approval_quote="undo")
     assert out["ok"] and out["batch"] == locator and not out["errors"] and len(out["results"]) == 4
-    assert out["core_stale"] is True  # accepts were reverted: the published core needs a recompile
     assert _call(provider, "review_claims", action="summary")["presort"] == {"accept": 4}
     assert _call(provider, "review_claims", action="undo", approval_quote="undo")["error"] == "nothing_to_undo"
     provider._context = "cron"
@@ -629,7 +628,7 @@ def test_bucket_apply_needs_the_digest_stamp_and_undo_covers_it(provider, served
     assistant_replies(state_db)
     say(state_db, "undo")
     undone = _call(provider, "review_claims", action="undo", approval_quote="undo")
-    assert sorted(r["id"] for r in undone["results"]) == [dup1, late] and undone["core_stale"] is False
+    assert sorted(r["id"] for r in undone["results"]) == [dup1, late]
     assert _call(provider, "review_claims", action="summary")["presort"] == {
         "accept": 1, "covered": 1, "duplicate": 2, "keep": 1}
 

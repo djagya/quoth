@@ -22,11 +22,11 @@ def _reviewed(conn, text, kind="taste", **kw):
     return cid
 
 
-def _auto(conn, text, kind="taste", key=None, valid_from="2026-09-01"):
+def _auto(conn, text, kind="taste", key=None, valid_from="2026-09-01", **kw):
     """Added from the owner's verified words, not reviewed yet."""
     out = core.propose(conn, text=text, kind=kind, origin="owner_statement", proposer="t",
                        evidence_quote=text, evidence_locator=f"hermes:tg1:{text}",
-                       verifier=lambda loc, q: True, subject_key=key, valid_from=valid_from, auto=True, now=T0)
+                       verifier=lambda loc, q: True, subject_key=key, valid_from=valid_from, auto=True, now=T0, **kw)
     assert out["auto_accepted"]
     return out["claim"]["id"]
 
@@ -137,79 +137,86 @@ def test_an_unreviewed_replacement_of_a_pick_waits_for_the_next_pick(ledger):
     assert "- Lives in Brask. (since 2026-09-15) [unreviewed]" in _lines(out["text"])
 
 
-def test_a_reviewed_replacement_of_a_pick_takes_its_place(ledger):
-    old = _auto(ledger, "Lives in Quendorf.", "identity", key="city")
-    _pick(ledger, [old])
-    new = core.propose(ledger, text="Lives in Brask.", kind="identity", origin="assistant_proposal",
-                       proposer="t", subject_key="city", valid_from="2026-09-15", now=T0)["claim"]["id"]
-    core.accept(ledger, new, now=T0)  # the owner reviewed this value: it takes the old pick's place
-    assert compile_core(ledger)["claim_ids"] == [new]
+# A picked value that is no longer current gives its place to the reviewed value its subject has now. Each case is a list of
+# steps on named values, all of one subject unless said: "add" (auto-added, unreviewed) and "new" (proposed and reviewed)
+# with a date, "ok", "drop", "forget", "pick", "edit" (the reviewed new wording's name), "undo" (of an "ok", "edit" or
+# "drop" by its value's name), and "core": the values the core then holds.
+PLACES = {
+    "a reviewed replacement": [
+        ("add", "old", "2026-09-01"), ("pick", "old"), ("new", "new", "2026-09-15"), ("core", "new")],
+    "dropped after its reviewed replacement": [
+        ("add", "old", "2026-09-01"), ("pick", "old"), ("add", "new", "2026-09-15"), ("ok", "new"), ("drop", "old"),
+        ("core", "new")],
+    "dropped after two reviewed replacements": [
+        ("add", "old", "2026-09-01"), ("pick", "old"), ("add", "mid", "2026-09-15"), ("add", "new", "2026-09-16"),
+        ("ok", "mid"), ("ok", "new"), ("drop", "old"), ("core", "new")],
+    "replaced by an unreviewed value, then by a reviewed one": [
+        ("add", "old", "2026-09-01"), ("pick", "old"), ("add", "mid", "2026-09-10"), ("core",),
+        ("new", "new", "2026-09-15"), ("core", "new")],
+    "replaced by an unreviewed value the owner then edits": [
+        ("add", "old", "2026-09-01"), ("pick", "old"), ("add", "mid", "2026-09-10"), ("core",),
+        ("edit", "mid", "new"), ("core", "new")],
+    "corrected by a value dated before it, then dropped": [
+        ("add", "old", "2026-09-01"), ("pick", "old"), ("new", "fix", "2026-03-01", {"supersedes": "old"}), ("core", "fix"),
+        ("drop", "old"), ("core", "fix")],
+    "corrected by a value dated before it, which is then forgotten": [
+        ("add", "old", "2026-09-01"), ("pick", "old"), ("new", "fix", "2026-03-01", {"supersedes": "old"}), ("core", "fix"),
+        ("forget", "fix"), ("core", "old")],
+    "dropped, and the reviewed value before it is current again": [
+        ("add", "first", "2026-08-01"), ("add", "old", "2026-09-01"), ("pick", "old"), ("ok", "first"), ("drop", "old"),
+        ("core", "first")],
+    "dropped, and only unreviewed values are left": [
+        ("add", "first", "2026-08-01"), ("add", "old", "2026-09-01"), ("pick", "old"), ("drop", "old"), ("core",),
+        ("add", "new", "2026-09-15"), ("core",)],
+    "dropped, and then unreviewed history is added": [
+        ("add", "old", "2026-09-01"), ("pick", "old"), ("add", "new", "2026-09-15"), ("ok", "new"), ("drop", "old"),
+        ("add", "mid", "2026-09-10"), ("core", "new")],
+    "its edit undone, then edited again": [
+        ("add", "first", "2026-09-01"), ("edit", "first", "edit"), ("pick", "edit"), ("core", "edit"), ("undo", "edit"),
+        ("core",), ("edit", "first", "again"), ("core", "again")],
+    "its ok undone, then dropped, then the drop undone": [
+        ("new", "first", "2026-08-01"), ("new", "old", "2026-09-01"), ("pick", "old"), ("undo", "old"), ("core", "first"),
+        ("drop", "old"), ("core", "first"), ("undo", "old"), ("core", "first")],
+    "it linked two subjects, one of them reviewed": [
+        ("add", "job", "2026-08-01", {"subject_key": "job"}), ("add", "old", "2026-09-01", {"supersedes": "job"}),
+        ("pick", "old"), ("add", "new", "2026-09-15"), ("ok", "new"), ("drop", "old"), ("core", "new")],
+    "it linked two subjects, both reviewed": [
+        ("add", "job", "2026-08-01", {"subject_key": "job"}), ("add", "old", "2026-09-01", {"supersedes": "job"}),
+        ("pick", "old"), ("add", "new", "2026-09-15"), ("ok", "new"), ("drop", "old"), ("ok", "job"), ("core", "new")],
+}
 
 
-@pytest.mark.parametrize("texts", [["Lives in Brask."], ["Lives in Velm.", "Lives in Brask."]])
-def test_dropping_an_earlier_picked_value_keeps_the_reviewed_one_that_replaced_it(ledger, texts):
-    old = _auto(ledger, "Lives in Quendorf.", "identity", key="city")
-    _pick(ledger, [old])
-    new = [_auto(ledger, t, "identity", key="city", valid_from=f"2026-09-{15 + n}") for n, t in enumerate(texts)]
-    for claim_id in new:
-        core.accept(ledger, claim_id, now=T0)
-    core.reject(ledger, old)  # "ok, drop 1" of a round that showed them all
-    assert compile_core(ledger)["claim_ids"] == new[-1:]
-
-
-def test_a_correction_dated_before_the_dropped_pick_it_names_stays_in_the_core(ledger):
-    old = _auto(ledger, "Lives in Quendorf.", "identity", key="city")
-    _pick(ledger, [old])
-    new = core.propose(ledger, text="Lives in Brask.", kind="identity", origin="assistant_proposal", proposer="t",
-                       supersedes=old, valid_from="2026-03-01", now=T0)["claim"]["id"]
-    core.accept(ledger, new, now=T0)
-    core.reject(ledger, old)
-    assert compile_core(ledger)["claim_ids"] == [new]
-
-
-def test_a_reviewed_value_current_again_takes_the_place_of_the_dropped_pick(ledger):
-    first = _auto(ledger, "Lives in Velm.", "identity", key="city", valid_from="2026-08-01")
-    wrong = _auto(ledger, "Lives in Quendorf.", "identity", key="city")
-    _pick(ledger, [wrong])
-    core.accept(ledger, first, now=T0)  # "ok, drop 2" of a round that showed both
-    core.reject(ledger, wrong)
-    assert compile_core(ledger)["claim_ids"] == [first]
-
-
-@pytest.mark.parametrize("reviewed", [False, True])
-def test_a_dropped_pick_that_linked_two_subjects_leads_to_the_newest_reviewed_value(ledger, reviewed):
-    job = _auto(ledger, "Works at Ember.", "identity", key="job", valid_from="2026-08-01")
-    out = core.propose(ledger, text="Lives in Quendorf.", kind="identity", origin="owner_statement", proposer="t",
-                       evidence_quote="Lives in Quendorf.", evidence_locator="hermes:tg1:9", verifier=lambda loc, q: True,
-                       subject_key="city", supersedes=job, valid_from="2026-09-01", auto=True, now=T0)
-    linked = out["claim"]["id"]
-    _pick(ledger, [linked])
-    new = _auto(ledger, "Lives in Brask.", "identity", key="city", valid_from="2026-09-15")
-    core.accept(ledger, new, now=T0)
-    core.reject(ledger, linked)
-    if reviewed:
-        core.accept(ledger, job, now=T0)
-    assert compile_core(ledger)["claim_ids"] == [new]
-
-
-def test_history_added_after_the_drop_does_not_push_the_reviewed_value_out(ledger):
-    old = _auto(ledger, "Lives in Quendorf.", "identity", key="city")
-    _pick(ledger, [old])
-    new = _auto(ledger, "Lives in Brask.", "identity", key="city", valid_from="2026-09-15")
-    core.accept(ledger, new, now=T0)
-    core.reject(ledger, old)
-    _auto(ledger, "Lives in Velm.", "identity", key="city", valid_from="2026-09-10")
-    assert compile_core(ledger)["claim_ids"] == [new]
-
-
-def test_a_picked_edit_undone_and_edited_again_leads_to_the_new_edit(ledger):
-    first = _auto(ledger, "Lives in Quendorf.", "identity", key="city")
-    edit = core.edit(ledger, first, text="Lives in Quendorf, near the lake.", batch="hermes:tg1:5")["id"]
-    _pick(ledger, [edit])
-    core.undo_batch(ledger, "hermes:tg1:5")
-    assert core.get(ledger, edit)["review_status"] == "rejected" and compile_core(ledger)["claim_ids"] == []
-    again = core.edit(ledger, first, text="Lives in Quendorf, by the park.")["id"]
-    assert compile_core(ledger)["claim_ids"] == [again]
+@pytest.mark.parametrize("steps", PLACES.values(), ids=PLACES)
+def test_the_place_of_a_pick_no_longer_current_goes_to_its_subjects_reviewed_value(ledger, steps):
+    ids, batches = {}, {}
+    for n, (op, *args) in enumerate(steps):
+        name = args[0] if args else None
+        if op in ("ok", "drop", "edit", "new"):  # what a later "undo" of this value takes back
+            batches[args[-1] if op == "edit" else name] = batch = f"hermes:tg1:{n}"
+        if op in ("add", "new"):
+            link = {"subject_key": "city", **(args[2] if len(args) > 2 else {})}
+            if "supersedes" in link:
+                link["supersedes"] = ids[link["supersedes"]]
+            if op == "add":
+                ids[name] = _auto(ledger, f"Fact {name}.", "identity", link.pop("subject_key"), args[1], **link)
+            else:
+                ids[name] = core.propose(ledger, text=f"Fact {name}.", kind="identity", origin="assistant_proposal",
+                                         proposer="t", valid_from=args[1], now=T0, **link)["claim"]["id"]
+                core.accept(ledger, ids[name], now=T0, batch=batch)
+        elif op == "ok":
+            core.accept(ledger, ids[name], now=T0, batch=batch)
+        elif op == "drop":
+            core.reject(ledger, ids[name], batch=batch)
+        elif op == "forget":
+            core.forget(ledger, ids[name], "no longer true")
+        elif op == "edit":
+            ids[args[1]] = core.edit(ledger, ids[name], text=f"Fact {args[1]}.", batch=batch)["id"]
+        elif op == "undo":
+            core.undo_batch(ledger, batches[name])
+        elif op == "pick":
+            _pick(ledger, [ids[name]])
+        else:
+            assert op == "core" and compile_core(ledger)["claim_ids"] == [ids[a] for a in args], (n, ids)
 
 
 def test_a_picked_value_dropped_before_the_upgrade_still_leads_to_the_one_that_replaced_it(tmp_path):
@@ -226,16 +233,6 @@ def test_a_picked_value_dropped_before_the_upgrade_still_leads_to_the_one_that_r
     conn = core.open_ledger(tmp_path / "ledger.db")
     assert compile_core(conn)["claim_ids"] == [new]
     conn.close()
-
-
-def test_dropping_a_picked_value_brings_no_unreviewed_one_in(ledger):
-    first = _auto(ledger, "Lives in Velm.", "identity", key="city", valid_from="2026-08-01")
-    old = _auto(ledger, "Lives in Quendorf.", "identity", key="city")
-    _pick(ledger, [old])
-    core.reject(ledger, old)
-    assert core.get(ledger, first)["current"] and compile_core(ledger)["claim_ids"] == []
-    _auto(ledger, "Lives in Brask.", "identity", key="city", valid_from="2026-09-15")
-    assert compile_core(ledger)["claim_ids"] == []
 
 
 # ------------------------------------------------------------------ the pick and its input

@@ -391,7 +391,8 @@ questions are labelled and the two are measured again.
   names a note: the gate judges the hit's real cosine like any other, so a date-only question
   ("what did I write yesterday") ranks the day's page near the top of `evidence_bundle`, but
   prefetch injects it only when it clears the floor and gap. Relative dates use the process's
-  local clock and timezone, so export `TZ` (e.g. `Europe/Berlin`) for the sidecar. A day and
+  local clock and timezone, so set `TZ` (e.g. `Europe/Berlin`) in the environment of the whole
+  service, not in the sidecar's run script alone: `quoth ledger` commands publish the core too. A day and
   month without a year is the upcoming one if it is at most 31 days ahead, otherwise the latest
   past one. A bare `dd.mm` ("11.12") is a day and month, so some numbers that only look like
   dates are read as dates ("Ubuntu 22.04", "12.05 EUR", "в 10.05"); one-digit parts ("3.12",
@@ -496,7 +497,7 @@ Paths default under `$QUOTH_HOME`; the Hermes `state.db` under `$HERMES_HOME`.
 | `--state-db PATH` | `$HERMES_HOME/state.db` | Hermes chat history, read-only; `''` disables quote checks and owner-authored claims |
 | `--db PATH` | off | serving snapshot or pointer; omit to run without vault evidence. A pointer is watched and admitted in the background ([snapshot admission](#snapshot-admission)) |
 | `--snapshot-watch-interval S` | 5 | seconds between checks of the `--db` pointer |
-| `--core-dir DIR` | off | published core directory (`core.md`), republished after each review that changes accepted memory; health checks it is fresh (`core`); without it `/v1/core` compiles live |
+| `--core-dir DIR` | off | published core directory (`core.md`), published again at startup and after any proposal, pick or review decision that leaves it different from the ledger; health checks it is fresh (`core`); without it `/v1/core` compiles live |
 | `--vault DIR` | off | the live vault root, read-only: each hit says whether its note changed since indexing (`live`) |
 | `--retrieval hybrid\|dense` | `dense` | vault ranking ([vault retrieval](#vault-retrieval)) |
 | `--model NAME` | `bge-m3` | query embedder |
@@ -594,7 +595,7 @@ red with `ledger.reasons` `core_picks_behind` when a change to accepted memory m
 pick had read has waited more than 2 days for a new pick.
 
 With `--core-dir`, `core` says whether the published core still matches the ledger, and
-`core_publish` shows the last publish after a review:
+`core_publish` shows the last publish:
 
 ```json
 "core": {"status": "red", "published_sha": "<sha256>", "missing": 1, "extra": 0,
@@ -602,13 +603,13 @@ With `--core-dir`, `core` says whether the published core still matches the ledg
 "core_publish": {"at": "…", "published": "<sha256>", "claims": 12}
 ```
 
-The sidecar compiles the core in memory at the budget it serves and compares claim ids with
-the published `core.json` (docs/LEDGER.md, "Core freshness"): `missing` counts claims the
+The sidecar compiles the core in memory at the budget it serves and compares it with
+the published `core.md` and `core.json` (docs/LEDGER.md, "Core freshness"): `missing` counts claims the
 core would carry now and the published one does not, `extra` claims it serves that are no
 longer accepted. Counts only, never claim text. When they differ, `core.status` is red and
 `ledger.reasons` holds `core_stale`; with nothing published while accepted core claims exist
-it holds `core_unpublished`, and with an unreadable `core.json` `core_unreadable`. Each turns
-the overall `status` red (HTTP 200). A review that changes accepted memory republishes the
+it holds `core_unpublished`, and with one of the two files missing or unreadable `core_unreadable`. Each turns
+the overall `status` red (HTTP 200). The next proposal, pick or review decision republishes the
 core and clears it. Only an unavailable
 snapshot answers **503** (`"ok": false, "error": "unhealthy"` plus the same fields), so a
 monitor's status-code alarm means "cannot serve evidence"; a review backlog, or a rejected
@@ -789,7 +790,7 @@ elsewhere (the install ran inside the Hermes container), set `QUOTH_PREFIX_SOURC
 
 | Task | Command |
 |---|---|
-| publish the core after a review | automatic with `--core-dir`: the sidecar republishes after each review decision that changes accepted memory (`core` in the result, `core_publish` in health), and so does a `quoth ledger` decision when `core/` is beside the ledger. By hand, or when a result reports `core.error`: `quoth ledger compile-core --publish "$QUOTH_HOME/core"` (running chats pick it up on their next turn) |
+| publish the core after a review | automatic with `--core-dir`: the sidecar republishes after each decision that leaves the core different from the ledger (`core` in the result, `core_publish` in health), and so does a `quoth ledger` decision when `core/` is beside the ledger. By hand, or when a result reports `core.error`: `quoth ledger compile-core --publish "$QUOTH_HOME/core"` (running chats pick it up on their next turn) |
 | queue health | `quoth ledger health` (exit 1 when red) |
 | weekly reminder | `quoth ledger nudge` (one line when claims wait, nothing otherwise) |
 | import existing memory | `quoth ledger seed --file seed.jsonl`, then review |

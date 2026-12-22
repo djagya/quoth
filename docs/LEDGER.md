@@ -123,7 +123,7 @@ folded; any source), whatever their status:
   backfilled morning page saying again what a later chat said): still `noop_duplicate`, and the
   claim's dates, its review status and which value is current stay exactly as they were. One
   `restated` event on the claim records the earlier date, the proposal's `evidence_locator` and its
-  origin; the reply carries `restated` (that date), and the sidecar publishes the core again. It takes what an auto-add takes: an
+  origin; the reply carries `restated` (that date), and the core shows it. It takes what an auto-add takes: an
   `owner_statement`, or an `owner_note` whose quote was verified, and words, a quote and a source with
   no history but live values (below). Anything else (an inference, an import, an unverified note, a
   note of the explicit recall tier in the sidecar, the same or a later date, words the owner dropped
@@ -312,16 +312,15 @@ claim returns to memory, unreviewed); a claim an edit created is rejected and th
 reworded stands again. A batch holding a
 `forget` is refused (`not_undoable`); a claim the owner forgot or edited since
 is left alone (`changed_since`); a second undo finds `nothing_to_undo`; an undone message
-cannot approve again (`approval_spent`). When accepts, edits, reviews or dropped auto-added
-claims were reverted the reply says `core_stale: true`.
+cannot approve again (`approval_spent`).
 
-**The sidecar republishes the core.** With `--core-dir`, every review decision that changes
-accepted memory (`accept`, `edit`, `forget`, an `apply` that accepts, an `undo`
-with `core_stale`) ends with `publish_core` under the sidecar's ledger lock, at the budget
-`/v1/core` serves. The reply carries `core: {"published": <sha256>, "claims": <n>}`, or
-`core: {"error": "publish_failed", "reason": <exception class>}` when publishing failed; the
-decision stands either way. Rejects and reads publish nothing. Health shows the last attempt
-(`core_publish`). Without `--core-dir` the core is compiled live and nothing is published.
+**The sidecar republishes the core.** With `--core-dir`, the sidecar compares the published core with the ledger
+(see [Core freshness](#health)) when it starts and after every proposal, core pick, review decision and undo, and
+publishes it again when they differ, at the budget `/v1/core` serves. The reply then carries
+`core: {"published": <sha256>, "claims": <n>}`, or `core: {"error": "publish_failed", "reason": <exception class>}`
+when publishing failed: the decision stands, and the next one tries again. No `core` in the reply means the core did
+not change. Health shows the last attempt (`core_publish`). Without `--core-dir` the core is compiled live and
+nothing is published.
 
 ### Unreviewed memories in bulk
 
@@ -384,16 +383,13 @@ assistant's skills. A `consent` claim still waits for the owner's review and is 
 found by search.
 
 Picks are added one by one against the limit: a pick that does not fit is skipped
-(`dropped_ids`), and a later, shorter pick may still go in. A picked claim that the owner
-edits, or that a newer value the owner reviewed replaces, stays picked through its successor
-(the edit, or the new value) while that is accepted and current; an unreviewed replacement
-waits for the next nightly pick, and the old value leaves meanwhile. When the owner drops a pick, the newest
-reviewed value its subject has now takes its place. A claim that is rejected, forgotten or has its auto-add undone leaves the core at the next compile. Unreviewed claims
-carry `[unreviewed]`, the assistant's reviewed inferences `[inferred]`. `--publish DIR` writes `core-<sha12>.md` and `.json` (mode 0444), each
+(`dropped_ids`), and a later, shorter pick may still go in. A picked claim that is no longer
+current, whatever ended it (an edit, a newer value, a drop, a forget, an undo), leaves the core, and the newest
+reviewed value its subject has now, if any, takes its place; an unreviewed one waits for the next
+nightly pick. Unreviewed claims carry `[unreviewed]`, the assistant's reviewed inferences `[inferred]`. `--publish DIR` writes `core-<sha12>.md` and `.json` (mode 0444), each
 as a temporary file renamed into place (a write cut short changes nothing and blocks no later publish),
 repoints `core.md` and `core.json`, and records the version in `core_versions`. The
-sidecar serves `core.md` from `--core-dir` and republishes it after a review changes accepted
-memory, after an auto-add or a restatement, and after a pick.
+sidecar serves `core.md` from `--core-dir` and republishes it whenever it no longer matches the ledger.
 
 **Core picks.** Which memories fill the core is picked by a scheduled job (the assistant's
 nightly memory job), never by hand and never in a chat; quoth only renders what was stored.
@@ -424,14 +420,14 @@ claims. The sidecar's `/v1/health` uses the same rule.
 
 **Core freshness.** With `--core-dir DIR` (and in the sidecar whenever it runs with
 `--core-dir`), health compiles the core in memory, writing nothing, and compares it with the
-published manifest (`DIR/core.json`):
+published one (`DIR/core.md` and its manifest `DIR/core.json`):
 
 ```json
 "core": {"status": "red", "reason": "core_stale", "published_sha": "<sha256>",
          "missing": 1, "extra": 0, "compiled_at": "2026-11-06T09:00:00.000Z"}
 ```
 
-The core is stale when the compiled text's sha256 differs from the manifest's (the text holds
+The core is stale when `core.md` is not the compiled text, or the manifest names another sha256 (the text holds
 nothing that varies with the clock, so this also catches a pick that was never republished, a
 budget change and a changed date or header). `missing` counts the claims the core would carry
 now that the published core does not; `extra` counts the claims it carries that it would no
@@ -440,13 +436,13 @@ still stale. Counts only, never claim text. A red core adds its reason to `reaso
 
 | Reason | When |
 |---|---|
-| `core_stale` | the compiled core's sha256 differs from the published one |
+| `core_stale` | the compiled core differs from the published one |
 | `core_unpublished` | nothing is published in `DIR` while accepted core claims exist |
-| `core_unreadable` | `DIR/core.json` cannot be read as a manifest |
+| `core_unreadable` | one of `DIR/core.md` and `DIR/core.json` is missing, or cannot be read |
 
 The budget compared is `--core-budget` (in the sidecar, the budget it serves), else the
-published manifest's. Publishing again (`compile-core --publish DIR`, a `quoth ledger` decision, or a review through
-the sidecar that changes accepted memory) turns it green.
+published manifest's. Publishing again (`compile-core --publish DIR`, or the next decision by `quoth ledger` or
+through the sidecar) turns it green.
 
 **Core picks health.** Health always reports the stored pick (counts and times only):
 
@@ -500,9 +496,10 @@ Claim records and reports print as JSON.
 | `nudge` | print one review reminder when claims wait, nothing otherwise (read-only) |
 | `compile-core [--budget 6000] [--headroom 0.2] [--publish DIR]` | print, or publish, the core block |
 
-`propose`, `accept`, `reject`, `edit` and `forget` publish the core again, at its budget, when they changed one
-published in `core/` beside the ledger. When that fails the decision stands: the reason is on stderr
-(`core_publish_failed`), exit 1.
+`propose`, `accept`, `reject`, `edit` and `forget` publish the core again, at its budget, when one published in
+`core/` beside the ledger no longer matches it. When that fails the decision stands: the reason is on stderr
+(`core_publish_failed`), exit 1, and the next decision tries again. Run them with the sidecar's `TZ`: the days the
+core shows are the days of the process that publishes it.
 
 Exit codes: 0 ok, 1 runtime failure or a red health check, 2 usage error, 3 the ledger
 refused the action (`{"error": code}` on stderr).

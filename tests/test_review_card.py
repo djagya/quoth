@@ -21,6 +21,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from quoth.ledger.compile import core_input, memory_stamp, pick
 from quoth import sidecar
 from quoth.ledger import core
 from test_sidecar import REPO, _load_plugin
@@ -286,6 +287,9 @@ def test_a_tap_that_drops_a_core_line_asks_hermes_for_one_refresh(app, wired, lo
     _memory(app, "Lives in Quendorf.", "2026-03-01")
     _memory(app, "Plays the cello.", "2026-11-02", kind="taste")
     _memory(app, "Drinks green tea.", "2026-12-10", kind="preference")
+    with app.lock:  # as the nightly job picks: the unreviewed lines are in the core
+        ids = [i["id"] for i in core_input(app.conn)["items"]]
+        pick(app.conn, ids, memory_stamp(app.conn), actor="assistant:cron")
     assert _open(ctx) is None
     (card,) = native.bot.sent
     assert calls == []  # opening a card changes nothing

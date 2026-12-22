@@ -57,7 +57,13 @@ the `v*` tags.
 - **Days are the server's days.** A message sent at 00:30 shows its own day, not the day before in UTC. An undated
   note reads "noted on D", no longer "said on D".
 - **A core file cut short blocks nothing.** Each core file is replaced whole, and a `quoth ledger` decision publishes
-  the core beside the ledger again.
+  the core beside the ledger again. Set `TZ` for the whole service, not in the sidecar's run script alone.
+- **The core follows every decision.** The sidecar and `quoth ledger` publish it whenever it differs from the ledger,
+  so a failed publish is retried at the next decision, and `core` is in a reply only when the core changed. An undo
+  reply no longer has `core_stale`.
+- **A picked memory that ends gives its place to the reviewed one its subject has now**, whatever ended it. A reviewed
+  value now enters the core at once, instead of after the next nightly pick, when it replaces an unreviewed value that
+  had replaced the pick, or is current again because the pick's "ok" was undone.
 - **A short quote no longer blocks another.** One quote inside another counts as the same (`same_quote`) only from
   4 words on; equal quotes still do.
 - **Permissions stay out of the core.** An accepted `consent` memory is no longer in every core and the nightly

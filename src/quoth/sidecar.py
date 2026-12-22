@@ -66,7 +66,7 @@ from .ledger.authored import (StateDbVerifier, approval, find_authored, message_
 from .claim_index import ClaimIndex
 from .episodes import MAX_QUERY, _wait_quiet
 from .ledger import compile as core_compile
-from .ledger.compile import CORE_BUDGET, compile_core, core_freshness, publish_core, published_core
+from .ledger.compile import CORE_BUDGET, compile_core, publish_stale, published_core
 from . import history
 from . import recall_defaults as D
 from . import relevance
@@ -411,39 +411,26 @@ class Quoth:
             compiled = compile_core(self.conn, self.core_budget)
         return {"source": "live", "file": None, "text": compiled["text"]}
 
-    def _republish_core(self) -> dict | None:
-        """Publish the core again after a review changed accepted memory; None without `core_dir`.
+    def publish_core(self) -> dict | None:
+        """Publish the core when the published one no longer matches the ledger (`publish_stale`): at startup and
+        after every propose, pick and review decision. None without `core_dir`, or when it still matches.
 
-        Same files and budget as `/v1/core` serves (`publish_core`), under the ledger lock.
-        A failure is reported (`{"error": ...}`), never raised: the review decision stands.
+        Same files and budget as `/v1/core` serves, under the ledger lock.
+        A failure is reported (`{"error": ...}`), never raised: the decision stands.
         """
         if self.core_dir is None:
             return None
         try:
             with self.lock:
-                manifest = publish_core(self.conn, self.core_dir, self.core_budget)
+                manifest = publish_stale(self.conn, self.core_dir, self.core_budget)
+            if manifest is None:
+                return None
             out = {"published": manifest["sha256"], "claims": len(manifest["claim_ids"])}
         except Exception as exc:
-            log.warning("core publish after review failed: %s", type(exc).__name__)
+            log.warning("core publish failed: %s", type(exc).__name__)
             out = {"error": "publish_failed", "reason": type(exc).__name__}
         self.last_core_publish = {"at": ledger._now(), **out}
         return out
-
-    def ensure_core_published(self) -> dict | None:
-        """At startup: publish the core when the published one is missing or stale.
-
-        `/v1/core` serves the published file once one exists, so a core left behind by a change
-        outside a review (an operator's CLI accept, an older release) would otherwise be served
-        until the next review. None without `core_dir`, or when the published core is current.
-        """
-        if self.core_dir is None:
-            return None
-        with self.lock:
-            fresh = core_freshness(self.conn, self.core_dir, self.core_budget)
-        if fresh["status"] == "green":
-            return None
-        log.info("core %s at startup: publishing", fresh["reason"])
-        return self._republish_core()
 
     def prefetch(self, body: dict) -> dict:
         """Accepted claims and vault evidence for one turn, judged before the cut.
@@ -1026,12 +1013,7 @@ class Quoth:
                "claim": _claim_view(result["claim"]), "closest": result["closest"],
                **({"auto_refused": refused} if refused else {}),
                **({"restated": result["restated"]} if "restated" in result else {})}
-        if result["auto_accepted"] or "restated" in result:
-            # Accepted memory, or a core line's date, changed without a review: publish the core.
-            core = self._republish_core()
-            if core is not None:
-                out["core"] = core
-        return out
+        return self._with_core(out)
 
     def review(self, body: dict) -> dict:
         action = body.get("action")
@@ -1084,7 +1066,7 @@ class Quoth:
             with self.lock:
                 out = core_compile.pick(self.conn, ids, _opt_str(body, "stamp"),
                                         actor=_opt_str(body, "proposer") or "assistant")
-            return self._with_core({"action": action, **out}, bool(out["picked"]))
+            return self._with_core({"action": action, **out})
         if action == "suggest":
             # Presort is non-binding, so the assistant (any context) may record it without approval.
             claim_id = _opt_int(body, "id")
@@ -1135,11 +1117,7 @@ class Quoth:
                 out = ledger.undo_batch(self.conn, *batches, via=locator) if target else None
             if out is None:
                 raise SidecarError("nothing_to_undo")
-            # Reverted accepts and reviews, and dropped auto-added claims back in memory, leave
-            # the published core stale: `_with_core` publishes it again.
-            stale = any(r["undone"] != "rejected" or r["review_status"] == "accepted" for r in out["results"])
-            reply = {"action": action, "approval_locator": locator, **out, "core_stale": stale}
-            return self._with_core(reply, stale)
+            return self._with_core({"action": action, "approval_locator": locator, **out})
         note = f"approved via {locator}" + (f": {note_extra}" if note_extra else "")
         copies = message_copies(self.state_db, locator)  # the approval and the cap span every copy of the message
         # A message approves what was recorded by the second it was sent (Telegram's times have no fraction); a
@@ -1169,7 +1147,7 @@ class Quoth:
                    "errors": [r for r in applied if "error" in r]}
             if bucket is not None:
                 out["bucket"] = bucket
-            return self._with_core(out, any(r["review_status"] == "accepted" for r in out["results"]))
+            return self._with_core(out)
         results, errors = [], []
         for claim_id in ids:
             try:
@@ -1190,14 +1168,11 @@ class Quoth:
             except ledger.LedgerRejected as exc:
                 errors.append({"id": claim_id, "error": exc.code})
         out = {"action": action, "approval_locator": locator, "results": results, "errors": errors}
-        # Accept, edit and forget change accepted memory; a reject only when it drops
-        # an auto-added claim (which may bring back the value it replaced).
-        return self._with_core(out, bool(results) and (action != "reject"
-                                                       or any(r["auto_accepted"] for r in results)))
+        return self._with_core(out)
 
-    def _with_core(self, reply: dict, changed: bool) -> dict:
-        """The review reply, plus `core` (the republished core or its error) when memory changed."""
-        core = self._republish_core() if changed else None
+    def _with_core(self, reply: dict) -> dict:
+        """The reply, plus `core` (the republished core or its error) when it changed."""
+        core = self.publish_core()
         return reply | {"core": core} if core is not None else reply
 
     def evidence_bundle(self, body: dict) -> dict:
@@ -2261,7 +2236,7 @@ def main(argv=None) -> int:
     # A container stop or `s6-svc -d` sends SIGTERM: end it like Ctrl-C so the cleanup below runs.
     signal.signal(signal.SIGTERM, signal.default_int_handler)
     try:
-        app.ensure_core_published()
+        app.publish_core()
         server = SidecarServer(args.socket or default_socket(), app, mode=int(args.mode, 8))
         # The reranker loads in the background after bge-m3's warmup (two large loads at once
         # would compete for the CPU quota); turns keep the cosine gate until it is ready.

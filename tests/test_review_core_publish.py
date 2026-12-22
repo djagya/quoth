@@ -4,9 +4,11 @@ The assistant's gateway has no `quoth` command, so the sidecar, which holds the 
 the core directory, publishes the core itself. Synthetic claims only."""
 from __future__ import annotations
 
+import pytest
+
 from quoth import sidecar
 from quoth.ledger import core
-from quoth.ledger.compile import published_core
+from quoth.ledger.compile import memory_stamp, published_core
 from test_guided_review import T0, assistant_replies, say, state_db  # noqa: F401 (fixtures)
 from test_sidecar import _call, provider, served, snapshot_db  # noqa: F401 (fixtures)
 
@@ -62,7 +64,7 @@ def test_each_memory_change_republishes_the_core(provider, served, state_db, tmp
     assert applied["core"]["claims"] == 2 and "Keeps a garden." in _published(app)
     _turn(state_db, "undo")
     undone = _call(provider, "review_claims", action="undo", approval_quote="undo")
-    assert undone["core_stale"] is True and undone["core"]["claims"] == 1
+    assert undone["core"]["claims"] == 1
     assert "Keeps a garden." not in _published(app)
     summary = _call(provider, "review_claims", action="summary")  # reading publishes nothing
     assert "core" not in summary
@@ -78,7 +80,7 @@ def test_a_publish_failure_never_fails_the_decision(provider, served, state_db, 
     def broken(*_args, **_kw):
         raise PermissionError("read-only core directory")
 
-    monkeypatch.setattr(sidecar, "publish_core", broken)
+    monkeypatch.setattr(sidecar, "publish_stale", broken)
     _turn(state_db, "ok")
     out = _call(provider, "review_claims", action="accept", ids=[a], approval_quote="ok")
     assert out["errors"] == [] and out["results"][0]["review_status"] == "accepted"
@@ -108,7 +110,7 @@ def test_auto_added_memory_enters_the_core_after_the_owners_review(provider, ser
                    reason="the owner said so", quote="moved to Quendorf", auto=True, valid_from="2026-11-01")
     assert stated["auto_accepted"] is True and stated["claim"]["reviewed_at"] is None
     # The core is republished without it until the owner reviews it.
-    assert stated["core"]["claims"] == 0 and "Quendorf" not in _published(app)
+    assert "core" not in stated and "Quendorf" not in app.core()["text"]
     assert "Quendorf" in provider.prefetch("Where does Alex live, Quendorf?", session_id="tg1")
     _turn(state_db, "ok")
     out = _call(provider, "review_claims", action="accept", ids=[stated["claim"]["id"]], approval_quote="ok")
@@ -136,15 +138,74 @@ def test_undoing_an_ok_takes_the_memory_out_of_the_published_core(provider, serv
 def test_startup_publishes_a_missing_or_stale_core(provider, served, tmp_path):
     app, _ = served
     app.core_dir = tmp_path / "core"
-    assert app.ensure_core_published() is None  # nothing accepted: nothing to publish
+    assert app.publish_core() is None  # nothing accepted: nothing to publish
     with app.lock:
         claim = _taste(app.conn, "Likes green tea.")
         core.accept(app.conn, claim)
-    out = app.ensure_core_published()  # never published, the core would carry a claim
+    out = app.publish_core()  # never published, the core would carry a claim
     assert out["claims"] == 1 and "green tea" in _published(app)
-    assert app.ensure_core_published() is None  # current: no second publish
+    assert app.publish_core() is None  # current: no second publish
     with app.lock:
         core.accept(app.conn, _taste(app.conn, "Reads at night."))  # an accept outside a review
-    assert app.ensure_core_published()["claims"] == 2 and "Reads at night" in _published(app)
+    assert app.publish_core()["claims"] == 2 and "Reads at night" in _published(app)
     app.core_dir = None
-    assert app.ensure_core_published() is None
+    assert app.publish_core() is None
+
+
+def test_a_failed_publish_is_retried_at_the_next_decision(provider, served, state_db, tmp_path):
+    app, _ = served
+    app.core_dir = tmp_path / "core"
+    app.core_dir.write_text("in the way")  # a file where the directory goes: every publish fails
+    with app.lock:
+        core.accept(app.conn, _taste(app.conn, "Likes green tea."), now=T0)
+        waiting = _taste(app.conn, "Reads at night.")
+    assert app.publish_core()["error"] == "publish_failed"  # at startup: reported, never raised
+    app.core_dir.unlink()
+    _turn(state_db, "drop 1")  # changes no accepted memory
+    out = _call(provider, "review_claims", action="reject", ids=[waiting], approval_quote="drop 1")
+    assert out["core"]["claims"] == 1 and "green tea" in _published(app)
+
+
+@pytest.mark.parametrize("drop", ["reject", "apply"])
+def test_a_drop_after_an_undo_leaves_the_reviewed_value_in_the_served_core(provider, served, state_db, tmp_path, drop):
+    app, _ = served
+    app.core_dir = tmp_path / "core"
+
+    def serves(text):
+        """The served core holds this one memory and still matches the ledger."""
+        assert [line for line in _published(app).splitlines() if line.startswith("- ")] == [
+            f"- {text} (noted on {T0[:10]}) [inferred]"]
+        assert app.health()["core"]["status"] == "green"
+
+    def decide(reply, action, **fields):
+        _turn(state_db, reply)
+        out = _call(provider, "review_claims", action=action, approval_quote=reply, **fields)
+        assert out["ok"] and out.get("errors", []) == [] and "core_stale" not in out
+
+    def city(text):
+        return core.propose(app.conn, text=text, kind="identity", origin="assistant_proposal", proposer="assistant",
+                            subject_key="city", now=T0)["claim"]["id"]
+
+    with app.lock:
+        core.accept(app.conn, city("Lives in Velm."), now=T0)
+        new = city("Lives in Quendorf.")
+    app.publish_core()
+    serves("Lives in Velm.")
+    decide("ok", "accept", ids=[new])
+    serves("Lives in Quendorf.")
+    with app.lock:
+        stamp = memory_stamp(app.conn)
+    provider._context = "cron"
+    assert _call(provider, "review_claims", action="core_pick", ids=[new], stamp=stamp)["picked"] == [new]
+    provider._context = "primary"
+    serves("Lives in Quendorf.")
+    decide("undo", "undo")
+    serves("Lives in Velm.")
+    if drop == "apply":
+        _call(provider, "review_claims", action="suggest", id=new, suggestion="reject")
+    decide("drop 1" if drop == "reject" else "ok", drop, ids=[new])
+    serves("Lives in Velm.")
+    decide("undo", "undo")
+    serves("Lives in Velm.")
+    with app.lock:
+        assert core.get(app.conn, new)["review_status"] == "pending"
