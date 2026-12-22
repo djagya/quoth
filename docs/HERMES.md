@@ -145,14 +145,15 @@ available there, and the guide tells the model to use them only when the owner a
 `reason` are required. Optional: `quote` (8–500 characters, the owner's exact words in this
 chat, or in the message `locator` or note `note_path` names), `locator`
 (`hermes:<session>:<message>` of an owner's message in another chat, from `owner_messages`),
-`note_path` (a vault note holding `quote` within one indexed passage: the claim is
+`note_path` (a vault note holding `quote` in its indexed text, across passages too: the claim is
 `owner_note`), `agreement_quote` (the owner's words agreeing to the assistant's
 recommendation; recorded as the assistant's proposal and always reviewed), `valid_from`
 (when the fact became true, `YYYY-MM-DD` or an ISO time; default: when the cited message was
 sent, or the cited note's validated writing date), `auto` (add at once, unreviewed: only with
 the owner's verified words, refused for inferences with `auto_needs_owner_words`; the claim
-stays pending and the result says `auto_refused` for consent (`consent_needs_review`), words or a source
-with a claim that is not a live value (dropped, expired, forgotten or corrected: `has_history`), another value the same source gave the
+stays pending and the result says `auto_refused` for consent (`consent_needs_review`), words or a quote
+shared with a claim that is not a live value (dropped, expired, forgotten or corrected: `has_history`), a quote that
+overlaps a live claim's (a compaction copy, a message sent again: `same_quote`), another value the same source gave the
 same subject at the same instant (compared by day) without `supersedes` (`same_source`), another value of the subject dated at the same instant as its current one, or on the same day when either is only a date (a date is its midnight), without `supersedes` (`same_date`), a `supersedes` naming a claim dated after it (`dated_before_named`) or a note of the explicit recall tier
 (`private_note`); a note without a checked date needs `valid_from`, `valid_from_required`),
 `subject_key` (a stable slot such as `home_city`), `supersedes` (claim id), `confidence`
@@ -219,17 +220,17 @@ a day after `since`), `limit` (1–50, default 20), `offset` (a position in the 
 written in that range, oldest first, read from Hermes `state.db` with the quote check's rules:
 `{since, until, messages, next_offset}`, each message `{locator, timestamp, text}` (the
 authored text, cut at 4,000 characters, `truncated` when cut). Runtime, injected and
-synthetic turns never appear; short messages and the same words said at another time do, at once. Each
-message is listed once: copies a compaction kept (one timestamp, the same words) are one message, the lowest
-id, and `offset` counts the range's rows, copies included. A quote copied from a
+synthetic turns never appear; short messages and the same words said at another time do, at once. A copy
+of a message (one timestamp, the same words: a compaction kept or carried it) is not listed again: the message
+is listed once, by the lowest id among its visible rows. `offset` counts the range's rows. A quote copied from a
 message's text with its `locator` passes `propose_claim`'s check. With `locator` alone
 (`hermes:<session>:<message>`) it returns that one owner's message whole, never cut:
 `{messages: [{locator, timestamp, text, truncated: false, cited_by}]}`, redacted as the list is
 (`404 message_not_found` when the locator is not an owner's message the list would show, nor a
 copy of one: a copy's locator reads the same message); a long
 message (a voice-note transcript) is read in full this way. Each message, listed or read whole, has
-`cited_by`: the memories already taken from it, those claims that cite its locator, or any copy's, as their evidence
-and still stand: pending, or accepted as the current value or a past one (`{id, text, kind,
+`cited_by`: the memories already taken from it, those claims that cite its locator, or any copy's (a row of the same timestamp and words, one Hermes hid
+included), as their evidence and still stand: pending, or accepted as the current value or a past one (`{id, text, kind,
 review_status}`; none rejected, expired, forgotten or reworded away). Propose only facts not there; never
 reword a listed fact (into another language either); use `supersedes` only when the owner's words correct or
 update a listed fact (`supersedes` needs a current one). Needs `state.db`
@@ -575,7 +576,7 @@ Integer fields are clamped to their range (`max(lo, min(n, hi))`); for example `
 ```json
 {"ok": true, "schema": "quoth-sidecar/v1", "version": "0.17.0", "status": "green",
  "ledger": {"status": "green", "reasons": [], "pending": 2, "accepted_current": 10,
-            "oldest_pending_age_days": 0.0, "dropped_copies": 0, "unreviewed": 0},
+            "oldest_pending_age_days": 0.0, "unreviewed": 0},
  "evidence": {"status": "ok", "state": "admitted", "snapshot_id": "<sha256>", "pointer": true,
               "watcher": {"interval_s": 5.0, "last_poll_age_s": 1.2}},
  "quote_verification": true,
@@ -589,8 +590,7 @@ Integer fields are clamped to their range (`max(lo, min(n, hi))`); for example `
 `status` is `red` when the ledger is red (more than 40 pending, the oldest older than 14
 days, core picks more than 2 days behind accepted memory, or with `--core-dir` a stale core)
 or `evidence.status` is anything but `ok` or
-`disabled`. `ledger.dropped_copies` counts pending copies of memories the owner already
-dropped (the review's `dropped_copies` bucket); `ledger.unreviewed` counts auto-added memories
+`disabled`. `ledger.unreviewed` counts auto-added memories
 the owner has not reviewed yet. `core_picks` reports the scheduled job's stored core pick
 (`picked_at`, `age_days`, `behind_days`, `picked`, `refused`; [LEDGER.md](LEDGER.md#health)):
 red with `ledger.reasons` `core_picks_behind` when a change to accepted memory made after what the

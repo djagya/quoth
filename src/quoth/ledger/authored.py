@@ -46,6 +46,7 @@ SYNTHETIC_PREFIXES = (
     "A background subagent you dispatched earlier has finished.",
     "A background fan-out of ",
     "[Your ",
+    "Continue from the compressed conversation context above.",
 )
 # Hermes display kinds of rows the gateway injects into a chat as role='user'.
 INJECTED_DISPLAY_KINDS = ("internal_notification", "hidden", "async_delegation_complete")
@@ -64,6 +65,15 @@ SENDER_TAG = (r"\[(?!(?:image attachment|non-text attachment|Image attached at|R
               r"|The user sent|Content of|Replying to)\b)[^\[\]\n:]{1,64}\]")
 _LEADING_TAG_RE = re.compile(r"^" + SENDER_TAG + r"\s*")
 _TRAILING_TAG_RE = re.compile(r"\n+" + SENDER_TAG + r"\s*$")
+
+# Hermes's compaction handoff (agent/context_compressor.py): a carrier row holds the summary and the live
+# user turn merged into it, after the summary's end marker or before the merged delimiter.
+_SUMMARY_PREFIXES = ("[CONTEXT COMPACTION", "[CONTEXT SUMMARY")
+_SUMMARY_END = "--- END OF CONTEXT SUMMARY — respond to the message below, not the summary above ---"
+_MERGED_DELIMITER = "[END OF PRIOR CONTEXT — COMPACTION SUMMARY BELOW]"
+_REPLAY_HEADER = "[STILL IN PROGRESS"
+_TODO_HEADER = "\n[Your active task list was preserved across context compression]"
+_MERGED_HEADER = "[PRIOR CONTEXT — for reference only; not a new message]"
 
 MIN_QUOTE_CHARS = 8
 MAX_QUOTE_CHARS = 500
@@ -159,6 +169,25 @@ def _transport_text(text: str) -> str:
         if part.get("type") == "text" and isinstance(part.get("text"), str):
             text_parts.append(part["text"])
     return "\n".join(text_parts).strip()
+
+
+def _live_turn(raw: str) -> str:
+    """The user turn a compaction carrier holds, read as Hermes's `split_user_originated_turn` reads it: the
+    text before the merged delimiter, or the tail after the summary's end marker; "" for a carrier with
+    neither (a standalone handoff, or a format not parsed: fail closed), or with a second end marker (one is
+    not Hermes's: a summary quoting it, or a forwarded file holding it). Hermes restates a still-running task
+    after the carrier's end marker or as its own row, behind a one-line header:
+    that is no message of the owner's (the original row, archived, still is), so "" for it. The todo list Hermes
+    appends to the live turn is cut, as its `_strip_stale_todo_snapshot` does. Any other text as it is."""
+    turn = raw
+    if _MERGED_DELIMITER in raw:
+        prior, _, summary = raw.partition(_MERGED_DELIMITER)
+        if summary.lstrip().startswith(_SUMMARY_PREFIXES):
+            prior = prior.strip()
+            turn = prior[len(_MERGED_HEADER):].strip() if prior.startswith(_MERGED_HEADER) else prior
+    elif raw.startswith(_SUMMARY_PREFIXES):
+        turn = raw.partition(_SUMMARY_END)[2].strip() if raw.count(_SUMMARY_END) == 1 else ""
+    return "" if turn.startswith(_REPLAY_HEADER) else turn.partition(_TODO_HEADER)[0].rstrip()
 
 
 def _authored_payload(text: str) -> tuple[str, str | None]:
@@ -310,11 +339,12 @@ def authored_text(state_db: str | Path, session_id: str, message_id: int) -> str
 
 
 def _authored(content: str | None, source: str) -> str | None:
-    """The owner-authored payload of a user message's `content` from a session of `source`."""
-    text = _clean_text(content)
-    if _synthetic_reason(text, source) is not None:
-        return None
+    """The owner-authored payload of a user message's `content` from a session of `source`: the owner's own text,
+    the turn a compaction carrier holds, as listed and quoted."""
     try:
+        text = _live_turn(_transport_text(_clean_text(content)))
+        if _synthetic_reason(text, source) is not None:
+            return None
         authored, _ = _authored_payload(text)
     except ValueError:
         return None
@@ -358,6 +388,38 @@ def message_time(state_db: str | Path, locator: str) -> str | None:
     return _utc(row[0]) if row and row[0] else None
 
 
+def _key(db: sqlite3.Connection, session_id: str, message_id: int) -> tuple[float, str] | None:
+    """A message's identity: (timestamp, owner-authored text), which Hermes keeps when it compacts or carries a
+    message into another row. Read even from a row Hermes hid: identity grants no authority."""
+    row = db.execute("SELECT m.content, s.source, m.timestamp FROM messages m JOIN sessions s ON s.id = m.session_id"
+                     " WHERE m.id = ? AND m.session_id = ? AND m.role = 'user'" + not_injected_sql(db),
+                     (message_id, session_id)).fetchone()
+    text = row and _authored(row[0], str(row[1]))
+    return (row[2], text) if text else None
+
+
+def message_copies(state_db: str | Path, locator: str) -> list[str]:
+    """The locators of every row holding the message at `locator` (its `_key`: a compaction kept or carried it,
+    hidden rows included), `locator` first; [locator] for anything else (a note, a tap, no owner's message)."""
+    match = LOCATOR_RE.fullmatch(locator or "")
+    if match is None:
+        return [locator]
+    try:
+        db = sqlite3.connect(f"file:{Path(state_db).resolve()}?mode=ro", uri=True)
+        try:
+            key = _key(db, match["session"], int(match["message"]))
+            rows = db.execute(  # sessions first: SQLite reaches messages through a (session_id, timestamp) index
+                "SELECT m.id, m.session_id, m.content, s.source FROM sessions s CROSS JOIN messages m"
+                " ON m.session_id = s.id WHERE m.role = 'user' AND m.timestamp = ?" + not_injected_sql(db),
+                key[:1]).fetchall() if key else []
+        finally:
+            db.close()
+    except sqlite3.Error:
+        return [locator]
+    return [locator, *(f"hermes:{sid}:{mid}" for mid, sid, content, source in rows
+                       if f"hermes:{sid}:{mid}" != locator and _authored(content, str(source)) == key[1])]
+
+
 def _utc(ts: float) -> str:
     return datetime.fromtimestamp(float(ts), UTC).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
 
@@ -374,68 +436,37 @@ def _user_rows(db: sqlite3.Connection, bounds: str, params: tuple, tail: str = "
         + " ORDER BY m.timestamp, m.id" + tail, params + tail_params)
 
 
-def _content(db: sqlite3.Connection, message_id: int) -> str | None:
-    return db.execute("SELECT content FROM messages WHERE id = ?", (message_id,)).fetchone()[0]
-
-
-def _listable(locator: str, content: str | None, source: str) -> str | None:
-    """The authored text `owner_messages` lists for this row, or None when the row is not listed."""
-    return _authored(content, source) if LOCATOR_RE.fullmatch(locator) else None
-
-
 def owner_messages(state_db: str | Path, since: float, until: float, *, limit: int, offset: int = 0) -> dict:
     """The owner's messages written in [since, until) (epoch seconds), oldest first, a page at a time.
 
-    {messages: [{locator, timestamp, text, copies}], next_offset}: what `authored_text` accepts (a user
-    turn of a primary chat, never injected, synthetic or runtime text), each with its authored
-    payload, so a locator with a quote from its text verifies. Short messages count; rows with one
-    timestamp and one content (copies a compaction kept) are one message: the lowest id is listed and
-    `copies` holds every copy's locator, the listed one first. Credentials are redacted as
-    `episode_search` does (a quote copied from redacted text does not verify).
-    Text over MAX_LISTED_CHARS is cut (`truncated`; `owner_message` reads it whole). `offset` is a position in the
-    range's user rows, copies included, not a count of messages: pass `next_offset` back for the next page.
-    The rows are listed without their text, which is read only for the rows a page walks; the page stops at
-    `limit` messages; `next_offset` is None when no more remain.
+    {messages: [{locator, timestamp, text}], next_offset}: what `authored_text` accepts (a user turn of a
+    primary chat, never injected, synthetic or runtime text), each with its authored payload, so a locator
+    with a quote from its text verifies. Short messages count. A message is listed once: the rows of one `_key`
+    (a compaction kept or carried it) by the lowest id among the visible ones. The same words sent at another
+    time are another message. Credentials are redacted as `episode_search` does (a quote copied from
+    redacted text does not verify). Text over MAX_LISTED_CHARS is cut (`truncated`; `owner_message` reads it
+    whole). `offset` is a position in the range's user rows, not a count of messages: pass `next_offset`
+    back for the next page; it is None when no more remain.
     """
     from ..episodes import _redact  # the one redaction list; episodes imports this module
     db = sqlite3.connect(f"file:{Path(state_db).resolve()}?mode=ro", uri=True)
     try:
+        listed, next_offset = [], None
         rows = _user_rows(db, "m.timestamp >= ? AND m.timestamp < ?", (since, until), " LIMIT -1 OFFSET ?", (offset,))
-        listed, position, next_offset = [], offset, None
-        group_ts, group = None, {}  # one timestamp's messages seen: content -> its listed item (None: listed earlier)
-        for message_id, session_id, ts, source in rows:
-            if ts != group_ts:
-                if next_offset is not None:  # past the page; only the last message's copies of its timestamp are left
-                    break
-                first_group, group_ts, group = group_ts is None, ts, {}
-                if offset and first_group:  # the page starts inside a timestamp: earlier rows of it may be first copies
-                    for earlier, earlier_session, _, earlier_source in _user_rows(
-                            db, "m.timestamp = ? AND m.id < ?", (ts, message_id)):
-                        earlier_content = _content(db, earlier)
-                        if earlier_content not in group and _listable(
-                                f"hermes:{earlier_session}:{earlier}", earlier_content, str(earlier_source)) is not None:
-                            group[earlier_content] = None
-            locator, content = f"hermes:{session_id}:{message_id}", _content(db, message_id)
-            if content in group:
-                if group[content] is not None:
-                    group[content]["copies"].append(locator)
-                position += 1
-                continue
-            text = _listable(locator, content, str(source))
-            if text is None:
-                position += 1
-                continue
-            if next_offset is not None:
+        for position, (message_id, session_id, ts, source) in enumerate(rows, offset):
+            locator = f"hermes:{session_id}:{message_id}"  # the text is read only for the rows a page walks
+            text = _authored(db.execute("SELECT content FROM messages WHERE id = ?", (message_id,)).fetchone()[0],
+                             str(source)) if LOCATOR_RE.fullmatch(locator) else None
+            if text is None or any(  # an earlier visible row holds this message: it is the one listed
+                    LOCATOR_RE.fullmatch(f"hermes:{sid}:{mid}") and _key(db, sid, mid) == (ts, text) for mid, sid, _, _
+                    in _user_rows(db, "m.timestamp = ? AND m.id < ?", (ts, message_id)).fetchall()):
                 continue
             if len(listed) == limit:  # one more message exists past this page
                 next_offset = position
-                continue
-            position += 1
+                break
             text = _redact(text)[0]
-            item = {"locator": locator, "timestamp": _utc(ts), "text": text[:MAX_LISTED_CHARS]}
-            item |= {"truncated": True} if len(text) > MAX_LISTED_CHARS else {}
-            listed.append(item | {"copies": [locator]})
-            group[content] = listed[-1]
+            listed.append({"locator": locator, "timestamp": _utc(ts), "text": text[:MAX_LISTED_CHARS]}
+                          | ({"truncated": True} if len(text) > MAX_LISTED_CHARS else {}))
     finally:
         db.close()
     return {"messages": listed, "next_offset": next_offset}
@@ -443,8 +474,7 @@ def owner_messages(state_db: str | Path, since: float, until: float, *, limit: i
 
 def owner_message(state_db: str | Path, locator: str) -> dict | None:
     """The owner's message at `locator` as `owner_messages` lists it, but whole (never cut), or None when it is
-    not one: a long message (a voice-note transcript) is read in full this way. `copies` holds the locators of
-    every row with its timestamp and content, `locator` first."""
+    not one: a long message (a voice-note transcript) is read in full this way."""
     from ..episodes import _redact
     match = LOCATOR_RE.fullmatch(locator or "")
     if match is None:
@@ -452,15 +482,12 @@ def owner_message(state_db: str | Path, locator: str) -> dict | None:
     db = sqlite3.connect(f"file:{Path(state_db).resolve()}?mode=ro", uri=True)
     try:
         row = _user_message(db, match["session"], int(match["message"]))
-        text = row and _authored(row[0], str(row[2]))
-        if not text:
-            return None
-        copies = [f"hermes:{sid}:{mid}" for mid, sid, _, _ in _user_rows(db, "m.timestamp = ?", (row[1],))
-                  if f"hermes:{sid}:{mid}" != locator and _content(db, mid) == row[0]]
     finally:
         db.close()
-    return {"locator": locator, "timestamp": _utc(row[1]), "text": _redact(text)[0], "truncated": False,
-            "copies": [locator, *copies]}
+    text = row and _authored(row[0], str(row[2]))
+    if not text:
+        return None
+    return {"locator": locator, "timestamp": _utc(row[1]), "text": _redact(text)[0], "truncated": False}
 
 
 def find_authored(state_db: str | Path, session_id: str, quote: str, scan: int = 200) -> str | None:
@@ -601,16 +628,17 @@ def _completed_reply_sql(db: sqlite3.Connection) -> str:
             " AND (active = 1 OR compacted = 1) AND trim(coalesce(content, '')) != ''" + tools + " LIMIT 1")
 
 
-def _turn_message(state_db: str | Path, session_id: str) -> tuple[str, str] | None:
-    """(locator, owner-authored text) of the message that opened the session's current turn.
+def _turn_message(state_db: str | Path, session_id: str) -> tuple[str, str, bool] | None:
+    """(locator, owner-authored text, todo) of the message that opened the session's current turn.
 
     The newest user row (injected rows count) must be owner-authored, and no completed
-    assistant reply may follow it (the turn's own tool-call rows may).
+    assistant reply may follow it (the turn's own tool-call rows may). `todo`: a compaction appended
+    Hermes's todo list to the row.
     """
     try:
         db = sqlite3.connect(f"file:{Path(state_db).resolve()}?mode=ro", uri=True)
         try:
-            newest = db.execute("SELECT id FROM messages WHERE session_id = ? AND role = 'user'"
+            newest = db.execute("SELECT id, content FROM messages WHERE session_id = ? AND role = 'user'"
                                 " AND (active = 1 OR compacted = 1) ORDER BY id DESC LIMIT 1",
                                 (session_id,)).fetchone()
             if newest is None or db.execute(_completed_reply_sql(db), (session_id, newest[0])).fetchone():
@@ -623,7 +651,7 @@ def _turn_message(state_db: str | Path, session_id: str) -> tuple[str, str] | No
     locator = f"hermes:{session_id}:{newest[0]}"
     if authored is None or LOCATOR_RE.fullmatch(locator) is None:
         return None  # an injected turn (kanban wake, cron delivery) is not the owner's answer
-    return locator, authored
+    return locator, authored, _TODO_HEADER.strip() in str(newest[1])
 
 
 def turn_approval(state_db: str | Path, session_id: str, quote: str, mode: str = "free",
@@ -648,7 +676,8 @@ def approval(state_db: str | Path, session_id: str, quote: str, mode: str = "fre
       MAX_QUOTE_CHARS), or, when shorter, the whole message and accepted by `short_reply`
       (`is_assent`, `is_undo`; None: no short reply); a message made only of refusals
       ("no, stop") approves nothing.
-    The claim-quote rules (`StateDbVerifier`, `find_authored`) are separate and unchanged.
+    A whole-message answer never counts on a row with Hermes's todo list: a compaction can re-insert an old "ok" that
+    way, at a new time. The claim-quote rules (`StateDbVerifier`, `find_authored`) are separate and unchanged.
     """
     normalized = _normalize_quote(quote or "")
     if not session_id or not normalized or len(normalized) > MAX_QUOTE_CHARS:
@@ -656,39 +685,42 @@ def approval(state_db: str | Path, session_id: str, quote: str, mode: str = "fre
     turn = _turn_message(state_db, session_id)
     if turn is None:
         return None
-    locator, authored = turn
+    locator, authored, todo = turn
     message = _normalize_quote(authored)
+    whole = normalized == message and not todo
     reply = parse_review_reply(message)
     if mode == "review":
-        ok = normalized == message and reply is not None
+        ok = whole and reply is not None
     elif mode == "undo":
-        ok = normalized == message and is_undo(message)
+        ok = whole and is_undo(message)
     elif _refusal(message):
         ok = False
     elif len(normalized) >= MIN_QUOTE_CHARS:
         ok = normalized in message
     else:
-        ok = normalized == message and short_reply is not None and short_reply(message)
+        ok = whole and short_reply is not None and short_reply(message)
     return (locator, reply) if ok else None
 
 
 def previous_authored(state_db: str | Path, locator: str, scan: int = 20) -> str | None:
-    """Locator of the owner's authored message right before `locator` in the same session."""
+    """Locator of the owner's message right before `locator` in the same session: the newest earlier row by
+    time (a compaction re-inserts old rows under new ids) with other words or another time (`_key`), so a copy of
+    `locator` itself is skipped."""
     match = LOCATOR_RE.fullmatch(locator or "")
     if match is None:
         return None
     try:
         db = sqlite3.connect(f"file:{Path(state_db).resolve()}?mode=ro", uri=True)
         try:
-            ids = [r[0] for r in db.execute(
-                "SELECT id FROM messages WHERE session_id = ? AND role = 'user' AND id < ?"
-                " AND (active = 1 OR compacted = 1) ORDER BY id DESC LIMIT ?",
-                (match["session"], int(match["message"]), scan))]
+            own = _key(db, match["session"], int(match["message"]))
+            for (message_id,) in db.execute(
+                    "SELECT id FROM messages WHERE session_id = ? AND role = 'user' AND id < ?"
+                    " AND (active = 1 OR compacted = 1) ORDER BY timestamp DESC, id DESC LIMIT ?",
+                    (match["session"], int(match["message"]), scan)).fetchall():
+                if _key(db, match["session"], message_id) not in (None, own):
+                    return f"hermes:{match['session']}:{message_id}"
         finally:
             db.close()
-        for message_id in ids:
-            if authored_text(state_db, match["session"], message_id) is not None:
-                return f"hermes:{match['session']}:{message_id}"
     except sqlite3.Error:
         return None
     return None

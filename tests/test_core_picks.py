@@ -25,7 +25,7 @@ def _reviewed(conn, text, kind="taste", **kw):
 def _auto(conn, text, kind="taste", key=None, valid_from="2026-09-01"):
     """Added from the owner's verified words, not reviewed yet."""
     out = core.propose(conn, text=text, kind=kind, origin="owner_statement", proposer="t",
-                       evidence_quote="the owner's words", evidence_locator=f"hermes:tg1:{text}",
+                       evidence_quote=text, evidence_locator=f"hermes:tg1:{text}",
                        verifier=lambda loc, q: True, subject_key=key, valid_from=valid_from, auto=True, now=T0)
     assert out["auto_accepted"]
     return out["claim"]["id"]
@@ -53,8 +53,26 @@ def test_without_picks_the_core_is_every_reviewed_claim_consent_first(ledger):
     assert out["claim_ids"] == [consent, fix, ident, taste]  # (kind order, consent first; id)
     assert out["text"].startswith(HEADER) and out["limit"] == 4800  # the owner's 4,800 characters
     assert out["text"].index("## Consent and boundaries") < out["text"].index("## Corrections")
-    assert _lines(out["text"])[0] == f"- May book trains without asking. (since {DAY}) [inferred]"
+    assert _lines(out["text"])[0] == f"- May book trains without asking. (noted on {DAY}) [inferred]"
     assert "cello" not in out["text"] and "5 km" not in out["text"]
+
+
+def test_the_header_says_plainly_what_each_marker_means(ledger):
+    # D-2410 a: an auto-added line is the assistant's summary of the owner's words, not the owner's
+    # reviewed words; the header names exactly the markers the lines carry.
+    owner = core.propose(ledger, text="Name: Platypus.", kind="identity", origin="owner_note", proposer="t",
+                         evidence_locator="ME/n.md", now=T0)["claim"]["id"]
+    core.accept(ledger, owner, now=T0)
+    inferred = _reviewed(ledger, "Likes green tea.")
+    unreviewed = _auto(ledger, "Plays the cello.")
+    _pick(ledger, [owner, inferred, unreviewed])
+    lines = _lines(compile_core(ledger)["text"])
+    assert lines == [f"- Name: Platypus. (said on {DAY})", f"- Likes green tea. (noted on {DAY}) [inferred]",
+                     "- Plays the cello. (since 2026-09-01) [unreviewed]"]
+    assert "Unmarked lines were reviewed by the owner." in HEADER
+    assert "[unreviewed]: your summary of the owner's words (the quote was checked, the wording was not)." in HEADER
+    assert "[inferred]: your inference, reviewed by the owner." in HEADER
+    assert "stated in the owner's own words" not in HEADER
 
 
 def test_picks_follow_consent_and_corrections_in_pick_order_as_stored(ledger):
@@ -157,6 +175,17 @@ def test_pick_refuses_bad_ids_one_by_one_and_stores_the_rest(ledger):
         assert err.value.code == code
 
 
+def test_pick_never_takes_a_permission(ledger):
+    # D-2410 a: permissions are never auto-picked, reviewed or not (propose keeps an unreviewed one pending, so
+    # the state is made by hand here).
+    unreviewed = _reviewed(ledger, "May order groceries without asking.", "consent")
+    ledger.execute("UPDATE claims SET auto_accepted = 1, reviewed_at = NULL WHERE id = ?", (unreviewed,))
+    reviewed = _reviewed(ledger, "May book trains without asking.", "consent")
+    out = _pick(ledger, [unreviewed, reviewed])
+    assert out["picked"] == [] and [r["id"] for r in out["refused"]] == [unreviewed, reviewed]
+    assert picks(ledger) is None
+
+
 def test_core_input_pages_the_pickable_claims_with_a_total_and_the_stamp(ledger):
     _reviewed(ledger, "May book trains without asking.", "consent")
     _reviewed(ledger, "Is not a vegetarian.", "correction")
@@ -203,6 +232,19 @@ def test_health_goes_red_when_memory_changes_after_the_pick_and_waits_two_days(l
     assert core.health(ledger, now="2026-10-05T12:00:00.000Z")["core_picks"]["status"] == "green"
     assert ledger.execute("SELECT count(*) FROM ledger_events WHERE action = ? AND claim_id IS NULL",
                           (PICKED,)).fetchone()[0] == 2
+
+
+def test_an_old_expiry_event_is_no_change_to_memory(ledger):
+    # A ledger an older release expired pending claims in keeps `expired_age` events: they changed no accepted
+    # memory, so one after the pick must not turn the pick's health red.
+    a = _reviewed(ledger, "Likes green tea.")
+    pending = core.propose(ledger, text="Reads at night.", kind="taste", origin="assistant_proposal",
+                           proposer="t")["claim"]["id"]
+    _pick(ledger, [a], now="2026-10-02T03:00:00.000Z")
+    ledger.execute("INSERT INTO ledger_events(claim_id, action, actor, at) VALUES (?, 'expired_age', 'expiry', ?)",
+                   (pending, "2026-10-03T03:00:00.000Z"))
+    assert memory_stamp(ledger) < "2026-10-03T03:00:00.000Z"
+    assert picks_health(ledger, "2026-10-09T03:00:00.000Z")["status"] == "green"
 
 
 def test_a_change_while_the_job_runs_is_offered_next_night_and_health_counts_it(ledger):

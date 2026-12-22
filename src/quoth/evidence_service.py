@@ -18,6 +18,30 @@ from .retrieval import Filter, folder_prefix, note_ref, retrieve
 MAX_K = 20
 
 
+def note_runs(chunks) -> list[str]:
+    """A note's text again from its chunks ((line_start, line_end, text) in chunk order), as runs of consecutive
+    lines: each line once, in line order, so a passage that two chunks split reads whole. A line the chunker
+    cut into pieces is joined back where each piece repeats the end of the one before. A line no chunk holds
+    (an encoded-data line, a heading with nothing under it) ends its run: words on either side of it are not
+    adjacent in the note."""
+    pieces: dict[int, list[str]] = {}
+    for start, end, text in chunks:
+        parts = text.split("\n")
+        for no, line in zip(range(start, end + 1), parts if len(parts) == end - start + 1 else [text]):
+            if line not in pieces.setdefault(no, []):
+                pieces[no].append(line)
+    runs: list[list[str]] = []
+    for no in sorted(pieces):
+        line, *rest = pieces[no]
+        for piece in rest:
+            line += piece[next((k for k in range(min(len(line), len(piece)), 0, -1) if line.endswith(piece[:k])), 0):]
+        if runs and no - 1 in pieces:
+            runs[-1].append(line)
+        else:
+            runs.append([line])
+    return ["\n".join(run) for run in runs]
+
+
 class NoteNotFound(LookupError):
     """A `path` fetch found no served note (absent, purged or filtered: never says which)."""
 
@@ -142,8 +166,8 @@ class ReadOnlyEvidence:
         return evidence_bundle(hits, k=k)
 
     def quote_in_note(self, path: str, quote: str) -> dict | None:
-        """{"note_date": …, "explicit": …} when `quote` lies within one indexed chunk of note
-        `path`, else None.
+        """{"note_date": …, "explicit": …} when `quote` lies within the indexed text of note `path`
+        (`note_runs`: across chunk boundaries too, never across a line no chunk holds), else None.
 
         Verifies a memory quoted from the owner's notes: whitespace and Unicode form are
         normalized as for chat quotes. Every served note counts, private areas included;
@@ -157,9 +181,9 @@ class ReadOnlyEvidence:
         with self.snapshot.lease() as (conn, _):
             st = serving_cache.state(conn)
             ids = list(st.catalog().by_path.get(path, ()))
-            texts = [r[0] for r in conn.execute(
-                f"SELECT text FROM chunks WHERE id IN ({','.join('?' * len(ids))})", ids)] if ids else []
-            if not any(want in _normalize_quote(text) for text in texts):
+            rows = conn.execute("SELECT line_start, line_end, text FROM chunks"
+                                f" WHERE id IN ({','.join('?' * len(ids))}) ORDER BY id", ids).fetchall() if ids else []
+            if not any(want in _normalize_quote(run) for run in note_runs(rows)):
                 return None
             return {"note_date": st.dates().by_path.get(path, (None, "none"))[0],
                     "explicit": st.catalog().by_chunk[ids[0]][1] in snapshot_contract.explicit_scopes()}

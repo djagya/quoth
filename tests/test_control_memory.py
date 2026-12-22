@@ -186,7 +186,7 @@ def test_claim_detail_has_chain_suggestion_and_full_history(control):
 def _unreviewed(conn, text, now="2020-01-01T00:00:00.000Z"):
     """Added from the owner's verified words, not reviewed: accepted at once."""
     return ledger.propose(conn, text=text, kind="taste", origin="owner_statement", proposer="job",
-                          evidence_quote="my own words", evidence_locator="hermes:tg1:1",
+                          evidence_quote=text, evidence_locator="hermes:tg1:1",
                           verifier=lambda loc, q: True, auto=True, now=now)["claim"]["id"]
 
 
@@ -221,7 +221,7 @@ def test_claim_detail_carries_the_quote_and_where_from(control, ledger_db):
     _, conn, _ = ledger_db
     claim_id = _unreviewed(conn, "Likes rye bread from the corner bakery.")
     c = call(app, PREFIX + f"/memory/claims/{claim_id}")[1]["claim"]
-    assert c["evidence_quote"] == "my own words" and c["evidence_locator"] == "hermes:tg1:1"
+    assert c["evidence_quote"] == "Likes rye bread from the corner bakery." and c["evidence_locator"] == "hermes:tg1:1"
     assert c["auto_accepted"] == 1 and c["reviewed_at"] is None and c["quote_verified"] == 1
     assert c["valid_from"] and c["recorded_at"]
 
@@ -239,7 +239,7 @@ def test_queue_grouped_by_presort_with_counts(control):
     # The digest plan and topics, as the assistant walks them in chat; read-only, no stamps leak.
     assert out["plan"] == {"cleanup": 1, "to_read": 2, "unsorted": 1, "round_size": 10, "rounds": 1}
     assert [t["topic"] for t in out["topics"]] == ["Other"] and out["topics"][0]["to_read"] == 2
-    assert out["buckets"] == {"duplicate": 1, "covered": 0, "stale": 0, "reject": 0, "dropped_copies": 0}
+    assert out["buckets"] == {"duplicate": 1, "covered": 0, "stale": 0, "reject": 0}
     # Positions follow digest numbering: accept, keep, none first, then the clean-up buckets.
     position = {c["id"]: c["position"] for g in out["groups"].values() for c in g}
     assert position == {ids["tea"]: 1, ids["imported"]: 2, ids["dup"]: 3}
@@ -284,8 +284,8 @@ def test_ledger_is_opened_read_only_and_never_blocks_the_writer(control, ledger_
     reader = connect_ro(path)
     try:
         assert reader.execute("PRAGMA query_only").fetchone()[0] == 1
-        with pytest.raises(sqlite3.OperationalError):
-            reader.execute("UPDATE claims SET text = 'x'")
+        with pytest.raises(sqlite3.OperationalError, match="readonly"):
+            reader.execute("UPDATE claims SET review_note = 'x'")
         reader.execute("BEGIN")
         reader.execute("SELECT count(*) FROM claims").fetchone()
         # The live sidecar keeps writing while a page read transaction is open (WAL).

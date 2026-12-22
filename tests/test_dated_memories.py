@@ -4,6 +4,7 @@ reviewed later in bulk, and the owner's messages listed for a nightly extraction
 Synthetic data only; every ledger call takes a fixed `now`."""
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 import shutil
@@ -23,11 +24,12 @@ from quoth.evidence_service import ReadOnlyEvidence
 from quoth.ingest import ingest_vault
 from quoth.ledger import core
 from quoth.ledger.authored import StateDbVerifier, _authored, message_time, not_injected_sql
+from quoth.ledger.cli import main as ledger_cli
 from quoth.ledger.compile import compile_core
 from quoth.control.memory import MemoryViews
 from quoth.refresh import sha
 from quoth.serving import ServingSnapshot
-from conftest import write_vault
+from conftest import hermes_compact, write_vault
 from test_sidecar import REPO, _load_plugin
 
 NOW = "2026-12-14T09:00:00.000Z"
@@ -41,11 +43,17 @@ def conn(tmp_path):
     c.close()
 
 
+def _words(loc):
+    """The owner's words quoted from message `loc`: two facts of one message quote them both."""
+    return "said " + hashlib.sha1(loc.encode()).hexdigest()[:12]
+
+
 def _fact(conn, text, valid_from=None, *, key="city", auto=True, now=NOW, kind="identity", accept=False,
-          loc=None, supersedes=None):
-    # Each fact comes from its own message unless `loc` names the one it shares.
+          loc=None, supersedes=None, quote=None):
+    # Each fact comes from its own message unless `loc` names the one it shares; it quotes that message's words
+    # unless `quote` names other words of it.
     out = core.propose(conn, text=text, kind=kind, origin="owner_statement", proposer="job",
-                       evidence_quote="quoted words", evidence_locator=loc or f"hermes:tg1:{text}",
+                       evidence_quote=quote or _words(loc or text), evidence_locator=loc or f"hermes:tg1:{text}",
                        verifier=lambda loc, q: True, subject_key=key, valid_from=valid_from,
                        auto=auto, now=now, supersedes=supersedes)
     if accept:
@@ -637,9 +645,55 @@ def test_an_existing_ledger_gets_the_link_indexes_at_open(tmp_path):
     conn = core.open_ledger(path)
     names = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'index'")}
     assert {"claims_supersedes", "claims_superseded_by"} <= names
-    assert [r[0] for r in conn.execute("SELECT version FROM ledger_migrations ORDER BY 1")] == [1, 2, 3, 4, 5]
+    assert [r[0] for r in conn.execute("SELECT version FROM ledger_migrations ORDER BY 1")] == [1, 2, 3, 4, 5, 6]
     assert conn.execute("SELECT text FROM claims").fetchall()[0][0] == "Kept."
     assert "day_place" in {r[1] for r in conn.execute("PRAGMA table_info(claims)")}  # a column, added by migration 5
+    conn.close()
+
+
+def _main_ledger(path):
+    """A connection to a new ledger as main left it: migrations 1-5."""
+    old = sqlite3.connect(path, isolation_level=None)
+    old.execute("CREATE TABLE ledger_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL,"
+                " applied_at TEXT NOT NULL DEFAULT 'x')")
+    for version, name, sql in core._migrations()[:5]:
+        for statement in core._statements(sql):
+            old.execute(statement)
+        old.execute("INSERT INTO ledger_migrations(version, name) VALUES (?, ?)", (version, name))
+    return old
+
+
+def test_a_migration_another_process_just_applied_is_not_applied_again(tmp_path, monkeypatch):
+    # Processes open main's ledger at once: each reads 1-5 as applied, and only one may drop the columns.
+    path = tmp_path / "main.db"
+    _main_ledger(path).close()
+    real = core._tx
+
+    def another_process_first(conn):
+        monkeypatch.setattr(core, "_tx", real)
+        core.open_ledger(path).close()  # between this opener's first read and its transaction
+        return real(conn)
+    monkeypatch.setattr(core, "_tx", another_process_first)
+    conn = core.open_ledger(path)
+    assert [r[0] for r in conn.execute("SELECT version FROM ledger_migrations")] == [1, 2, 3, 4, 5, 6]
+    assert "use_count" not in [r[1] for r in conn.execute("PRAGMA table_info(claims)")]
+    conn.close()
+
+
+def test_a_restated_date_survives_the_upgrade_that_drops_the_use_counts(tmp_path):
+    # A ledger as main left it (migrations 1-5): "I live in Berlin" said on 2026-11-01, restated to 2026-04-01.
+    path = tmp_path / "main.db"
+    old = _main_ledger(path)
+    old.execute("INSERT INTO claims(id, text, kind, origin, proposer, review_status, valid_from, recorded_at,"
+                " reviewed_at, subject_key) VALUES (1, 'I live in Berlin.', 'identity', 'owner_statement', 'job',"
+                " 'accepted', '2026-11-01T00:00:00.000Z', ?, ?, 'city')", (NOW, NOW))
+    old.execute("INSERT INTO ledger_events(claim_id, action, actor, at, detail) VALUES (1, 'restated', 'job', ?, ?)",
+                (NOW, json.dumps({"valid_from": "2026-04-01T00:00:00.000Z", "locator": "hermes:tg1:3",
+                                  "origin": "owner_statement"})))
+    old.close()
+    conn = core.open_ledger(path)
+    assert core.spans(conn, [1])[1] == ("2026-04-01T00:00:00.000Z", None)
+    assert "- I live in Berlin. (since 2026-04-01)\n" in compile_core(conn)["text"]
     conn.close()
 
 
@@ -675,7 +729,7 @@ LATER = "2026-12-15T03:00:00.000Z"
 def test_a_rerun_in_other_words_waits_for_review_and_leaves_no_zero_length_past_value(conn):
     first = _fact(conn, "Lives in Brask.", "2026-12-09", loc=SAME)["claim"]["id"]
     again = _fact(conn, "Ari lives in Brask.", "2026-12-09", loc=SAME)  # the nightly job words it differently
-    assert again["auto_refused"] == "same_source" and again["claim"]["review_status"] == "pending"
+    assert again["auto_refused"] == "same_quote" and again["claim"]["review_status"] == "pending"
     assert core.history(conn, [first]) == {} and core.get(conn, first)["current"]
     # Another source stating another value on the same day is a tie: it waits too (`same_date`).
     other = _fact(conn, "Lives in Quendorf.", "2026-12-09", loc="hermes:tg9:4")
@@ -859,8 +913,8 @@ def test_a_live_same_fact_is_a_no_op(conn):
                          ids=["Berlin then Munich", "Munich then Berlin"])
 @pytest.mark.parametrize("named", [True, False], ids=["supersedes", "no supersedes"])
 def test_one_source_giving_two_values_at_one_instant(conn, order, named):
-    a = _fact(conn, order[0], "2026-12-09", loc=SAME)["claim"]["id"]
-    b = _fact(conn, order[1], "2026-12-09", loc=SAME, supersedes=a if named else None)
+    a = _fact(conn, order[0], "2026-12-09", loc=SAME, quote=order[0])["claim"]["id"]
+    b = _fact(conn, order[1], "2026-12-09", loc=SAME, quote=order[1], supersedes=a if named else None)
     if named:  # an explicit replacement is never a duplicate: it is the current value
         assert b["decision"] == "supersede_proposed" and b["auto_accepted"] and "auto_refused" not in b
         assert _standing(conn) == [b["claim"]["id"]]
@@ -928,12 +982,10 @@ def test_a_removed_replacement_joins_its_two_subjects_no_more(conn, remove):
     assert _accepted_now(conn) == ["Lives in Brask.", "Works at Grove."]
 
 
-@pytest.mark.parametrize("leave", ["waits", "expires", "dropped"])
+@pytest.mark.parametrize("leave", ["waits", "dropped"])
 def test_a_pending_replacement_joins_nothing(conn, leave):
     _, fennel = _bridge(conn, auto=False)
-    if leave == "expires":
-        assert core.expire_pending(conn, now="2027-01-20T09:00:00.000Z") == [fennel]
-    elif leave == "dropped":
+    if leave == "dropped":
         _drop(conn, fennel)
     _fact(conn, "Works at Grove.", "2026-12-05", key="job")
     assert _accepted_now(conn) == ["Lives in Brask.", "Works at Grove."]
@@ -1020,13 +1072,14 @@ def test_an_older_dated_proposal_does_not_expire_an_undated_pending_claim(conn):
 
 
 def test_a_value_dated_earlier_than_the_current_one_says_it_landed_as_history(app, monkeypatch):
-    _propose(app, text="Ari lives in Zanzibar.", quote="moved to Quendorf", locator="hermes:tg1:1", auto=True,
+    # Three values from one message, each quoting other words of it.
+    _propose(app, text="Ari lives in Zanzibar.", quote="I moved to", locator="hermes:tg1:1", auto=True,
              valid_from="2026-09-01", subject_key="city")
-    late = _propose(app, text="Ari lived in Brask.", quote="moved to Quendorf", locator="hermes:tg1:1", auto=True,
+    late = _propose(app, text="Ari lived in Brask.", quote="Quendorf at the", locator="hermes:tg1:1", auto=True,
                     valid_from="2026-02-01", subject_key="city")
     assert late["decision"] == "supersede_proposed" and late["claim"]["review_status"] == "accepted"
     assert late["claim"]["current"] is False
-    newer = _propose(app, text="Ari lives in Ostrava.", quote="moved to Quendorf", locator="hermes:tg1:1", auto=True,
+    newer = _propose(app, text="Ari lives in Ostrava.", quote="start of March", locator="hermes:tg1:1", auto=True,
                      valid_from="2026-11-01", subject_key="city")
     assert newer["claim"]["current"] is True
     plugin = _load_plugin(monkeypatch, REPO / "hermes_plugin" / "quoth")
@@ -1281,8 +1334,8 @@ def test_an_explicit_replacement_on_the_same_day_is_not_a_tie(conn):
 
 
 def test_a_rerun_with_a_date_only_valid_from_is_caught_by_the_same_source_check(conn):
-    first = _fact(conn, "Lives in Brask.", "2026-12-09T14:32:00Z", loc=SAME)["claim"]["id"]
-    again = _fact(conn, "Ari lives in Brask.", "2026-12-09", loc=SAME)  # exact time, then date-only
+    first = _fact(conn, "Lives in Brask.", "2026-12-09T14:32:00Z", loc=SAME, quote="in Brask")["claim"]["id"]
+    again = _fact(conn, "Ari lives in Brask.", "2026-12-09", loc=SAME, quote="I live")  # exact time, then date-only
     assert again["auto_refused"] == "same_source" and again["claim"]["review_status"] == "pending"
     assert core.history(conn, [first]) == {} and core.get(conn, first)["current"]
 
@@ -1315,7 +1368,7 @@ def test_open_settles_the_subjects_it_redated_in_statement_order(tmp_path):
 
 def _job(conn, text, vf, now, auto):
     return core.propose(conn, text=text, kind="identity", origin="owner_statement", proposer="job",
-                        evidence_quote="q", evidence_locator=f"hermes:tg1:{text}", verifier=lambda l, q: True,
+                        evidence_quote=_words(text), evidence_locator=f"hermes:tg1:{text}", verifier=lambda l, q: True,
                         subject_key="job", valid_from=vf, auto=auto, now=now)
 
 
@@ -1478,7 +1531,7 @@ def test_an_empty_locator_is_no_locator_for_owner_messages(app):
         app.owner_messages({"locator": ""})
 
 
-# ------------------------------------------------------------------ one message once: copies a compaction kept
+# ------------------------------------------------------------------ copies a compaction kept
 
 DAY0 = 1_766_188_800.0  # 2025-12-20T00:00Z
 DAY = {"since": "2025-12-20", "until": "2025-12-21"}
@@ -1513,72 +1566,57 @@ def _pages(app, limit, **day):
     return pages
 
 
-def test_copies_of_one_message_are_listed_once_by_the_lowest_id(copies):
-    listed = copies.owner_messages(DAY)["messages"]
-    assert [(m["locator"], m["text"]) for m in listed] == [
-        ("hermes:tg3:101", "I keep bees on the north terrace."), ("hermes:tg3:102", "I keep bees on the south terrace."),
-        ("hermes:tg3:106", "I repaired the garden gate yesterday.")]  # beta shares alpha's timestamp: two messages
-    assert all(set(m) == {"locator", "timestamp", "text", "cited_by"} for m in listed)  # no `copies` on the wire
+def test_copies_of_a_message_are_listed_once_and_a_claim_taken_again_from_a_copy_waits_for_review(copies):
+    # The copies a compaction kept are one message, listed by its lowest id; beta shares the timestamp but not the
+    # words, and the gate message is another message. The quote rule keeps a claim taken again from a copy out of
+    # memory until the owner says which it is.
+    assert _pages(copies, 2) == [["hermes:tg3:101", "hermes:tg3:102"], ["hermes:tg3:106"]]
+    first = _propose(copies, text="Ari keeps bees on the north terrace.", quote="keep bees on the north terrace",
+                     locator="hermes:tg3:101", auto=True)
+    again = _propose(copies, text="Ari has bees on the north terrace.", quote="I keep bees on the north terrace",
+                     locator="hermes:tg4:105", auto=True)
+    assert first["auto_accepted"] and again["auto_refused"] == "same_quote" and not again["auto_accepted"]
+    listed = {m["locator"]: [c["id"] for c in m["cited_by"]] for m in copies.owner_messages(DAY)["messages"]}
+    both = [first["claim"]["id"], again["claim"]["id"]]
+    assert listed == {"hermes:tg3:101": both, "hermes:tg3:102": [], "hermes:tg3:106": []}
+    whole = copies.owner_messages({"locator": "hermes:tg3:103"})["messages"]
+    assert set(whole[0]) == {"locator", "timestamp", "text", "truncated", "cited_by"}
+    assert [c["id"] for c in whole[0]["cited_by"]] == both
 
 
-@pytest.mark.parametrize("limit,expected", [
-    (1, [["hermes:tg3:101"], ["hermes:tg3:102"], ["hermes:tg3:106"]]),
-    (2, [["hermes:tg3:101", "hermes:tg3:102"], ["hermes:tg3:106"]]),
-    (3, [["hermes:tg3:101", "hermes:tg3:102", "hermes:tg3:106"]])])
-def test_paging_between_copies_neither_drops_nor_repeats_a_message(copies, limit, expected):
-    assert _pages(copies, limit) == expected
-
-
-@pytest.mark.parametrize("offset,expected", [
-    (0, ["hermes:tg3:101", "hermes:tg3:102", "hermes:tg3:106"]), (1, ["hermes:tg3:102", "hermes:tg3:106"]),
-    (2, ["hermes:tg3:106"]), (3, ["hermes:tg3:106"]), (4, ["hermes:tg3:106"]), (5, ["hermes:tg3:106"]),
-    (6, [])])
-def test_a_page_starting_inside_a_group_of_one_timestamp_skips_copies_of_an_earlier_page(copies, offset, expected):
-    # Offsets 2-4 start on copies of alpha (103, 104, 105): their first copy, 101, is before the page.
+@pytest.mark.parametrize("offset", [1, 2, 3, 4, 5])
+def test_a_page_that_starts_between_two_copies_does_not_list_the_later_one(copies, offset):
+    # Offsets count rows: 2 to 4 start on copies of alpha (103, 104, 105) whose first copy, 101, is before the page.
+    expected = ["hermes:tg3:102", "hermes:tg3:106"] if offset == 1 else ["hermes:tg3:106"]
     page = copies.owner_messages({**DAY, "offset": offset})
     assert [m["locator"] for m in page["messages"]] == expected and page["next_offset"] is None
 
 
-def test_an_unlisted_earlier_row_does_not_hide_the_first_listed_copy(app):
-    # An earlier row with alpha's words in a session whose id no locator can name is never listed: the
-    # tg3 row after it is the first listed copy, on any page (Opus r1, Low 1).
-    _add_rows(app, [(201, "bad sess", DAY0 + 10, ALPHA), (202, "tg3", DAY0 + 10, ALPHA), (203, "tg3", DAY0 + 20, GAMMA)],
-              sessions=("bad sess", "tg3"))
-    assert _pages(app, 1) == [["hermes:tg3:202"], ["hermes:tg3:203"]]
-    assert [m["locator"] for m in app.owner_messages({**DAY, "offset": 1})["messages"]] == [
-        "hermes:tg3:202", "hermes:tg3:203"]
+def _set_flags(app, message_id, active, compacted):
+    db = sqlite3.connect(app.state_db)
+    db.execute("UPDATE messages SET active = ?, compacted = ? WHERE id = ?", (active, compacted, message_id))
+    db.commit()
+    db.close()
 
 
-def test_a_claim_on_the_newest_copy_is_cited_by_the_listed_copy_and_the_whole_read(copies):
-    newest = _propose(copies, text="Ari keeps bees on the north terrace.", quote="keep bees on the north terrace",
-                      locator="hermes:tg4:105", auto=True)["claim"]["id"]
-    oldest = _propose(copies, text="Ari keeps bees.", kind="preference", quote="I keep bees",
-                      locator="hermes:tg3:101")["claim"]["id"]
-    middle = _propose(copies, text="Ari has a terrace.", kind="environment", quote="north terrace",
-                      locator="hermes:tg3:104", auto=True)["claim"]["id"]
-    other = _propose(copies, text="Ari fixed the gate.", kind="project_state", quote="repaired the garden gate",
-                     locator="hermes:tg3:106", auto=True)["claim"]["id"]
-    for limit in (1, 3):  # copy 105 lies past the last row of a page of one message
-        first = copies.owner_messages({**DAY, "limit": limit})["messages"][0]
-        assert first["locator"] == "hermes:tg3:101"
-        assert [c["id"] for c in first["cited_by"]] == [newest, oldest, middle]  # by id, once each
-    assert [c["id"] for c in copies.owner_messages(DAY)["messages"][2]["cited_by"]] == [other]
-    for locator in ("hermes:tg3:101", "hermes:tg3:103", "hermes:tg4:105"):  # the read answers with the locator asked
-        whole = copies.owner_messages({"locator": locator})["messages"]
-        assert [m["locator"] for m in whole] == [locator] and set(whole[0]) == {
-            "locator", "timestamp", "text", "truncated", "cited_by"}
-        assert [c["id"] for c in whole[0]["cited_by"]] == [newest, oldest, middle]
-    beta = copies.owner_messages({"locator": "hermes:tg3:102"})["messages"][0]
-    assert beta["cited_by"] == []  # same timestamp, other words: another message
+@pytest.mark.parametrize("layout", ["summary", "merged"])
+def test_a_carrier_row_and_its_kept_original_are_listed_once(app, layout):
+    _add_rows(app, [(201, "tg3", DAY0 + 10, BERLIN)], sessions=("tg3",))
+    hermes_compact(app.state_db, 201, layout)
+    _set_flags(app, 201, 0, 1)  # the original kept (compacted), beside the active carrier
+    assert [m["locator"] for m in app.owner_messages(DAY)["messages"]] == ["hermes:tg3:201"]
 
 
-def test_copies_of_a_message_in_another_range_are_not_the_message(copies):
-    # A later day holds the same words: the same words at another time are another message.
-    _add_rows(copies, [(110, "tg3", DAY0 + 90_000, ALPHA)], sessions=())
-    claim = _propose(copies, text="Ari keeps bees on the north terrace.", quote="keep bees on the north terrace",
-                     locator="hermes:tg3:110", auto=True)["claim"]["id"]
-    assert copies.owner_messages(DAY)["messages"][0]["cited_by"] == []
-    assert [c["id"] for c in copies.owner_messages({"locator": "hermes:tg3:110"})["messages"][0]["cited_by"]] == [claim]
+def test_a_hidden_row_never_hides_a_visible_copy(app):
+    _add_rows(app, [(201, "tg3", DAY0 + 10, ALPHA), (202, "tg3", DAY0 + 10, ALPHA)], sessions=("tg3",))
+    _set_flags(app, 201, 0, 0)
+    assert [m["locator"] for m in app.owner_messages(DAY)["messages"]] == ["hermes:tg3:202"]
+
+
+def test_the_same_words_sent_at_another_time_are_listed_twice_and_their_copies_once(app):
+    _add_rows(app, [(201, "tg3", DAY0 + 10, ALPHA), (202, "tg3", DAY0 + 10, ALPHA), (203, "tg3", DAY0 + 20, ALPHA)],
+              sessions=("tg3",))
+    assert _pages(app, 1) == [["hermes:tg3:201"], ["hermes:tg3:203"]]
 
 
 def _todays_locators(state_db, since, until):
@@ -1613,6 +1651,76 @@ def test_a_copy_free_range_lists_the_same_locators_in_the_same_order_as_before(a
             assert got == expected
 
 
+def test_a_forgotten_memory_does_not_come_back_unreviewed_from_a_copy_of_its_message(app):
+    # Hermes can hold visible copies (same timestamp and words, other ids): they are one source for the locator rule.
+    msg = ("[Ari] I moved to a flat in Berlin last spring. The balcony faces the old canal and gets sun all "
+           "afternoon.")
+    _add_rows(app, [(201, "tg3", DAY0 + 10, msg), (202, "tg4", DAY0 + 10, msg)])
+    first = _propose(app, text="Ari lives in Berlin.", quote="I moved to a flat in Berlin",
+                     locator="hermes:tg3:201", auto=True)
+    assert first["auto_accepted"]
+    core.forget(app.conn, first["claim"]["id"], "wrong")
+    copy = _propose(app, text="Ari's home gets afternoon sun.", quote="gets sun all afternoon",
+                    locator="hermes:tg4:202", auto=True)
+    assert not copy["auto_accepted"] and copy["auto_refused"] == "has_history"
+    # The one listed row and each copy read whole show the claim, whichever copy it cites.
+    listed = app.owner_messages({**DAY, "limit": 10})["messages"]
+    assert {m["locator"]: [c["id"] for c in m["cited_by"]] for m in listed} == {"hermes:tg3:201": [copy["claim"]["id"]]}
+    whole = app.owner_messages({"locator": "hermes:tg4:202"})["messages"][0]
+    assert [c["id"] for c in whole["cited_by"]] == [copy["claim"]["id"]]
+
+
+BERLIN = ("[Ari] I moved to a flat in Berlin last spring. The balcony faces the old canal and gets sun all "
+          "afternoon.")
+
+
+@pytest.mark.parametrize("layout", ["summary", "merged"])
+def test_a_carrier_holds_the_owners_words_and_the_history_of_the_message_it_carries(app, layout):
+    # Forget a memory from a message; Hermes compacts, hiding that row and carrying the message into a new one.
+    _add_rows(app, [(201, "tg3", DAY0 + 10, BERLIN)], sessions=("tg3",))
+    first = _propose(app, text="Ari lives in Berlin.", quote="I moved to a flat in Berlin",
+                     locator="hermes:tg3:201", auto=True)
+    core.forget(app.conn, first["claim"]["id"], "wrong")
+    carrier = f"hermes:tg3:{hermes_compact(app.state_db, 201, layout)}"
+    # The carrier is the message's one visible copy, and the owner's words are read from it (main refused it) ...
+    assert [(m["locator"], m["text"]) for m in app.owner_messages(DAY)["messages"]] == [(carrier, BERLIN[6:])]
+    # ... and it is the same message: another sentence of it waits for review.
+    again = _propose(app, text="Ari's home gets afternoon sun.", quote="gets sun all afternoon", locator=carrier,
+                     auto=True)
+    assert not again["auto_accepted"] and again["auto_refused"] == "has_history"
+
+
+def test_cli_propose_from_a_carrier_has_the_history_of_the_message_it_carries(app, tmp_path, capsys):
+    _add_rows(app, [(201, "tg3", DAY0 + 10, BERLIN)], sessions=("tg3",))
+    first = _propose(app, text="Ari lives in Berlin.", quote="I moved to a flat in Berlin",
+                     locator="hermes:tg3:201", auto=True)
+    core.forget(app.conn, first["claim"]["id"], "wrong")
+    carrier = f"hermes:tg3:{hermes_compact(app.state_db, 201)}"
+    assert ledger_cli(["--ledger", str(tmp_path / "ledger.db"), "propose", "--kind", "environment",
+                       "--origin", "owner_statement", "--text", "Ari's home gets afternoon sun.",
+                       "--quote", "gets sun all afternoon", "--locator", carrier, "--auto",
+                       "--state-db", str(app.state_db)]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["auto_accepted"] is False and out["auto_refused"] == "has_history"
+
+
+def test_a_claim_citing_the_newest_copy_keeps_cited_by_and_has_history(app):
+    # Main's `find_authored` cites a message's newest copy; the listed copy shows that claim, and another copy sees
+    # its history, with nothing stored to map one copy to another.
+    _add_rows(app, [(201, "tg3", DAY0 + 10, BERLIN), (202, "tg3", DAY0 + 10, BERLIN)], sessions=("tg3",))
+    with app.lock:
+        old = core.propose(app.conn, text="Ari lives in Berlin.", kind="identity", origin="owner_statement",
+                           proposer="foreground", evidence_quote="I moved to a flat in Berlin",
+                           evidence_locator="hermes:tg3:202", verifier=StateDbVerifier(app.state_db),
+                           auto=True)["claim"]["id"]
+    listed = app.owner_messages(DAY)["messages"]
+    assert {m["locator"]: [c["id"] for c in m["cited_by"]] for m in listed} == {"hermes:tg3:201": [old]}
+    core.forget(app.conn, old, "wrong")
+    again = _propose(app, text="Ari's home gets afternoon sun.", quote="gets sun all afternoon",
+                     locator="hermes:tg3:201", auto=True)
+    assert not again["auto_accepted"] and again["auto_refused"] == "has_history"
+
+
 def test_a_page_reads_no_content_to_sort_and_reaches_messages_through_the_session_index(app, monkeypatch):
     _add_rows(app, COPY_ROWS)
     db = sqlite3.connect(app.state_db)
@@ -1628,10 +1736,12 @@ def test_a_page_reads_no_content_to_sort_and_reaches_messages_through_the_sessio
         return c
     monkeypatch.setattr("quoth.ledger.authored.sqlite3.connect", spy)
     app.owner_messages(DAY)
-    ranged = [q for q in seen if "ORDER BY" in q]
-    assert len(ranged) == 1 and "m.content" not in ranged[0] and "CROSS JOIN" in ranged[0]
-    plan = " ".join(r[3] for r in real(app.state_db).execute("EXPLAIN QUERY PLAN " + ranged[0]))
-    assert "SEARCH m USING INDEX idx_messages_session" in plan
+    ranged = [q for q in seen if "ORDER BY" in q]  # the range, then each walked row's earlier rows of its instant
+    assert sum("m.timestamp >=" in q for q in ranged) == 1 and len(ranged) > 1
+    for query in ranged:
+        assert "m.content" not in query and "CROSS JOIN" in query
+        plan = " ".join(r[3] for r in real(app.state_db).execute("EXPLAIN QUERY PLAN " + query))
+        assert "SEARCH m USING INDEX idx_messages_session" in plan, (query, plan)
 
 
 def test_message_time_of_a_missing_state_db_is_none(tmp_path):
@@ -1643,7 +1753,7 @@ def test_distinct_facts_from_one_morning_page_are_all_added(conn):
     page = "Morning Pages/2026-12-13.md"
     for text, key in [("Lives in Brask.", "home_city"), ("Works at Ember.", "employer"),
                       ("Likes rye bread.", None), ("Plays the cello.", "hobby")]:
-        out = _fact(conn, text, "2026-12-13", key=key, loc=page)
+        out = _fact(conn, text, "2026-12-13", key=key, loc=page, quote=text)  # each quoting its own lines
         assert out["auto_accepted"] and "auto_refused" not in out, text
 
 
@@ -1947,3 +2057,34 @@ def test_a_restatement_counts_as_a_re_proposal_in_health(conn):
     _fact(conn, "Lives in Brask.", "2026-03-01")  # Brask is a past value: no match, a pending claim (has_history)
     _fact(conn, "Lives in Quendorf.", "2026-10-01")
     assert core.health(conn, now=NOW)["last_7d"]["re_proposed"] == 2
+
+
+# ------------------------------------------------------------------ since, or said on
+
+@pytest.mark.parametrize("since,authority,shown", [
+    ("2026-03-01T00:00:00.000Z", "owner", "since 2026-03-01"),  # a day the owner stated
+    ("2026-03-01", "owner", "since 2026-03-01"),
+    ("2026-03-01", "assistant", "since 2026-03-01"),
+    ("2026-03-01T14:05:09.120Z", "owner", "said on 2026-03-01"),  # when the words were written: no day was stated
+    ("2026-03-01T00:00:00.001Z", "owner", "said on 2026-03-01"),
+    ("2026-03-01T14:05:09.120Z", "imported", "noted on 2026-03-01"),
+    ("2026-03-01T14:05:09.120Z", "assistant", "noted on 2026-03-01")])  # the owner never said the assistant's words
+def test_a_start_reads_since_a_stated_day_else_said_on_or_noted_on(since, authority, shown):
+    assert core.dated(since, authority) == shown
+
+
+def test_the_core_and_recall_say_said_on_for_a_memory_with_no_stated_date(app):
+    # Dated by the cited message (no valid_from given): said on that message's day, never "since" it.
+    said = _propose(app, text="Ari lives in Quendorf.", quote="moved to Quendorf", locator="hermes:tg1:1",
+                    auto=True)["claim"]
+    stated = _fact(app.conn, "Ari keeps a cat.", "2026-03-01", key="pet")["claim"]
+    guessed = core.propose(app.conn, text="Ari may like Quendorf.", kind="identity", origin="assistant_proposal",
+                           proposer="t", valid_from="2025-12-07T09:00:00Z")["claim"]
+    for cid in (said["id"], stated["id"], guessed["id"]):
+        core.accept(app.conn, cid, now=NOW)
+    text = compile_core(app.conn)["text"]
+    assert "- Ari lives in Quendorf. (said on 2025-12-06)\n" in text and "- Ari keeps a cat. (since 2026-03-01)\n" in text
+    assert "- Ari may like Quendorf. (noted on 2025-12-07) [inferred]\n" in text
+    lines = app.prefetch({"query": "where does Ari live Quendorf"})["text"].splitlines()
+    assert f"- #{said['id']} identity (said on 2025-12-06): Ari lives in Quendorf." in lines
+    assert f"- #{guessed['id']} identity (noted on 2025-12-07): Ari may like Quendorf. [inferred]" in lines

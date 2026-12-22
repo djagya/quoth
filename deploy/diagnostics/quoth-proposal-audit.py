@@ -20,7 +20,7 @@ not proposals). Its outcome, from the ledger as it is now:
     duplicate_rejected  rejected as a duplicate of another claim
     superseded          ended without a decision: a newer proposal for its slot (latest
                         wins), or an accepted claim that superseded it
-    expired             pending past the age limit (`quoth ledger expire`)
+    expired             pending past the age limit (an expiry older releases had)
     pending             still waiting for review
 
 `rejection_share` = (rejected + duplicate_rejected) / owner-decided (both accepted kinds and
