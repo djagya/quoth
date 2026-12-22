@@ -186,7 +186,7 @@ def test_claim_detail_has_chain_suggestion_and_full_history(control):
 def _unreviewed(conn, text, now="2020-01-01T00:00:00.000Z"):
     """Added from the owner's verified words, not reviewed: accepted at once."""
     return ledger.propose(conn, text=text, kind="taste", origin="owner_statement", proposer="job",
-                          evidence_quote="my own words", evidence_locator="hermes:tg1:1",
+                          evidence_quote=text, evidence_locator="hermes:tg1:1",
                           verifier=lambda loc, q: True, auto=True, now=now)["claim"]["id"]
 
 
@@ -221,7 +221,7 @@ def test_claim_detail_carries_the_quote_and_where_from(control, ledger_db):
     _, conn, _ = ledger_db
     claim_id = _unreviewed(conn, "Likes rye bread from the corner bakery.")
     c = call(app, PREFIX + f"/memory/claims/{claim_id}")[1]["claim"]
-    assert c["evidence_quote"] == "my own words" and c["evidence_locator"] == "hermes:tg1:1"
+    assert c["evidence_quote"] == "Likes rye bread from the corner bakery." and c["evidence_locator"] == "hermes:tg1:1"
     assert c["auto_accepted"] == 1 and c["reviewed_at"] is None and c["quote_verified"] == 1
     assert c["valid_from"] and c["recorded_at"]
 
