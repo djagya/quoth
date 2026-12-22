@@ -1,9 +1,8 @@
-"""Bounded identity-only gold aliases; no note paths/text in public reports."""
+"""Bounded identity-only gold resolution; no note paths/text in public reports."""
 from __future__ import annotations
 
 from collections import defaultdict
 from contextlib import closing
-import json
 from pathlib import Path
 import re
 
@@ -40,7 +39,7 @@ def resolve(datasets, old, candidate):
     by_hash = defaultdict(list)
     for path, identity in candidate.items():
         by_hash[identity].append(path)
-    anchored, aliases = {}, {}
+    anchored = {}
     report = {'renamed': 0, 'stale': 0, 'ids': []}
     affected = set()
     excessive = False
@@ -50,7 +49,7 @@ def resolve(datasets, old, candidate):
             raise ValueError('gold_ids_invalid')
         kept, stale = [], 0
         for row in rows:
-            paths, mapped = [], {}
+            paths, renamed = [], False
             for path in row['expected_paths']:
                 if Path(path).is_absolute() or '..' in Path(path).parts:
                     raise ValueError('gold_path_invalid')
@@ -61,24 +60,23 @@ def resolve(datasets, old, candidate):
                     if len(matches) != 1:
                         break
                     paths.append(matches[0])
-                    mapped[path] = matches[0]
+                    renamed = True
             if (len(paths) != len(row['expected_paths'])
                     or len(set(paths)) != len(set(row['expected_paths']))):
                 stale += 1
                 report['stale'] += 1
                 affected.add(row['id'])
                 continue
-            if mapped:
+            if renamed:
                 report['renamed'] += 1
                 affected.add(row['id'])
-                aliases.update(mapped)
             kept.append({**row, 'expected_paths': paths})
         anchored[name] = kept
         excessive |= stale * 10 > len(rows) or (stale > 0 and len(kept) < 30)
     report['ids'] = sorted(affected)
     if excessive:
         raise ExcessiveDrift(report)
-    return anchored, aliases, report
+    return anchored, report
 
 
 def snapshot_inventory(db):

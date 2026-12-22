@@ -18,7 +18,6 @@ from pathlib import Path
 import re
 import shutil
 import signal
-import sys
 import threading
 import time
 import uuid

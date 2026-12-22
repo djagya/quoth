@@ -1,8 +1,6 @@
 """Nightly safety/gate tests: synthetic DBs, no live vault/model/serving writes."""
-import asyncio
 from concurrent.futures import ThreadPoolExecutor
 import fcntl
-import gc
 import json
 from pathlib import Path
 import threading
