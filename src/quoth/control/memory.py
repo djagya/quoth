@@ -116,7 +116,7 @@ def _row(c: dict) -> dict:
     """One table row: no quote, no reason text; the detail view has the rest."""
     return {k: c.get(k) for k in ("id", "text", "kind", "origin", "authority", "review_status", "current",
                                   "recorded_at", "quote_verified", "supersedes", "superseded_by",
-                                  "valid_to", "auto_accepted")}
+                                  "auto_accepted")} | {"valid_to": ledger._day(c["valid_to"]) or None}
 
 
 def _digest_positions(rows: list[dict]) -> dict[int, int]:
@@ -254,9 +254,7 @@ class MemoryViews:
                 or type(limit) is not int or not 1 <= limit <= MAX_PAGE:
             raise MemoryViewError(400, "invalid_filter")
         where, args = [], []
-        if status == "current":
-            where.append(ledger._CURRENT)
-        elif status:
+        if status and status != "current":
             where.append("review_status = ?")
             args.append(status)
         if added:
@@ -273,6 +271,8 @@ class MemoryViews:
         conn = self._ledger()
         try:
             rows = ledger.claims(conn, " AND ".join(where) or "1", args, order="id DESC")
+            if status == "current":
+                rows = [c for c in rows if c["current"]]
             if q.strip():
                 rows = [r for r in rows if ledger.text_matches(r["text"], q.strip())]
             page = rows[offset:offset + limit]
@@ -305,6 +305,7 @@ class MemoryViews:
                 raise MemoryViewError(404, "claim_unknown")
             # When its value held, as recall shows it: days in the server's time zone.
             c["since"], c["until"] = ledger._day(c["since"]) or None, ledger._day(c["valid_to"]) or None
+            c["valid_to"] = c["until"]
             events = ledger.claim_events(conn, claim_id, detail=True)
             tip = ledger.current_suggestion(conn, claim_id)
             chain = self._chain(conn, c)

@@ -67,7 +67,7 @@ def test_the_header_says_plainly_what_each_marker_means(ledger):
     unreviewed = _auto(ledger, "Plays the cello.")
     _pick(ledger, [owner, inferred, unreviewed])
     lines = _lines(compile_core(ledger)["text"])
-    assert lines == [f"- Name: Platypus. (said on {DAY})", f"- Likes green tea. (noted on {DAY}) [inferred]",
+    assert lines == [f"- Name: Platypus. (noted on {DAY})", f"- Likes green tea. (noted on {DAY}) [inferred]",
                      "- Plays the cello. (since 2026-09-01) [unreviewed]"]
     assert "Unmarked lines were reviewed by the owner." in HEADER
     assert "[unreviewed]: your summary of the owner's words (the quote was checked, the wording was not)." in HEADER

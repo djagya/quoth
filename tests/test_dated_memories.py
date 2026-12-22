@@ -11,11 +11,12 @@ import shutil
 import sqlite3
 import tempfile
 import threading
+import time
 
 import pytest
 
 from quoth import episodes as ep
-from quoth import relevance, scopes, sidecar
+from quoth import history, relevance, scopes, sidecar
 from quoth.ledger import authored as ep_authored
 from quoth.db import open_db
 from quoth.embed.backends import get_embedder
@@ -25,7 +26,7 @@ from quoth.ingest import ingest_vault
 from quoth.ledger import core
 from quoth.ledger.authored import StateDbVerifier, _authored, message_time, not_injected_sql
 from quoth.ledger.cli import main as ledger_cli
-from quoth.ledger.compile import compile_core
+from quoth.ledger.compile import compile_core, core_input
 from quoth.control.memory import MemoryViews
 from quoth.refresh import sha
 from quoth.serving import ServingSnapshot
@@ -1396,7 +1397,55 @@ def test_a_correction_naming_supersedes_replaces_a_newer_dated_value(conn, auto)
     assert _current_texts(conn) == ["Lives in Berlin."]
     assert core.get(conn, quendorf)["superseded_by"] == berlin
     assert [h["id"] for h in core.history(conn, [berlin])[berlin]] == [quendorf]
-    assert core.get(conn, quendorf)["valid_to"] == "2026-12-12T10:00:00.000Z"  # ends when corrected, not before it began
+    assert core.get(conn, quendorf)["valid_to"] == "2026-11-20T00:00:00.000Z"  # it never held: Berlin did all along
+
+
+def test_a_corrected_value_shows_no_end_inside_its_correction_when_a_later_value_exists(conn):
+    # J-3667: Berlin (since March) corrects Quendorf (November); Oslo, linked to neither, follows in December.
+    quendorf, berlin = _berlin_corrects_quendorf(conn, False)
+    oslo = _fact(conn, "Lives in Oslo.", "2026-12-13", accept=True, now="2026-12-13T10:00:00.000Z")["claim"]["id"]
+    assert [(h["id"], h["valid_from"][:10], h["valid_to"][:10]) for h in core.history(conn, [oslo])[oslo]] == [
+        (berlin, "2026-03-01", "2026-12-13"), (quendorf, "2026-11-20", "2026-11-20")]
+
+
+def test_a_value_ends_where_the_correction_after_it_starts_not_where_the_corrected_value_did(conn):
+    brask = _fact(conn, "Lives in Brask.", "2026-01-05")["claim"]["id"]
+    quendorf, berlin = _berlin_corrects_quendorf(conn, False)  # November, corrected to March
+    assert [(h["id"], h["valid_from"][:10], h["valid_to"][:10]) for h in core.history(conn, [berlin])[berlin]] == [
+        (quendorf, "2026-11-20", "2026-11-20"), (brask, "2026-01-05", "2026-03-01")]
+
+
+def test_nothing_a_later_value_did_is_stored_on_the_one_it_replaced(conn):
+    old, new = (_fact(conn, f"Lives in {city}.", day)["claim"]["id"] for city, day in (("Brask", "2026-01-01"),
+                                                                                    ("Quendorf", "2026-06-01")))
+    stored = "SELECT valid_to, superseded_by, superseded_at FROM claims WHERE id = ?"
+    assert tuple(conn.execute(stored, (old,)).fetchone()) == (None, None, None)
+    assert (core.get(conn, old)["valid_to"], core.get(conn, old)["superseded_by"]) == ("2026-06-01T00:00:00.000Z", new)
+    assert core.forget(conn, new, "moved", now=NOW)["valid_to"] == NOW == conn.execute(stored, (new,)).fetchone()[0]
+
+
+def test_an_upgraded_ledger_reads_its_ends_from_its_subjects_and_drops_the_stored_ones(tmp_path):
+    # A 0.21 ledger: stored ends, one of them J-3667's (Quendorf until Oslo, over Berlin's months), and a forgotten job.
+    path = tmp_path / "ledger.db"
+    old = core.open_ledger(path)
+    quendorf, berlin = _berlin_corrects_quendorf(old, False)
+    oslo = _fact(old, "Lives in Oslo.", "2026-12-13", accept=True, now="2026-12-13T10:00:00.000Z")["claim"]["id"]
+    job = _fact(old, "Works at Ember.", "2026-02-01", key="job")["claim"]["id"]
+    core.forget(old, job, "left", now=NOW)
+    for cid, by in ((quendorf, berlin), (berlin, oslo)):
+        old.execute("UPDATE claims SET valid_to = '2026-12-13T00:00:00.000Z', superseded_by = ?, superseded_at = ?"
+                    " WHERE id = ?", (by, NOW, cid))
+    old.execute("DELETE FROM ledger_migrations WHERE version = 7")
+    old.close()
+    conn = core.open_ledger(path)
+    assert _current_texts(conn) == ["Lives in Oslo."]
+    assert [(h["id"], h["valid_from"][:10], h["valid_to"][:10], h["superseded_by"])
+            for h in core.history(conn, [oslo])[oslo]] == [
+        (berlin, "2026-03-01", "2026-12-13", oslo), (quendorf, "2026-11-20", "2026-11-20", berlin)]
+    assert [tuple(r) for r in conn.execute("SELECT id, valid_to FROM claims WHERE valid_to IS NOT NULL"
+                                           " OR superseded_by IS NOT NULL OR superseded_at IS NOT NULL")] == [(job, NOW)]
+    assert core.get(conn, job)["forget_reason"] == "left" and not core.get(conn, job)["current"]
+    conn.close()
 
 
 def test_an_earlier_dated_value_with_no_link_stays_history_beside_a_correction(conn):
@@ -1943,7 +1992,7 @@ def test_recall_shows_the_restated_since_and_the_past_value_ending_there(app):
     assert any(line.startswith(f"- #{quendorf} identity (since 2026-05-01): Ari lives in Quendorf.") for line in lines)
     assert any(f"#{brask} previously (from 2026-02-01 until 2026-05-01;" in line for line in lines)
     claim = MemoryViews(ledger_path=app.ledger_path).claim(quendorf)["claim"]
-    assert (claim["since"], claim["until"], claim["valid_from"]) == (D[5], None, D[9])
+    assert (claim["since"], claim["until"], claim["valid_from"]) == ("2026-05-01", None, D[9])
 
 
 def test_an_earlier_restatement_keeps_the_core_s_claims_and_dates_its_line_earlier(conn):
@@ -2044,16 +2093,41 @@ def test_a_restatement_counts_as_a_re_proposal_in_health(conn):
 
 # ------------------------------------------------------------------ since, or said on
 
-@pytest.mark.parametrize("since,authority,shown", [
-    ("2026-03-01T00:00:00.000Z", "owner", "since 2026-03-01"),  # a day the owner stated
-    ("2026-03-01", "owner", "since 2026-03-01"),
-    ("2026-03-01", "assistant", "since 2026-03-01"),
-    ("2026-03-01T14:05:09.120Z", "owner", "said on 2026-03-01"),  # when the words were written: no day was stated
-    ("2026-03-01T00:00:00.001Z", "owner", "said on 2026-03-01"),
+@pytest.mark.parametrize("since,origin,shown", [
+    ("2026-03-01T00:00:00.000Z", "owner_statement", "since 2026-03-01"),  # a day the owner stated
+    ("2026-03-01", "owner_note", "since 2026-03-01"),
+    ("2026-03-01", "assistant_proposal", "since 2026-03-01"),
+    ("2026-03-01T14:05:09.120Z", "owner_statement", "said on 2026-03-01"),  # when the words were written: no day stated
+    ("2026-03-01T00:00:00.001Z", "owner_statement", "said on 2026-03-01"),
+    ("2026-03-01T14:05:09.120Z", "owner_note", "noted on 2026-03-01"),  # an undated note: when it was proposed
     ("2026-03-01T14:05:09.120Z", "imported", "noted on 2026-03-01"),
-    ("2026-03-01T14:05:09.120Z", "assistant", "noted on 2026-03-01")])  # the owner never said the assistant's words
-def test_a_start_reads_since_a_stated_day_else_said_on_or_noted_on(since, authority, shown):
-    assert core.dated(since, authority) == shown
+    ("2026-03-01T14:05:09.120Z", "assistant_proposal", "noted on 2026-03-01")])  # the owner never said these words
+def test_a_start_reads_since_a_stated_day_else_said_on_or_noted_on(since, origin, shown):
+    assert core.dated(since, origin) == shown
+
+
+@pytest.fixture
+def berlin_time(monkeypatch):
+    monkeypatch.setenv("TZ", "Europe/Berlin")
+    time.tzset()
+    yield
+    monkeypatch.undo()
+    time.tzset()
+
+
+def test_a_message_just_after_midnight_shows_its_own_day_in_the_server_s_zone(conn, berlin_time):
+    # Written at 00:30 on December 7 in Berlin: still December 6 in UTC. A date given as a day stays that day.
+    cid = _fact(conn, "Works at Ember.", "2026-12-06T23:30:00Z", key="job", accept=True, auto=False)["claim"]["id"]
+    _fact(conn, "Lives in Brask.", "2026-12-01", accept=True, auto=False)
+    text = compile_core(conn)["text"]
+    assert "- Works at Ember. (said on 2026-12-07)\n" in text and "- Lives in Brask. (since 2026-12-01)\n" in text
+    note = _fact(conn, "Works at Fennel.", "2026-12-07", key="job")  # that day's note ties with it: the owner tells which
+    assert note["auto_refused"] == "same_date" and core.get(conn, cid)["current"]
+    assert core.digest(conn)["pending"] == 1
+    items = {i["id"]: i["since"] for i in core_input(conn)["items"]}
+    assert items[cid] == "2026-12-07"
+    core.forget(conn, cid, "left", now="2026-12-20T23:30:00.000Z")
+    assert history.span(core.get(conn, cid)) == "from 2026-12-07 until 2026-12-21"
 
 
 def test_the_core_and_recall_say_said_on_for_a_memory_with_no_stated_date(app):

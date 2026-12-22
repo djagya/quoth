@@ -445,7 +445,7 @@ def _values(rows) -> tuple[list[tuple[str, int, sqlite3.Row]], dict[int, sqlite3
             first = row
             while first["proposer"] == "review_edit" and first["supersedes"] in accepted:
                 first = accepted[first["supersedes"]]
-            values[first["id"]] = (first["valid_from"] or "", first["id"], row)
+            values[first["id"]] = (first["valid_from"] or first["recorded_at"], first["id"], row)
             root[first["id"]] = wordings[-1]
             value_of.update((w["id"], first["id"]) for w in wordings)
     replaced_by = {}  # value -> the standing value that names it
@@ -612,7 +612,7 @@ def timeline(conn) -> dict[int, tuple[str, str | None, int | None]]:
         if row["review_status"] != "accepted" or claim_id in out:
             continue
         if not (row["forgotten"] or claim_id in restated or claim_id in links or len(links.get(row["subject_key"], ())) > 1):
-            out[claim_id] = (row["valid_from"], None, None)  # alone in its subject, as most are: nothing to work out
+            out[claim_id] = (row["valid_from"] or row["recorded_at"], None, None)  # alone in its subject, as most are: nothing to work out
             continue
         held = _spans(_subject(graph, claim_id), restated)
         # A forgotten claim joins nothing: it may sit in two subjects, and it says nothing about them.

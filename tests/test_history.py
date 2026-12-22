@@ -142,11 +142,11 @@ def test_history_never_shows_forgotten_pending_rejected_or_expired(conn):
     r = _add(conn, "Lives in Brask.", key="city", now=T[1], kind="identity", accept=False)
     core.reject(conn, r, actor="t", now=T[2])
     assert core.history(conn, [b, p2, c]) == {}
-    # A superseded value marked forgotten by hand is still never shown.
+    # A past value marked forgotten by hand is still never shown.
     old = _add(conn, "Drinks oat milk.", key="milk", now=T[0], kind="preference")
     new = _add(conn, "Drinks soy milk.", key="milk", now=T[1], kind="preference")
     assert [p["id"] for p in core.history(conn, [new])[new]] == [old]
-    conn.execute("UPDATE claims SET forget_reason = 'x' WHERE id = ?", (old,))
+    conn.execute("UPDATE claims SET forget_reason = 'x', valid_to = ? WHERE id = ?", (T[1], old))
     assert core.history(conn, [new]) == {}
 
 

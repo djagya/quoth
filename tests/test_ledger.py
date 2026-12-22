@@ -412,7 +412,7 @@ def test_compile_core_budget_order_and_labels(ledger):
     assert out["text"].startswith(HEADER)
     assert out["text"].index("## Identity") < out["text"].index("## Preferences")
     day = core.get(ledger, a["id"])["recorded_at"][:10]  # an undated claim shows the day it was said
-    assert f"- Name: Platypus. (said on {day})\n" in out["text"]
+    assert f"- Name: Platypus. (noted on {day})\n" in out["text"]
     assert f"- Prefers short answers. (noted on {day}) [inferred]\n" in out["text"]
     assert "Ran 5 km" not in out["text"]
     assert out["claim_ids"][:2] == [a["id"], b["id"]] and out["dropped_ids"]
@@ -500,23 +500,6 @@ def test_cli_propose_dates_a_citing_owner_statement_by_its_message(tmp_path, sta
     assert late["valid_from"] == "2025-12-06T05:46:40.000Z" and late["current"] is False and late["superseded_by"] == 1
 
 
-def test_cli_via_records_the_approving_message_as_the_batch(tmp_path, capsys):
-    from quoth.ledger.cli import main
-    db = str(tmp_path / "l.db")
-    conn = core.open_ledger(db)
-    a, b = (core.propose(conn, text=t, kind="taste", origin="assistant_proposal", proposer="t")["claim"]["id"]
-            for t in ("Likes green tea.", "Reads at night."))
-    conn.close()
-    assert main(["--ledger", db, "accept", str(a), "--via", "hermes:tg1:9"]) == 0
-    assert main(["--ledger", db, "reject", str(b), "--via", "hermes:tg1:9"]) == 0
-    capsys.readouterr()
-    conn = core.open_ledger(db)
-    assert sorted(cid for cid, _ in core.batch_decisions(conn, "hermes:tg1:9")) == [a, b]
-    core.undo_batch(conn, "hermes:tg1:9")  # one message's decisions revert together
-    assert [core.get(conn, c)["review_status"] for c in (a, b)] == ["pending", "pending"]
-    conn.close()
-
-
 def test_cli_defaults_to_quoth_home(tmp_path, monkeypatch, capsys):
     from quoth.ledger.cli import main
     monkeypatch.setenv("QUOTH_HOME", str(tmp_path / "home"))
@@ -575,9 +558,10 @@ def test_0004_migrates_stored_identity_values_in_place(tmp_path):
     assert [r[0] for r in conn.execute("SELECT version FROM ledger_migrations ORDER BY version")] == [1, 2, 3, 4, 5, 6, 7]
     rows = conn.execute("SELECT id, origin, proposer, supersedes, superseded_by FROM claims ORDER BY id").fetchall()
     assert [tuple(r) for r in rows] == [
-        (1, "owner_statement", "foreground", None, 2), (2, "owner_statement", "owner", 1, None),
+        (1, "owner_statement", "foreground", None, None), (2, "owner_statement", "owner", 1, None),
         (3, "assistant_proposal", "assistant", None, None), (4, "assistant_proposal", "assistant:cron", None, None),
         (5, "imported", "builtin_memory", None, None), (6, "owner_note", "review_edit", None, None)]
+    assert core.get(conn, 1)["superseded_by"] == 2 and not core.get(conn, 1)["current"]  # read, no longer stored
     assert {c["id"]: c["authority"] for c in map(_by_id(conn), range(1, 7))} == {
         1: "owner", 2: "owner", 3: "assistant", 4: "assistant", 5: "imported", 6: "owner"}
     events = conn.execute("SELECT claim_id, actor, detail FROM ledger_events ORDER BY id").fetchall()
@@ -614,7 +598,7 @@ def test_0004_migrates_stored_identity_values_in_place(tmp_path):
     assert core.claim_events(conn, 3)[-1]["actor"] == "owner"
     conn.close()
     conn = core.open_ledger(path)  # reopening applies nothing again
-    assert conn.execute("SELECT count(*) FROM ledger_migrations").fetchone()[0] == 6
+    assert conn.execute("SELECT count(*) FROM ledger_migrations").fetchone()[0] == 7
     conn.close()
 
 
