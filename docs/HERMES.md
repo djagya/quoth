@@ -349,7 +349,7 @@ against it.
    same claims cap, with the claim's gate verdict. Only accepted values a newer fact
    superseded count (never an edit's old wording, a forgotten, rejected, expired or pending
    claim): [past values](LEDGER.md#past-values-what-was-it-before). The path costs one
-   recursive SQL query (`ms.claims_history`); other turns run nothing extra.
+   read of the ledger (`ms.claims_history`); other turns run nothing extra.
 
 ### Vault retrieval
 
@@ -789,7 +789,7 @@ elsewhere (the install ran inside the Hermes container), set `QUOTH_PREFIX_SOURC
 
 | Task | Command |
 |---|---|
-| publish the core after a review | automatic with `--core-dir`: the sidecar republishes after each review decision that changes accepted memory (`core` in the result, `core_publish` in health). By hand, or when a result reports `core.error`: `quoth ledger compile-core --publish "$QUOTH_HOME/core"` (running chats pick it up on their next turn) |
+| publish the core after a review | automatic with `--core-dir`: the sidecar republishes after each review decision that changes accepted memory (`core` in the result, `core_publish` in health), and so does a `quoth ledger` decision when `core/` is beside the ledger. By hand, or when a result reports `core.error`: `quoth ledger compile-core --publish "$QUOTH_HOME/core"` (running chats pick it up on their next turn) |
 | queue health | `quoth ledger health` (exit 1 when red) |
 | weekly reminder | `quoth ledger nudge` (one line when claims wait, nothing otherwise) |
 | import existing memory | `quoth ledger seed --file seed.jsonl`, then review |

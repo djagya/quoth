@@ -7,6 +7,9 @@ the `v*` tags.
 
 ### Upgrade
 
+- **Back up `ledger.db` first: migration 0007 is one way.** It clears the ends and successors stored on accepted
+  memories, which are now read from the memory's subject. The current memories stay the same; a past value may show
+  another end than before (a value corrected to an earlier one now ends the day it began).
 - **Move permissions out of memory first.** Accepted `consent` memories leave the core when the new sidecar starts.
   Look for them in the core (`/quoth core`) and among the pending ones, and record those the assistant relies on
   in its skills.
@@ -14,6 +17,8 @@ the `v*` tags.
   recommendation is an ordinary proposal that waits for review), and `review_claims` no `undo_auto`, nor `quoth
   ledger` an `undo-auto` (`reject` drops an auto-added memory, `undo` takes a review back). Old events with these
   names stay in the history.
+- **`quoth ledger` has no `--via`**, and a dropped memory no longer drops a copy that is back in review. Copies a
+  release before 0.18.1 returned to review, and that still wait there, are dropped one by one.
 
 ### Memory
 
@@ -27,8 +32,15 @@ the `v*` tags.
   an answer such as "3: не надо" still approves nothing, and refuses the whole reply.
 - **An auto-add never replaces a value the owner reviewed**: it waits (`reviewed_value`). One dated before that
   value is still added as its history.
-- **Credentials stay out.** A proposal whose text or quote holds a password, key, IBAN or card-length number is
-  refused (`credential`), and `quoth ledger seed` leaves such rows out (`refused_credential`).
+- **Credentials stay out.** A proposal whose text or quote holds a password, key, IBAN or card number is
+  refused (`credential`), and `quoth ledger seed` leaves such rows out (`refused_credential`). Ordinary words after a
+  label ("a password manager"), phone numbers and dates are not credentials.
+- **One source for when a memory held.** The core, recall, the review card, the past values and the memory page read
+  it from the same place, so a value never shows an end inside the value that corrected it.
+- **Days are the server's days.** A message sent at 00:30 shows its own day, not the day before in UTC. An undated
+  note reads "noted on D", no longer "said on D".
+- **A core file cut short blocks nothing.** Each core file is replaced whole, and a `quoth ledger` decision publishes
+  the core beside the ledger again.
 - **A short quote no longer blocks another.** One quote inside another counts as the same (`same_quote`) only from
   4 words on; equal quotes still do.
 - **Permissions stay out of the core.** An accepted `consent` memory is no longer in every core and the nightly
