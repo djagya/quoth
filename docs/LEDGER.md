@@ -56,9 +56,9 @@ no rollback): back up `ledger.db` before each deploy, with SQLite's backup API (
 ".backup ledger-<date>.db"`) or a file copy while quoth is stopped. Migration 7 clears the ends and successors
 earlier releases stored on accepted claims (an end the owner made by forgetting stays): the upgraded ledger has the
 same current values, and its past values show the ends their subject gives them (below). It also drops
-`superseded_at`, so a sidecar of an earlier release still running on the file fails when it stores an end: stop it
-before the new release opens the ledger. A read-only reader refuses a ledger not upgraded yet ("ledger is older than
-this code"); `quoth ledger health` upgrades it. A ledger 0.19 left is also
+`superseded_at`, so a sidecar of an earlier release still running on the file serves past values as current and fails
+when it stores an end: stop it before the new release opens the ledger. A read-only reader refuses a ledger not upgraded yet ("ledger is older than
+this code"); the new sidecar upgrades it when it starts (`quoth ledger health` does too, when no sidecar runs). A ledger 0.19 left is also
 dated once: its claims by when they were proposed instead of accepted (an edit by its original), and the values of
 each instant filed in the order they stood, the current one last (`day_place`). SQLite's `user_version` marks that
 it ran. Subjects that links join keep one current value, so that can end values 0.19 kept current side by side.
@@ -110,7 +110,7 @@ only when it names the first in `supersedes`; otherwise it waits for review (bel
 ### The same fact again
 
 `propose` looks a proposal up once, among all claims with the same words (case, whitespace and
-final punctuation folded) or a quote that overlaps its quote (every word of the shorter quote, or five
+final punctuation folded) or a quote that overlaps its quote (every word of the shorter quote when it has at least four, or five
 words in a row that make up 60% of the shorter quote's words, or eight words in a row; case and punctuation
 folded; any source), whatever their status:
 
@@ -387,8 +387,8 @@ Picks are added one by one against the limit: a pick that does not fit is skippe
 (`dropped_ids`), and a later, shorter pick may still go in. A picked claim that the owner
 edits, or that a newer value the owner reviewed replaces, stays picked through its successor
 (the edit, or the new value) while that is accepted and current; an unreviewed replacement
-waits for the next nightly pick, and the old value leaves meanwhile. A claim that is rejected,
-forgotten or has its auto-add undone leaves the core at the next compile. Unreviewed claims
+waits for the next nightly pick, and the old value leaves meanwhile. The new value also stays when the owner
+drops the old one. A claim that is rejected, forgotten or has its auto-add undone leaves the core at the next compile. Unreviewed claims
 carry `[unreviewed]`, the assistant's reviewed inferences `[inferred]`. `--publish DIR` writes `core-<sha12>.md` and `.json` (mode 0444), each
 as a temporary file renamed into place (a write cut short changes nothing and blocks no later publish),
 repoints `core.md` and `core.json`, and records the version in `core_versions`. The

@@ -188,8 +188,8 @@ class MemoryViews:
             raise MemoryViewError(503, "ledger_unavailable")
         try:
             conn = connect_ro(self.ledger_path)
-            conn.execute("SELECT 1 FROM claims LIMIT 1").fetchall()
-        except sqlite3.Error:
+            ledger.require_upgraded(conn)
+        except (sqlite3.Error, RuntimeError):
             raise MemoryViewError(503, "ledger_unavailable") from None
         return conn
 

@@ -17,7 +17,7 @@ import os
 from pathlib import Path
 import uuid
 
-from .core import (LedgerRejected, _day, _event, _fmt, _now, _parse, _tx, accepted_current, claims, dated,
+from .core import (LedgerRejected, _day, _event, _fmt, _now, _parse, _tx, accepted_current, claims, dated, next_of_dropped,
                    parse_time)
 
 # Section order of the core block. Episodes stay in recall, never in the core; so do consent claims.
@@ -83,9 +83,10 @@ def compile_core(conn, budget_chars: int = CORE_BUDGET, headroom: float = 0.2, *
     if picked is None:  # before the first pick: every reviewed claim
         rest = [r for r in reviewed if not _always(r)]
     else:
-        # An edited or replaced pick stays picked through its reviewed successor; an unreviewed
-        # replacement waits for the next pick.
-        after = {c["id"]: c["superseded_by"] for c in claims(conn)}
+        # An edited or replaced pick stays picked through its reviewed successor, also when the owner dropped the
+        # old value; an unreviewed replacement waits for the next pick.
+        after = {c["id"]: next_of_dropped(conn, c["id"]) if c["review_status"] == "rejected" and c["id"] in picked
+                 else c["superseded_by"] for c in claims(conn)}
         reviewed_ids = {i for (i,) in conn.execute("SELECT id FROM claims WHERE reviewed_at IS NOT NULL")}
         current = []
         for claim_id in picked:

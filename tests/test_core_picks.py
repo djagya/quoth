@@ -146,6 +146,43 @@ def test_a_reviewed_replacement_of_a_pick_takes_its_place(ledger):
     assert compile_core(ledger)["claim_ids"] == [new]
 
 
+@pytest.mark.parametrize("texts", [["Lives in Brask."], ["Lives in Velm.", "Lives in Brask."]])
+def test_dropping_an_earlier_picked_value_keeps_the_reviewed_one_that_replaced_it(ledger, texts):
+    old = _auto(ledger, "Lives in Quendorf.", "identity", key="city")
+    _pick(ledger, [old])
+    new = [_auto(ledger, t, "identity", key="city", valid_from=f"2026-09-{15 + n}") for n, t in enumerate(texts)]
+    for claim_id in new:
+        core.accept(ledger, claim_id, now=T0)
+    core.reject(ledger, old)  # "ok, drop 1" of a round that showed them all
+    assert compile_core(ledger)["claim_ids"] == new[-1:]
+
+
+def test_a_picked_value_dropped_before_the_upgrade_still_leads_to_the_one_that_replaced_it(tmp_path):
+    old = core.open_ledger(tmp_path / "ledger.db")
+    dropped = _auto(old, "Lives in Quendorf.", "identity", key="city")
+    _pick(old, [dropped])
+    new = _auto(old, "Lives in Brask.", "identity", key="city", valid_from="2026-09-15")
+    core.accept(old, new, now=T0)
+    core.reject(old, dropped)
+    old.execute("DELETE FROM ledger_migrations WHERE version = 7")  # as 0.21 left it: the successor stored
+    old.execute("ALTER TABLE claims ADD COLUMN superseded_at TEXT")
+    old.execute("UPDATE claims SET superseded_by = ? WHERE id = ?", (new, dropped))
+    old.close()
+    conn = core.open_ledger(tmp_path / "ledger.db")
+    assert compile_core(conn)["claim_ids"] == [new]
+    conn.close()
+
+
+def test_dropping_a_picked_value_brings_no_unreviewed_or_earlier_one_in(ledger):
+    first = _auto(ledger, "Lives in Velm.", "identity", key="city", valid_from="2026-08-01")
+    old = _auto(ledger, "Lives in Quendorf.", "identity", key="city")
+    _pick(ledger, [old])
+    core.reject(ledger, old)
+    assert core.get(ledger, first)["current"] and compile_core(ledger)["claim_ids"] == []
+    _auto(ledger, "Lives in Brask.", "identity", key="city", valid_from="2026-09-15")
+    assert compile_core(ledger)["claim_ids"] == []
+
+
 # ------------------------------------------------------------------ the pick and its input
 
 def test_pick_refuses_bad_ids_one_by_one_and_stores_the_rest(ledger):

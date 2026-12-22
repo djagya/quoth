@@ -11,8 +11,8 @@ the `v*` tags.
   memories, which are now read from the memory's subject. The current memories stay the same; a past value may show
   another end than before (a value corrected to an earlier one now ends the day it began).
 - **Stop the sidecar before `install-release.sh --activate`**, and run no `quoth ledger` command until the new one is
-  up: the first one upgrades `ledger.db`, and an old sidecar still running on it then fails each time it would replace
-  or end a memory.
+  up: the first one upgrades `ledger.db`, and an old sidecar still running on it then serves past values as current
+  and fails each time it would replace or end a memory. Restart `quoth-control` too: it reads the same file.
 - **Move permissions out of memory first.** Accepted `consent` memories leave the core when the new sidecar starts.
   Look for them in the core (`/quoth core`) and among the pending ones, and record those the assistant relies on
   in its skills.

@@ -314,6 +314,16 @@ def test_ledger_is_opened_read_only_and_never_blocks_the_writer(control, ledger_
     assert before == after
 
 
+def test_a_ledger_not_upgraded_yet_is_unavailable(ledger_db):
+    path, conn, _ = ledger_db
+    conn.execute("DELETE FROM ledger_migrations WHERE version = 7")
+    conn.commit()
+    app = ControlApp()
+    app.memory.ledger_path = path
+    headers, out = call(app, PREFIX + "/memory/claims")
+    assert headers["status"] == 503 and out["error"]["code"] == "ledger_unavailable"
+
+
 def test_unconfigured_sources_say_so(tmp_path):
     app = ControlApp()
     expected = {"/memory/claims": "ledger_unconfigured", "/memory/queue": "ledger_unconfigured",

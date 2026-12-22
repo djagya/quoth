@@ -192,6 +192,13 @@ def get(conn: sqlite3.Connection, claim_id: int) -> dict | None:
     return next(iter(claims(conn, "id = ?", (claim_id,), held=timeline(conn, claim_id))), None)
 
 
+def next_of_dropped(conn, claim_id: int) -> int | None:
+    """The value that would come after the rejected claim `claim_id` in its subject had it stood (`timeline`)."""
+    rows, links = _graph(conn, claim_id)
+    rows[claim_id] = dict(rows[claim_id]) | {"review_status": "accepted", "stands": 1, "forgotten": 0}
+    return _spans(_subject((rows, links), claim_id), {})[claim_id][2]
+
+
 def claims(conn, where: str = "1", args: Iterable = (), *, order: str = "id", held: dict | None = None) -> list[dict]:
     """The claims `where` selects, as every reader sees them: the stored row plus `authority`, `current` and, for an
     accepted claim, what its subject says now (`timeline`): `since`, `valid_to` (when the value ended, or None)
@@ -373,13 +380,19 @@ _LINKED = """WITH RECURSIVE near(id, key) AS (VALUES (?, NULL)
     SELECT id FROM near WHERE id IS NOT NULL"""
 
 
+def require_upgraded(conn) -> None:
+    """Refuse a ledger this code has not upgraded yet (a read-only open does not upgrade it)."""
+    if conn.execute("SELECT 1 FROM ledger_migrations WHERE version = 7").fetchone() is None:
+        raise RuntimeError("ledger is older than this code: start the new sidecar, which upgrades it (`quoth ledger health`"
+                           " does too, when no sidecar runs)")
+
+
 def _graph(conn, claim_id: int | None = None) -> tuple[dict[int, sqlite3.Row], dict]:
     """(claims, links): every claim by id (or only those linked to `claim_id`: `_LINKED`), and the claims each id
     (by `supersedes`, both ways) and each `subject_key` link. A claim that `stands` joins the ones it links into a subject: accepted and not `forgotten`
     (past values and old wordings too), or a pending wording the owner's accepted edit replaced. A pending claim
     waits for the owner, and a rejected, expired or forgotten one joins nothing: its link has no effect."""
-    if conn.execute("SELECT 1 FROM ledger_migrations WHERE version = 7").fetchone() is None:  # a read-only open
-        raise RuntimeError("ledger is older than this code: open it once with `quoth ledger health` to upgrade it")
+    require_upgraded(conn)
     only, args = (f" WHERE id IN ({_LINKED})", (claim_id,)) if claim_id is not None else ("", ())
     rows = {r["id"]: r for r in conn.execute(
         "SELECT id, review_status, proposer, supersedes, subject_key, valid_from, recorded_at, valid_to, day_place,"
