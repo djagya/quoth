@@ -10,9 +10,27 @@ the `v*` tags.
 - **Move permissions out of memory first.** Accepted `consent` memories leave the core when the new sidecar starts.
   Look for them in the core (`/quoth core`) and among the pending ones, and record those the assistant relies on
   in its skills.
+- **Update the plugin and its skills with the sidecar.** `propose_claim` has no `agreement_quote` (an agreed
+  recommendation is an ordinary proposal that waits for review), and `review_claims` no `undo_auto`, nor `quoth
+  ledger` an `undo-auto` (`reject` drops an auto-added memory, `undo` takes a review back). Old events with these
+  names stay in the history.
 
 ### Memory
 
+- **A reply approves only what the owner had seen.** A chat decision on a memory, or on a suggestion, recorded
+  after the approving message is refused whole (`recorded_after_approval`); an old "ok" that a Hermes compaction
+  puts back as the newest message approves nothing. A second's rounding of Telegram's times is allowed for.
+- **An edit is the owner's own text.** `edit` needs their "3: text" or "#12: text" and takes that text only; a
+  bare "ok" or a quoted sentence no longer edits.
+- **More plain replies work.** "3: не курю" and "3: no sugar in coffee" are new texts, "да, всё верно" and "yes, all
+  correct" are assents, "да, но удали 2" drops 2, "отмени пожалуйста" undoes, "no, 3: new text" edits 3. A bare "no" or
+  an answer such as "3: не надо" still approves nothing, and refuses the whole reply.
+- **An auto-add never replaces a value the owner reviewed**: it waits (`reviewed_value`). One dated before that
+  value is still added as its history.
+- **Credentials stay out.** A proposal whose text or quote holds a password, key, IBAN or card-length number is
+  refused (`credential`), and `quoth ledger seed` leaves such rows out (`refused_credential`).
+- **A short quote no longer blocks another.** One quote inside another counts as the same (`same_quote`) only from
+  4 words on; equal quotes still do.
 - **Permissions stay out of the core.** An accepted `consent` memory is no longer in every core and the nightly
   pick refuses it (`not_core_kind`): the plugin and the memory-review skill now send what the assistant may or
   may not do to its skills. A `consent` memory still needs the owner's review and is still found by search.
