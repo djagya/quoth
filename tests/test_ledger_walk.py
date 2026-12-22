@@ -568,7 +568,8 @@ class Walk:
 
 
 @pytest.mark.parametrize("seed", range(SEEDS))
-def test_every_step_keeps_the_ledgers_rules(tmp_path, seed):
+def test_every_step_keeps_the_ledgers_rules(tmp_path, seed, zone):
+    zone(["Europe/Berlin", "America/Los_Angeles", "UTC"][seed % 3])  # a day is the server's day
     walk = Walk(seed, tmp_path / "ledger.db")
     try:
         for _ in range(walk.rnd.randint(0, 4)):

@@ -5,7 +5,6 @@ from __future__ import annotations
 
 from datetime import date, datetime, timezone
 import json
-import time
 from zoneinfo import ZoneInfo
 
 import numpy as np
@@ -152,13 +151,9 @@ def snap(tmp_path):
 
 
 @pytest.fixture
-def berlin(monkeypatch):
+def berlin(zone):
     """The server zone pinned to the owner's, for tests that read a time with an offset."""
-    monkeypatch.setenv("TZ", "Europe/Berlin")
-    time.tzset()
-    yield
-    monkeypatch.undo()
-    time.tzset()
+    zone("Europe/Berlin")
 
 
 @pytest.fixture(params=["dense", "hybrid"])

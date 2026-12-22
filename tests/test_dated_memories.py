@@ -11,7 +11,6 @@ import shutil
 import sqlite3
 import tempfile
 import threading
-import time
 
 import pytest
 
@@ -2106,16 +2105,8 @@ def test_a_start_reads_since_a_stated_day_else_said_on_or_noted_on(since, origin
     assert core.dated(since, origin) == shown
 
 
-@pytest.fixture
-def berlin_time(monkeypatch):
-    monkeypatch.setenv("TZ", "Europe/Berlin")
-    time.tzset()
-    yield
-    monkeypatch.undo()
-    time.tzset()
-
-
-def test_a_message_just_after_midnight_shows_its_own_day_in_the_server_s_zone(conn, berlin_time):
+def test_a_message_just_after_midnight_shows_its_own_day_in_the_server_s_zone(conn, zone):
+    zone("Europe/Berlin")
     # Written at 00:30 on December 7 in Berlin: still December 6 in UTC. A date given as a day stays that day.
     cid = _fact(conn, "Works at Ember.", "2026-12-06T23:30:00Z", key="job", accept=True, auto=False)["claim"]["id"]
     _fact(conn, "Lives in Brask.", "2026-12-01", accept=True, auto=False)

@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import sys
 import textwrap
+import time
 from pathlib import Path
 
 import pytest
@@ -16,8 +17,22 @@ os.environ["PYTHONPATH"] = os.pathsep.join(
     [str(ROOT / "src"), str(ROOT)] + [p for p in os.environ.get("PYTHONPATH", "").split(os.pathsep)
                                       if p and p not in (str(ROOT / "src"), str(ROOT))])
 os.environ["PATH"] = os.pathsep.join([str(Path(sys.executable).parent), os.environ.get("PATH", "")])
+os.environ["TZ"] = "UTC"  # days are shown in the server's zone: one zone, whatever machine runs the suite
+time.tzset()
 
 from quoth.db import open_db  # noqa: E402
+
+
+@pytest.fixture
+def zone(monkeypatch):
+    """Sets the server's time zone for one test."""
+    def pin(name):
+        monkeypatch.setenv("TZ", name)
+        time.tzset()
+    yield pin
+    monkeypatch.undo()
+    time.tzset()
+
 
 NOTES = {
     "Vault Conventions.md": """\
