@@ -2067,7 +2067,7 @@ def test_a_restatement_counts_as_a_re_proposal_in_health(conn):
     ("2026-03-01", "assistant", "since 2026-03-01"),
     ("2026-03-01T14:05:09.120Z", "owner", "said on 2026-03-01"),  # when the words were written: no day was stated
     ("2026-03-01T00:00:00.001Z", "owner", "said on 2026-03-01"),
-    ("2026-03-01T14:05:09.120Z", "imported", "said on 2026-03-01"),
+    ("2026-03-01T14:05:09.120Z", "imported", "noted on 2026-03-01"),
     ("2026-03-01T14:05:09.120Z", "assistant", "noted on 2026-03-01")])  # the owner never said the assistant's words
 def test_a_start_reads_since_a_stated_day_else_said_on_or_noted_on(since, authority, shown):
     assert core.dated(since, authority) == shown

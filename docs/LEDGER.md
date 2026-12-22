@@ -46,8 +46,8 @@ Without either, it is the time the claim was proposed (`recorded_at`). It is sto
 core show a date given as a day, or an earlier day the owner's words restated it
 to ("The same fact again"), as "since 2026-12-09" (when the fact began). A date with a time of day
 (a message's send time, or when the claim was proposed) reads "said on 2026-12-09": no date was stated or
-restated, so it is the day the words were said. A claim in the assistant's own words
-(`assistant_proposal`), which the owner never said, reads "noted on 2026-12-09" instead. The review card and
+restated, so it is the day the words were said. A claim in words the owner never said
+(`assistant_proposal`, `imported`) reads "noted on 2026-12-09" instead. The review card and
 `digest bucket=unreviewed` give the bare date ("since 2026-12-09" on the card) either way. Earlier releases dated a claim by its acceptance; opening
 such a ledger dates those claims once by when they were proposed (an edit by its original),
 files the values of each instant in the order they stood (the current one last, in `day_place`, a

@@ -360,7 +360,7 @@ class Walk:
         under it. Exact where the model fixes the order (no value placed beside a replacer dated before it, and every
         value of its instant filed against it); elsewhere one of those dates (one placed by a correction keeps its
         own). It reads "said on" when no day was stated or restated for it (dated when its words were said), "since"
-        otherwise; the assistant's own words (`assistant_proposal`) read "noted on" instead. A past value ends at its stored end or
+        otherwise; words the owner never said (the assistant's, an import) read "noted on". A past value ends at its stored end or
         where the next value is shown to start; the spans of values the owner did not forget never overlap. A
         forgotten value is shown nowhere and may sit in two subjects: its own span is not checked."""
         shown = core.spans(self.conn, values)
@@ -381,7 +381,7 @@ class Walk:
             said = any(w in self.said_on for w in self.family(v)) if since == start \
                 else not since.endswith("T00:00:00.000Z")  # a restated time of day is no day either
             origin = self.conn.execute("SELECT origin FROM claims WHERE id = ?", (v,)).fetchone()[0]
-            word = ("noted on" if origin == "assistant_proposal" else "said on") if said else "since"
+            word = ("said on" if origin in ("owner_statement", "owner_note") else "noted on") if said else "since"
             assert core.dated(since, core.AUTHORITY[origin]).startswith(word), ("a start reads wrong", v, since, origin)
             assert since <= start and (shown[v][1] is None or shown[v][1] <= self.end(v)), ("a shown span outgrows its own", v, shown[v])
         if exact:

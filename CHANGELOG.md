@@ -21,7 +21,7 @@ the `v*` tags.
   compaction kept or carried (a row Hermes hid included) share history, `cited_by`, an approval's cap and
   `undo`, and `owner_messages` lists the message once. A compaction carrier now yields the turn it holds; a carrier with two end markers yields nothing.
 - **A memory with no stated day says when it was noted.** The core and recall read "said on D" for the owner's
-  words and "noted on D" for the assistant's own inferences; a stated day still reads "since D".
+  words and "noted on D" for the assistant's inferences and imports; a stated day still reads "since D".
 
 ### MCP
 
