@@ -237,13 +237,12 @@ grammar: "ok", "ok, drop 3 5", "3: new text", "skip", "stop", "undo".
 
 **Approvals are bound to the turn.** Every decision (`apply`, `accept`, `reject`, `edit`,
 `forget`, `undo`) needs `approval_quote` from the owner's message that opened
-the current turn: the session's newest user row must be owner-authored (an injected row
-makes it fail), and its turn still open: in no session that holds it was a completed assistant reply or another
-user row written after its first row there. The rows a compaction writes in the turn end nothing, however often it runs:
-Hermes gives a message one `message_uid` and keeps it in every copy, so a row that repeats an earlier uid is a copy, and
-the summary and the todo list are known by their headers. A message that got no reply and the next one may be joined
-into one row: its turn is that of the last one. An older Hermes has no uids: there a reply that a
-compaction carried ends the turn, and the assistant asks again. And a message approves only what was recorded by the second it was sent: a decision on a
+the current turn: the chat's newest message, which must be the owner's own (an injected one makes it fail) and have no
+completed reply after it. A message is read from the first row that holds it, as it was sent: its words, its time and its
+place. The rows a compaction writes are never read, however often it runs, for Hermes gives a message one `message_uid` and
+keeps it in every copy. So a message that got no reply and the next one, which Hermes joins into one row, stay two, and
+only the last is current; quote that one alone. An older Hermes has no uids: there a copy is known by its time, and the
+assistant asks again when a compaction dated a reply or the message anew. And a message approves only what was recorded by the second it was sent: a decision on a
 claim (or, for `apply`, a suggestion) recorded later is refused whole (`recorded_after_approval`), so the
 assistant cannot propose something and accept it on the same "ok".
 
@@ -263,16 +262,13 @@ Russian). An assistant text row written in the middle of a turn makes later deci
 stale (fail closed).
 
 **One message, many rows.** Hermes keeps a message's timestamp when it compacts: it hides the row and
-carries the message into a new one, and it can keep copies. A message is its timestamp and the owner's words
-(`authored.message_copies`, hidden rows included: a copy only names the message, it grants nothing). Every
-row of a message counts as one: a proposal's source (`has_history`, `same_source`), `cited_by`, an approval's
-decisions and its cap, and `undo`, which reaches the message right before it (the latest earlier one by time, with other
-words or another time). Nothing is stored for this, so a claim citing any copy keeps its links.
-A task Hermes restates after a compaction (behind its "[STILL IN PROGRESS" header) is not a
-copy: it holds no owner words, and the original row, archived, still carries the
-approval and the quotes. The todo list Hermes appends to a message at a compaction is not the owner's words either: it
-is cut. A whole-message answer ("ok", "undo") carrying it approves nothing when the first row that holds the message at
-that time carries the list (the compaction may have re-inserted an old one). `owner_messages` lists a message once, by the lowest id among its visible rows.
+carries the message into a new one, and it can keep copies. For a memory's source a message is its timestamp and the owner's
+words (`authored.message_copies`, hidden rows included: a copy only names the message, it grants nothing). Every row of a
+message counts as one: a proposal's source (`has_history`, `same_source`) and `cited_by`. Nothing is stored for this, so a
+claim citing any copy keeps its links. A decision is recorded under the approving message's first row, so its cap and
+`undo`, which reaches the message sent right before it, need no copies. The todo list Hermes appends to a message at a
+compaction is cut: it is not the owner's words. `owner_messages` lists a message once, by the lowest id among its visible
+rows.
 
 **Presort assist** (`action=assist`, read-only): near-duplicate clusters among pending and
 accepted claims (BGE-M3 cosine ≥ 0.85) and, per claim, its top vault hit (locator, score,

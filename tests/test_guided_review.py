@@ -15,7 +15,7 @@ import pytest
 from quoth.claim_index import ClaimIndex
 from quoth.episodes import TICK_LOCK
 from quoth.ledger import core
-from quoth.ledger.authored import approval, parse_review_reply, previous_authored
+from quoth.ledger.authored import _turn_message, approval, parse_review_reply, previous_authored
 from conftest import SUMMARY_END, hermes_compact
 from test_sidecar import REPO, _call, _load_plugin, provider, served, snapshot_db  # noqa: F401 (fixtures)
 
@@ -680,14 +680,14 @@ def test_a_compaction_carrier_does_not_restart_the_approvals_cap(provider, serve
             core.suggest(app.conn, cid, action="reject", by="assistant")
     approving = say(state_db, "yes")
     assert len(_call(provider, "review_claims", action="apply", ids=ids[:cap], approval_quote="yes")["results"]) == cap
-    carrier = hermes_compact(state_db, int(approving.rsplit(":", 1)[1]))  # mid-turn: the carrier is the turn now
+    hermes_compact(state_db, int(approving.rsplit(":", 1)[1]))  # mid-turn: the carrier is the turn now
     assert _call(provider, "review_claims", action="apply", ids=ids[cap:], approval_quote="yes")["error"] == \
         "approval_cap_reached"
     assistant_replies(state_db)
     say(state_db, "undo")
     assert len(_call(provider, "review_claims", action="undo", approval_quote="undo")["results"]) == cap
-    with app.lock:  # undone under either copy: the approval is spent for both
-        assert core.batch_used(app.conn, approving, f"hermes:tg1:{carrier}") == {"decisions": cap, "undone": True}
+    with app.lock:  # every decision is recorded under the message as it was sent
+        assert core.batch_used(app.conn, approving) == {"decisions": cap, "undone": True}
 
 
 _REPLAY = ("[STILL IN PROGRESS — this is the active request, restated after the compaction boundary because it was "
@@ -742,8 +742,8 @@ def test_undo_after_a_compaction_reinserts_the_opening_rows_undoes_the_latest_de
     assert _call(provider, "review_claims", action="reject", ids=[b], approval_quote="ok, drop 2")["results"]
     db = sqlite3.connect(state_db)
     db.execute("UPDATE messages SET active = 0, compacted = 1 WHERE role = 'user'")
-    db.execute("INSERT INTO messages(id, session_id, role, active, compacted, timestamp, content)"
-               " SELECT (SELECT max(id) FROM messages) + 1, session_id, role, 1, 0, timestamp, content FROM messages"
+    db.execute("INSERT INTO messages(id, session_id, role, active, compacted, timestamp, content, message_uid)"
+               " SELECT (SELECT max(id) FROM messages) + 1, session_id, role, 1, 0, timestamp, content, message_uid FROM messages"
                " WHERE id = ?", (int(opening.rsplit(":", 1)[1]),))
     db.commit()
     db.close()
@@ -753,23 +753,6 @@ def test_undo_after_a_compaction_reinserts_the_opening_rows_undoes_the_latest_de
     assert out.get("ok") and [r["id"] for r in out["results"]] == [b], out
     with app.lock:
         assert [core.get(app.conn, i)["review_status"] for i in (a, b)] == ["rejected", "pending"]
-
-
-def test_an_old_ok_reinserted_with_hermes_todo_list_approves_nothing(provider, served, state_db):
-    # In a turn a background notice opened, a compaction can re-insert the owner's last message below it, with the
-    # todo list appended and a new time (`_ensure_compressed_has_user_turn`, `_fold_todo_snapshot`).
-    app, _ = served
-    with app.lock:
-        a, b = _seed(app.conn, "Claim A.", "Claim B.")
-    say(state_db, "ok, drop 1")
-    assert _call(provider, "review_claims", action="reject", ids=[a], approval_quote="ok, drop 1")["results"]
-    assistant_replies(state_db)
-    say(state_db, "[IMPORTANT: Background process p1 exited with code 0]")
-    say(state_db, "ok, drop 1\n\n[Your active task list was preserved across context compression]\n- [>] 1. Book trains.")
-    out = _call(provider, "review_claims", action="reject", ids=[b], approval_quote="ok, drop 1")
-    assert out.get("error") == "approval_quote_not_found", out
-    with app.lock:
-        assert core.get(app.conn, b)["review_status"] == "pending"
 
 
 @pytest.mark.parametrize("action, message, extra", [
@@ -1052,6 +1035,7 @@ def test_an_edit_takes_only_the_owners_own_text(provider, served, state_db):
     ("#1 #2: удалить", True), ("#1, #2: удалить", True), ("#2 and #1: forget both of these", True),
     ("#1: удалить", True), ("#1: уже неправда, удалите", True), ("#1: no longer true", True),
     ("ok, drop 2, #1: forget this one", True),
+    ("Две вещи. 1: удалите это воспоминание. 2: Любит чай.", True), ("По пункту 1: уберите, пожалуйста", True),
     ("#1: удалите", True), ("forget #1", True), ("забудь #1", True), ("forget #1 and #2", True), ("#1: forget", True),
     ("#2: Lives in Vienna. Forget #1", True), ("forget the smoking one", True),
     ("#9: forget this one", False), ("#9: удалить", False), ("1: Lives in Vienna", False), ("ok, drop 1", False),
@@ -1145,31 +1129,6 @@ def hermes_archive(state_db, *tail, head=(), todo=None):
                    [(n + i, role, text, ts or now + i * 1e-6, uid, joined) for i, (role, text, ts, uid, joined) in enumerate(rows, 1)])
     db.commit()
     db.close()
-
-
-def _put_in(state_db, session, *rows):
-    """Append `rows` (role, active, timestamp, content) to `session`, a chat Hermes split another one into."""
-    db = sqlite3.connect(state_db)
-    db.execute("INSERT OR IGNORE INTO sessions(id, source) VALUES (?, 'telegram')", (session,))
-    for role, active, ts, content in rows:
-        db.execute("INSERT INTO messages(id, session_id, role, active, timestamp, content)"
-                   " VALUES ((SELECT max(id) + 1 FROM messages), ?, ?, ?, ?, ?)", (session, role, active, ts, content))
-    db.commit()
-    db.close()
-
-
-@pytest.mark.parametrize("answered", [True, False], ids=["answered", "live"])
-def test_an_ok_carried_through_two_sessions_counts_only_until_it_is_answered(state_db, answered):
-    # Sent in tg1, carried into B by one compaction and (when answered: there) into C by the next.
-    sent, summary = time.time() + 60, "[CONTEXT COMPACTION — REFERENCE ONLY] Earlier.\n" + SUMMARY_END
-    say(state_db, "ok", at=sent)
-    _put_in(state_db, "B", ("user", 1, sent + 5, summary), ("user", 1, sent, "ok"))
-    assert turn_approval(state_db, "B", "ok", "review")
-    if answered:
-        _put_in(state_db, "B", ("assistant", 1, sent + 9, "Done."),
-                ("user", 1, sent + 20, "[IMPORTANT: Background process p1 exited with code 0]"))
-    _put_in(state_db, "C", ("user", 1, sent + 30, summary), ("user", 1, sent, "ok"))
-    assert (turn_approval(state_db, "C", "ok", "review") is None) == answered
 
 
 @pytest.mark.parametrize("answered", [True, False], ids=["answered", "unanswered"])
@@ -1271,47 +1230,89 @@ def test_an_old_message_put_back_at_a_new_time_forgets_nothing(provider, served,
     assert out.get("error") == "approval_quote_not_found"
 
 
-@pytest.mark.parametrize("second, live", [("forget this memory", True), (_NOTICE, False)], ids=["owner", "notice"])
-def test_a_message_joined_with_an_unanswered_one_approves_until_it_is_answered(state_db, second, live):
-    # The first message got no reply (a restart cut the turn). Hermes then joins it with the next one, under its uid.
-    first = "please forget what I said"
-    say(state_db, first, at=time.time() + 60)
-    say(state_db, second, at=time.time() + 70)
-    joined = f"{first}\n\n{second}"
-    for carried in ([first, second], joined):
-        hermes_archive(state_db, carried)
-        assistant_works(state_db)
-        assert bool(turn_approval(state_db, "tg1", "forget what I said", "free")) == live
-    assistant_replies(state_db)
-    say(state_db, _NOTICE)
-    hermes_archive(state_db, joined)
-    assert turn_approval(state_db, "tg1", "forget what I said", "free") is None
+_SUMMARY = "[CONTEXT COMPACTION — REFERENCE ONLY] Earlier.\n" + SUMMARY_END
+_ASK, _QUOTED = "please forget what I said", '[Replying to: "1: Lives in Vienna\n2: Drinks tea"]\n\nmaybe tomorrow'
+_CONTINUE = "Continue from the compressed conversation context above. No human user turn was available."
+# Rows as Hermes writes them, (session, role, message_uid, time, text), after a first row (tg1, id 1): what message is the
+# owner's current one, by its text and its row's id, with `message_uid` and on an older Hermes without that column.
+_TURNS = {
+    "live": ([("tg1", "user", "a", 2, "ok")], (2, "ok"), (2, "ok")),
+    "answered": ([("tg1", "user", "a", 2, "ok"), ("tg1", "assistant", "b", 3, "Done.")], None, None),
+    "carried twice": ([("tg1", "user", "a", 2, "ok"), ("tg1", "user", "s", 6, _SUMMARY), ("tg1", "user", "a", 2, "ok"),
+                       ("tg1", "user", "a", 2, _SUMMARY + "\n\nok")], (2, "ok"), (2, "ok")),
+    "an earlier reply carried behind it": (
+        [("tg1", "assistant", "r", 1.5, "Clear these?"), ("tg1", "user", "a", 2, "ok"),
+         ("tg1", "assistant", "r", 1.5, "Clear these?"), ("tg1", "user", "a", 2, "ok")], (3, "ok"), (3, "ok")),
+    "an earlier reply carried at a new time": (
+        [("tg1", "assistant", "r", 1.5, "Clear these?"), ("tg1", "user", "a", 2, "ok"),
+         ("tg1", "assistant", "r", 6, "Clear these?"), ("tg1", "user", "a", 2, "ok")], (3, "ok"), None),
+    "answered, then put back": (
+        [("tg1", "user", "a", 2, "ok"), ("tg1", "assistant", "b", 3, "Done."), ("tg1", "user", "a", 2, "ok")], None, None),
+    "a notice's turn, then put back": (
+        [("tg1", "user", "a", 2, "ok"), ("tg1", "user", "n", 3, _NOTICE), ("tg1", "user", "a", 2, "ok")], None, None),
+    "answered, then put back at a new time with the todo list": (
+        [("tg1", "user", "a", 2, "ok"), ("tg1", "assistant", "b", 3, "Done."), ("tg1", "user", "a", 6, "ok\n\n" + _TODO)],
+        None, None),
+    "first stored by a compaction, with the todo list": ([("tg1", "user", "a", 2, "ok\n\n" + _TODO)], (2, "ok"), None),
+    "restated as the running task": (
+        [("tg1", "user", "a", 2, "ok"), ("tg1", "user", "s", 6, _SUMMARY + "\n\n" + _REPLAY + "\nok"),
+         ("tg1", "user", "a", 6, _REPLAY + "\nok"), ("tg1", "user", "t", 6, _TODO), ("tg1", "user", "c", 6, _CONTINUE)],
+        (2, "ok"), (2, "ok")),
+    "joined with an unanswered one": (
+        [("tg1", "user", "a", 2, _ASK), ("tg1", "user", "b", 3, "ok"), ("tg1", "user", "a", 2, f"{_ASK}\n\nok")],
+        (3, "ok"), (3, "ok")),
+    "joined, quoting the assistant's list": (
+        [("tg1", "user", "a", 2, _ASK), ("tg1", "user", "b", 3, _QUOTED), ("tg1", "user", "a", 2, f"{_ASK}\n\n{_QUOTED}")],
+        (3, "maybe tomorrow"), (3, "maybe tomorrow")),
+    "joined with a notice": (
+        [("tg1", "user", "a", 2, _ASK), ("tg1", "user", "n", 3, _NOTICE), ("tg1", "user", "a", 2, f"{_ASK}\n\n{_NOTICE}")],
+        None, None),
+    "the chat split at a compaction": (
+        [("tg1", "user", "a", 2, "ok"), ("B", "user", "s", 6, _SUMMARY), ("B", "user", "a", 2, "ok")], (2, "ok"), (2, "ok")),
+    "answered before the split": (
+        [("tg1", "user", "a", 2, "ok"), ("tg1", "assistant", "b", 3, "Done."), ("B", "user", "a", 2, "ok")], None, None),
+    "two in one second": ([("tg1", "user", "a", 5, "ok"), ("tg1", "user", "b", 5, "wait")], (3, "wait"), None),
+    "a branch, with the parent chat going on": (
+        [("tg1", "user", "a", 2, "ok"), ("tg1", "assistant", "b", 3, "Done."), ("B", "user", "a", 2, "ok"),
+         ("B", "assistant", "b", 3, "Done."), ("tg1", "user", "d", 7, "yes"), ("B", "assistant", "w", 8, "")], None, None),
+}
 
 
-def test_an_old_ok_moved_into_the_todo_row_stays_refused_in_its_next_copy(state_db):
-    # In a chat split at each compaction, the reply stays in the parent: only the first copy shows the "ok" was moved.
+@pytest.mark.parametrize("uids", [True, False], ids=["uids", "older-hermes"])
+@pytest.mark.parametrize("case", _TURNS)
+def test_the_turns_message_is_the_newest_one_as_it_was_sent(state_db, case, uids):
+    rows, with_uids, without = _TURNS[case]
+    db = sqlite3.connect(state_db)
+    db.execute("INSERT INTO sessions(id, source, parent_session_id) VALUES ('B', 'telegram', 'tg1')")
+    db.executemany("INSERT INTO messages(session_id, role, message_uid, timestamp, content, active) VALUES (?, ?, ?, ?, ?, 1)", rows)
+    if not uids:
+        db.executescript("DROP TRIGGER messages_message_uid_insert; ALTER TABLE messages DROP COLUMN message_uid;"
+                         " ALTER TABLE messages DROP COLUMN absorbed_message_uids;")
+    db.commit()
+    db.close()
+    want = with_uids if uids else without
+    assert _turn_message(state_db, rows[-1][0]) == (want and (f"hermes:tg1:{want[0]}", want[1]))
+
+
+def test_a_joined_ok_applies_what_was_recorded_before_it_was_sent(provider, served, state_db):
+    # "what else?" got no answer; the memory was recorded after it and before the "ok", which Hermes joined to it.
+    app, _ = served
+    say(state_db, "what else is there to review?", at=time.time() - 60)
+    with app.lock:
+        a = _seed(app.conn, "Claim A.")[0]
+        core.suggest(app.conn, a, action="reject", by="assistant")
     say(state_db, "ok")
-    assistant_replies(state_db)
-    at = time.time() + 90
-    _put_in(state_db, "B", ("user", 1, at, "ok\n\n" + _TODO))
-    _put_in(state_db, "C", ("user", 1, at, "ok"))
-    assert turn_approval(state_db, "C", "ok", "review") is None
+    hermes_archive(state_db, ["what else is there to review?", "ok"])
+    assistant_works(state_db)
+    out = _decide(provider, "apply", a, "ok")
+    assert out.get("results") and out["approval_locator"] == "hermes:tg1:3"
 
 
-def test_without_message_uids_a_carried_reply_ends_the_turn(state_db):
-    # An older Hermes: the rows cannot tell a carried reply from a new one, so the owner is asked again.
+def test_a_message_the_owner_took_back_approves_nothing(state_db):
+    row = say(state_db, "ok").rsplit(":", 1)[1]
+    assert _turn_message(state_db, "tg1")
     db = sqlite3.connect(state_db)
-    db.executescript("DROP TRIGGER messages_message_uid_insert; UPDATE messages SET message_uid = NULL;")
+    db.execute("UPDATE messages SET active = 0 WHERE id = ?", (row,))  # Hermes's /undo hides the row
+    db.commit()
     db.close()
-    summary = "[CONTEXT COMPACTION — REFERENCE ONLY] Earlier.\n" + SUMMARY_END
-    sent = time.time() + 60
-    say(state_db, "ok", at=sent)
-    db = sqlite3.connect(state_db)
-    db.execute("ALTER TABLE messages DROP COLUMN message_uid")
-    db.close()
-    for _i in range(2):
-        _put_in(state_db, "tg1", ("user", 1, sent + 5, summary), ("user", 1, sent, "ok"))
-        assert turn_approval(state_db, "tg1", "ok", "review")
-    _put_in(state_db, "tg1", ("user", 1, sent + 5, summary), ("assistant", 1, sent + 5, "Clear these two?"),
-            ("user", 1, sent, "ok"))
-    assert turn_approval(state_db, "tg1", "ok", "review") is None
+    assert _turn_message(state_db, "tg1") is None

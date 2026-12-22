@@ -12,6 +12,7 @@ import json
 import re
 import sqlite3
 import unicodedata
+from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -534,7 +535,8 @@ NEGATION_WORDS = frozenset((
     "нет", "не", "ни", "никогда", "отмена", "стоп", "хватит", "подожди", "погоди", "потом", "пропусти",
     "пропустить"))
 # Words that drop, forget or undo what they name.
-_OFF_WORDS = frozenset((*DROP_WORDS, *(r.split()[0] for r in UNDO_REPLIES), "delete", "remove", "forget", "забудь"))
+_OFF_WORDS = frozenset((*DROP_WORDS, *(r.split()[0] for r in UNDO_REPLIES), "delete", "remove", "erase",
+                        "forget", "забудь", "забудьте", "удалите", "уберите", "выкиньте", "сотри", "сотрите"))
 # The review's own words: a text of nothing else says nothing of the owner.
 _REVIEW_WORDS = ASSENT_WORDS | ASSENT_FILLERS | NEGATION_WORDS | _OFF_WORDS | {
     "it", "this", "that", "это", "but", "and", "но", "и", "а"}
@@ -666,85 +668,58 @@ def _refusal(message: str) -> bool:
     return bool(words) and all(w in NEGATION_WORDS | {"this", "that", "it", "это"} for w in words)
 
 
-def _completed_reply_sql(db: sqlite3.Connection) -> str:
-    # A row with tool calls is the current turn at work; a reply with text and no tool calls ends it.
+# What a compaction writes on a row of its own, besides its summary: the todo list, the running task, "continue".
+_COMPACTION_ROWS = (_TODO_HEADER.strip(), _REPLAY_HEADER, "Continue from the compressed conversation context above.")
+
+
+def _as_sent(db: sqlite3.Connection, session_id: str):
+    """A chat's user and assistant messages as first written, newest first: (locator, role, content, source, injected,
+    calls tools, uid). Each comes from its first row, so no copy a compaction makes is read, whatever text, time or place it
+    has: Hermes gives a message one `message_uid` and keeps it in every copy (agent/message_metadata.py), or, before
+    that column, only its time. The chat goes on from the session it was split from, up to the split."""
     columns = {r[1] for r in db.execute("PRAGMA table_info(messages)")}
-    tools = " AND (tool_calls IS NULL OR trim(tool_calls) IN ('', '[]', 'null'))" if "tool_calls" in columns else ""
-    return "role = 'assistant' AND trim(coalesce(content, '')) != ''" + tools
+    uid = "m.message_uid" if "message_uid" in columns else "NULL"
+    tools = "coalesce(trim(m.tool_calls), '') NOT IN ('', '[]', 'null')" if "tool_calls" in columns else "0"
+    first = db.execute(
+        "WITH RECURSIVE chat(id, split) AS (SELECT ?, 9223372036854775807 UNION SELECT s.parent_session_id,"
+        " (SELECT min(id) FROM messages WHERE session_id = s.id) FROM chat JOIN sessions s ON s.id = chat.id)"
+        " SELECT min(m.id) FROM chat JOIN messages m ON m.session_id = chat.id AND m.id < chat.split"
+        f" WHERE m.role IN ('user', 'assistant') GROUP BY m.role, coalesce({uid}, m.timestamp) ORDER BY 1 DESC",
+        (session_id,)).fetchall()
+    for (message_id,) in first:
+        row = db.execute(f"SELECT m.session_id, m.role, m.content, s.source, NOT (1{not_injected_sql(db)}), {tools},"
+                         f" {uid} FROM messages m JOIN sessions s ON s.id = m.session_id WHERE m.id = ?",
+                         (message_id,)).fetchone()
+        if row:
+            yield f"hermes:{row[0]}:{message_id}", row[1], _clean_text(row[2]), str(row[3]), *row[4:]
 
 
-def _from_compaction(content: str | None) -> bool:
-    """Whether a row holds only what a compaction writes: its summary, or the todo list on a row of its own."""
-    text = content or ""
-    return text.startswith(_TODO_HEADER.strip()) or text.startswith(_SUMMARY_PREFIXES) and not _live_turn(text)
+def _compaction_row(content: str) -> bool:
+    """Whether a compaction wrote the whole row: no message of the chat."""
+    return content.startswith(_COMPACTION_ROWS) or content.startswith(_SUMMARY_PREFIXES) and not _live_turn(content)
 
 
-def _turn_over(db: sqlite3.Connection, copies: list[str]) -> bool:
-    """Whether the turn a message opened was answered, or another turn began: in a session that holds the message
-    (`copies`, its `message_copies`), a completed reply or another user row was written after its first row.
-
-    A compaction writes such rows too, so a row counts unless it is a copy: Hermes gives a message one `message_uid`
-    and keeps it in every copy, whatever time or place the copy gets (agent/message_metadata.py). Where rows have
-    none (an older Hermes), only the message's own copies are known, and any other row counts. Hermes joins an unanswered
-    message with the next one under the first one's uid and lists the other (`absorbed_message_uids`): the turn is then
-    the last joined owner's message's. Rows are read by id: a reply still being written when the owner answered is dated
-    after the answer."""
-    columns = {r[1] for r in db.execute("PRAGMA table_info(messages)")}
-    uid = "message_uid" if "message_uid" in columns else "NULL"
-    joined = "absorbed_message_uids" in columns and db.execute(
-        "SELECT absorbed_message_uids FROM messages WHERE id = ?", (int(copies[0].rsplit(":", 1)[1]),)).fetchone()[0]
-    first: dict[str, int] = {}
-    for session, message in (c.removeprefix("hermes:").rsplit(":", 1) for c in copies):
-        first[session] = min(int(message), first.get(session, int(message)))
-    for session, row in first.items():
-        row = db.execute(f"SELECT coalesce(min(id), ?) FROM messages WHERE session_id = ? AND {uid} ="
-                         f" (SELECT {uid} FROM messages WHERE id = ?)", (row, session, row)).fetchone()[0]
-        for other in json.loads(joined or "[]"):
-            sent = db.execute("SELECT m.id, m.content, s.source FROM messages m JOIN sessions s ON s.id = m.session_id"
-                              f" WHERE m.session_id = ? AND m.role = 'user' AND {uid} = ? ORDER BY m.id LIMIT 1",
-                              (session, other)).fetchone()
-            if sent and _authored(sent[1], str(sent[2])):
-                row = max(row, sent[0])
-        if any(f"hermes:{session}:{later}" not in copies and not _from_compaction(content)
-               for later, content in db.execute(
-                   "SELECT id, content FROM messages WHERE session_id = ? AND id > ?"
-                   f" AND (role = 'user' OR {_completed_reply_sql(db)}) AND ({uid} IS NULL OR {uid} NOT IN"
-                   f" (SELECT {uid} FROM messages WHERE session_id = ? AND id <= ? AND {uid} IS NOT NULL))",
-                   (session, row, session, row))):
-            return True
-    return False
-
-
-def _turn_message(state_db: str | Path, session_id: str) -> tuple[str, str, bool] | None:
-    """(locator, owner-authored text, moved) of the message that opened the session's current turn, or None.
-
-    The newest user row (injected rows count, a compaction's own todo list does not) must be owner-authored, and its
-    turn still open (`_turn_over`). `moved`: the first row that holds the message at its time carries Hermes's todo list,
-    so a compaction may have put an old one back at a new time.
-    """
+def _turn_message(state_db: str | Path, session_id: str) -> tuple[str, str] | None:
+    """(locator, owner-authored text) of the message that opened the session's current turn, as it was sent, or None:
+    the newest message (`_as_sent`) must be the owner's, with no completed reply after it. A compaction's own rows are
+    no message; a first row a compaction wrote on (an older Hermes gave the copy a new time) approves nothing. One
+    the owner took back (/undo hides its rows) approves nothing, nor, without uids, one sent in the same second as another."""
     try:
-        db = sqlite3.connect(f"file:{Path(state_db).resolve()}?mode=ro", uri=True)
-        try:
-            newest = next((r for r in db.execute(
-                "SELECT id, content FROM messages WHERE session_id = ? AND role = 'user'"
-                " AND (active = 1 OR compacted = 1) ORDER BY id DESC", (session_id,))
-                if not str(r[1]).startswith(_TODO_HEADER.strip())), None)
-            locator = f"hermes:{session_id}:{newest[0]}" if newest else ""
-            if LOCATOR_RE.fullmatch(locator) is None:
-                return None
-            copies = message_copies(state_db, locator)
-            if _turn_over(db, copies):
-                return None
-            oldest = db.execute("SELECT content FROM messages WHERE id = ?",
-                                (min(int(c.rsplit(":", 1)[1]) for c in copies),)).fetchone()[0]
-        finally:
-            db.close()
-        authored = authored_text(state_db, session_id, newest[0])
+        with closing(sqlite3.connect(f"file:{Path(state_db).resolve()}?mode=ro", uri=True)) as db:
+            for locator, role, content, source, injected, tools, uid in _as_sent(db, session_id):
+                if _compaction_row(content) or role == "assistant" and (tools or not content):
+                    continue  # a row with tool calls is the turn at work
+                turn = _live_turn(content)
+                text = None if role == "assistant" or injected or not uid and turn != content else _authored(content, source)
+                rows = [(turn in _clean_text(row), copy) for row, copy in db.execute(  # what Hermes still shows, from it on
+                    "SELECT m.content, m.timestamp = f.timestamp FROM messages f JOIN messages m ON m.id >= f.id"
+                    " WHERE f.id = ? AND m.session_id = ? AND m.role = 'user' AND (m.active = 1 OR m.compacted = 1)",
+                    (int(locator.rsplit(":", 1)[1]), session_id))]
+                held = any(holds for holds, _ in rows) and (uid or all(holds for holds, copy in rows if copy))
+                return (locator, text) if text and held and LOCATOR_RE.fullmatch(locator) else None
     except sqlite3.Error:
-        return None
-    if authored is None:
-        return None  # an injected turn (kanban wake, cron delivery) is not the owner's answer
-    return locator, authored, _TODO_HEADER.strip() in str(oldest)
+        pass
+    return None
 
 
 def approval(state_db: str | Path, session_id: str, quote: str, mode: str) -> tuple[str, str, dict | None] | None:
@@ -760,8 +735,7 @@ def approval(state_db: str | Path, session_id: str, quote: str, mode: str) -> tu
     - `undo`: the whole message is an undo word ("undo", "отмени пожалуйста");
     - `free` (forget): `quote` is in the message (MIN_QUOTE_CHARS..MAX_QUOTE_CHARS); a message
       made only of refusals ("no, stop") approves nothing.
-    A whole-message answer never counts on a row that may hold an old "ok" at a new time (`moved`). The claim-quote
-    rules (`StateDbVerifier`, `find_authored`) are separate.
+    The claim-quote rules (`StateDbVerifier`, `find_authored`) are separate.
     """
     normalized = _normalize_quote(quote or "")
     if not session_id or not normalized:
@@ -769,9 +743,9 @@ def approval(state_db: str | Path, session_id: str, quote: str, mode: str) -> tu
     turn = _turn_message(state_db, session_id)
     if turn is None:
         return None
-    locator, authored, moved = turn
+    locator, authored = turn
     message = _normalize_quote(authored)
-    whole = normalized == message and not moved
+    whole = normalized == message
     reply = parse_review_reply(authored)  # with its lines: each "N: text" ends at one
     if mode == "review":
         ok = whole and reply is not None
@@ -785,25 +759,15 @@ def approval(state_db: str | Path, session_id: str, quote: str, mode: str) -> tu
     return (locator, authored, reply) if ok else None
 
 
-def previous_authored(state_db: str | Path, locator: str, scan: int = 20) -> str | None:
-    """Locator of the owner's message right before `locator` in the same session: the newest earlier row by
-    time (a compaction re-inserts old rows under new ids) with other words or another time (`_key`), so a copy of
-    `locator` itself is skipped."""
+def previous_authored(state_db: str | Path, locator: str) -> str | None:
+    """Locator of the owner's message sent right before the one at `locator` in the same chat (`_as_sent`)."""
     match = LOCATOR_RE.fullmatch(locator or "")
     if match is None:
         return None
     try:
-        db = sqlite3.connect(f"file:{Path(state_db).resolve()}?mode=ro", uri=True)
-        try:
-            own = _key(db, match["session"], int(match["message"]))
-            for (message_id,) in db.execute(
-                    "SELECT id FROM messages WHERE session_id = ? AND role = 'user' AND id < ?"
-                    " AND (active = 1 OR compacted = 1) ORDER BY timestamp DESC, id DESC LIMIT ?",
-                    (match["session"], int(match["message"]), scan)).fetchall():
-                if _key(db, match["session"], message_id) not in (None, own):
-                    return f"hermes:{match['session']}:{message_id}"
-        finally:
-            db.close()
+        with closing(sqlite3.connect(f"file:{Path(state_db).resolve()}?mode=ro", uri=True)) as db:
+            return next((sent for sent, role, content, source, injected, *_ in _as_sent(db, match["session"])
+                         if role == "user" and int(sent.rsplit(":", 1)[1]) < int(match["message"])
+                         and not injected and _authored(content, source)), None)
     except sqlite3.Error:
         return None
-    return None

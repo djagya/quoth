@@ -219,7 +219,8 @@ republish with the quoth install's command:
 
 - `approval_quote` is the owner's reply in this turn, copied verbatim and
   whole: never paraphrased, never an older message, never your words. It
-  must be their newest message, with nothing after it but your tool calls. Apply,
+  must be their newest message, with nothing after it but your tool calls (when it
+  reached you joined to an earlier one you never answered, that last part alone). Apply,
   accept and reject need the whole reply in the grammar above; edit needs the
   owner's own "3: text" or "#12: text"; undo needs an undo word alone. `forget`
   may quote the owner's own words (8 to 500 characters), never a bare "ok".

@@ -1112,19 +1112,17 @@ class Quoth:
             # Undo what the owner's message right before this "undo" decided, nothing older; a
             # tap's undo names the earlier tap of the same card.
             target = target if tap is not None else previous_authored(self.state_db, locator)
-            batches = message_copies(self.state_db, target) if target else []  # a tap is its own copy
             with self.lock:
-                out = ledger.undo_batch(self.conn, *batches, via=locator) if target else None
+                out = ledger.undo_batch(self.conn, target, via=locator) if target else None
             if out is None:
                 raise SidecarError("nothing_to_undo")
             return self._with_core({"action": action, "approval_locator": locator, **out})
         note = f"approved via {locator}" + (f": {note_extra}" if note_extra else "")
-        copies = message_copies(self.state_db, locator)  # the approval and the cap span every copy of the message
         # A message approves what was recorded by the second it was sent (Telegram's times have no fraction); a
         # tap names its memory itself.
         sent = None if tap is not None else (message_time(self.state_db, locator) or "")[:19]
         with self.lock:
-            used = ledger.batch_used(self.conn, *copies)
+            used = ledger.batch_used(self.conn, locator)
             if used["undone"]:
                 raise SidecarError("approval_spent")  # what was undone is not re-applied on the same words
             if tap is not None and used["decisions"]:

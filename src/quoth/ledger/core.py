@@ -1024,19 +1024,15 @@ DECISION_EVENTS = ("accepted", "rejected", "reviewed", "forgotten")
 UNDOABLE_EVENTS = ("accepted", "rejected", "reviewed")
 
 
-def _in(batches) -> str:
-    return f"IN ({','.join('?' * len(batches))})"
-
-
-def batch_decisions(conn, *batches: str) -> list[tuple[int, str]]:
-    """(claim_id, event) of the decisions made under `batches` (the locators of one approving message, its
-    copies) since it was last undone, newest first."""
+def batch_decisions(conn, batch: str) -> list[tuple[int, str]]:
+    """(claim_id, event) of the decisions made under `batch` (the locator of one approving message) since it was last
+    undone, newest first."""
     since = conn.execute(
         "SELECT coalesce(max(id), 0) FROM ledger_events WHERE action = 'review_undone'"
-        f" AND json_extract(detail, '$.undo_of') {_in(batches)}", batches).fetchone()[0]
+        " AND json_extract(detail, '$.undo_of') = ?", (batch,)).fetchone()[0]
     return [(r[0], r[1]) for r in conn.execute(
         f"SELECT claim_id, action FROM ledger_events WHERE action IN {DECISION_EVENTS}"
-        f" AND id > ? AND json_extract(detail, '$.batch') {_in(batches)} ORDER BY id DESC", (since, *batches))]
+        " AND id > ? AND json_extract(detail, '$.batch') = ? ORDER BY id DESC", (since, batch))]
 
 
 def last_recorded(conn, claim_ids: Iterable[int], *, suggestions: bool) -> str:
@@ -1049,13 +1045,12 @@ def last_recorded(conn, claim_ids: Iterable[int], *, suggestions: bool) -> str:
     return max(conn.execute(sql, (ids,)).fetchone()[0] or "" for sql in times)
 
 
-def batch_used(conn, *batches: str) -> dict:
-    """How an approving message (`batches`: its locators, one per copy) has been used: decisions recorded under
-    it, and whether undone."""
+def batch_used(conn, batch: str) -> dict:
+    """How an approving message (`batch`: its locator) has been used: decisions recorded under it, and whether undone."""
     total = conn.execute(f"SELECT count(*) FROM ledger_events WHERE action IN {DECISION_EVENTS}"
-                         f" AND json_extract(detail, '$.batch') {_in(batches)}", batches).fetchone()[0]
+                         " AND json_extract(detail, '$.batch') = ?", (batch,)).fetchone()[0]
     undone = conn.execute("SELECT 1 FROM ledger_events WHERE action = 'review_undone'"
-                          f" AND json_extract(detail, '$.undo_of') {_in(batches)} LIMIT 1", batches).fetchone()
+                          " AND json_extract(detail, '$.undo_of') = ? LIMIT 1", (batch,)).fetchone()
     return {"decisions": total, "undone": undone is not None}
 
 
@@ -1063,9 +1058,8 @@ def _via(via):
     return {"via": via} if via else {}
 
 
-def undo_batch(conn, batch: str, *copies: str, actor: str = "owner", via: str | None = None,
-               now: str | None = None) -> dict:
-    """Revert the decisions made under one approving message (`batch`, and its `copies`) as new ledger events.
+def undo_batch(conn, batch: str, *, actor: str = "owner", via: str | None = None, now: str | None = None) -> dict:
+    """Revert the decisions made under one approving message (`batch`) as new ledger events.
 
     Rejected and accepted claims return to pending (and what an accept retired comes back);
     a claim an edit created is rejected and the claim it replaced returns to review. A claim
@@ -1077,7 +1071,7 @@ def undo_batch(conn, batch: str, *copies: str, actor: str = "owner", via: str | 
     now = now or _now()
     results, errors = [], []
     with _tx(conn):
-        decisions = batch_decisions(conn, batch, *copies) if batch else []
+        decisions = batch_decisions(conn, batch) if batch else []
         if not decisions:
             raise LedgerRejected("nothing_to_undo")
         if any(event not in UNDOABLE_EVENTS for _, event in decisions):
