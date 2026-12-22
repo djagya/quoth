@@ -185,32 +185,6 @@ def _v3_package_check(path: Path, raw: bytes) -> None:
             raise ConvertError("golden-v3 input does not match its package manifest sha256")
 
 
-def convert_in_memory(fmt: str, src: str | Path, *, origin: str | None = None):
-    """Convert a golden-v1/golden-v3 file into an `EvalSet` without writing anything.
-
-    The set is validated as eval set v1 and its manifest records the source format and
-    sha256, as `eval convert` would write it. Private by definition (the owner's own data).
-    """
-    from .format import EvalSet, EvalSetError, _set_errors, build_manifest, dumps_rows, row_errors
-
-    if fmt not in ("golden-v1", "golden-v3"):
-        raise ConvertError(f"cannot convert {fmt} in memory")
-    src = Path(src)
-    rows, raw = _read_jsonl(src)
-    if fmt == "golden-v1":
-        converted = from_golden_v1(rows, origin=origin or "authored")
-    else:
-        _v3_package_check(src, raw)
-        converted = from_golden_v3(rows)
-    errors = [e for r in converted for e in row_errors(r)] + _set_errors(converted, "private")
-    if errors:
-        raise EvalSetError(errors)
-    data = dumps_rows(converted)
-    manifest = build_manifest(converted, data, privacy="private", fixture="private",
-                              source={"format": fmt, "sha256": sha256_bytes(raw)})
-    return EvalSet(rows=converted, manifest=manifest, sha256=manifest["sha256"], path=src)
-
-
 def convert(fmt: str, src: str | Path, out: str | Path, *, privacy: str = "private",
             fixture: str = "private", origin: str | None = None, seed_out: str | Path | None = None) -> dict:
     """Convert `src` into eval set v1 at `out` (+ manifest). Returns a content-free summary."""

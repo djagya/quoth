@@ -11,7 +11,7 @@ import pytest
 from quoth.cli import main as cli_main
 from quoth.evals import (InProcessTarget, KINDS, ORIGINS, Receipt, STORES, compare, load_set,
                              run_set, validate)
-from quoth.evals.convert import (ConvertError, convert, convert_in_memory, from_golden_v1, from_golden_v3,
+from quoth.evals.convert import (ConvertError, convert, from_golden_v1, from_golden_v3,
                                      to_golden_v1, to_golden_v3)
 from quoth.evals.fixture import build_fixture, build_ledger, build_snapshot
 from quoth.evals.format import MATCH_KEYS, row_errors, vault_paths, write_set
@@ -147,11 +147,13 @@ def test_convert_golden_v3_records_the_source_hash_and_refuses_a_broken_row(tmp_
     src = tmp_path / "golden-v3.jsonl"
     src.write_text("".join(json.dumps(r) + "\n" for r in V3))
     expected = hashlib.sha256(src.read_bytes()).hexdigest()
-    assert convert_in_memory("golden-v3", src).manifest["source"]["sha256"] == expected
+    out = tmp_path / "out.jsonl"
+    convert("golden-v3", src, out)
+    assert load_set(out).manifest["source"]["sha256"] == expected
     broken = [{k: v for k, v in V3[0].items() if k != "origin"}]
     src.write_text("".join(json.dumps(r) + "\n" for r in broken))
     with pytest.raises(ConvertError, match="not a golden-v3 row"):
-        convert_in_memory("golden-v3", src)
+        convert("golden-v3", src, tmp_path / "broken.jsonl")
 
 
 def test_convert_ledger_updates_writes_rows_and_seed(tmp_path):
@@ -511,14 +513,17 @@ def test_online_counts_probable_misses_per_session(tmp_path):
     assert cli_main(["eval", "online", "--log", str(tmp_path), "--days", "7"]) == 0
 
 
-def test_shipped_golden_fixture_is_synthetic():
+def test_shipped_golden_fixture_is_synthetic(tmp_path):
     # eval/golden.jsonl is the SYNTHETIC golden-v1 fixture aligned with tests/conftest.py (the
     # real sets are private and stay on the host); converted, it is a valid eval set v1.
     rows = [json.loads(x) for x in (REPO / "eval" / "golden.jsonl").read_text(encoding="utf-8").splitlines() if x]
     assert rows and all(r["id"].startswith("s") for r in rows)
     assert all(r["expected_paths"] == [] for r in rows if r["kind"] == "adversarial")
     assert {r["lang"] for r in rows} == {"en", "ru"}
-    evalset = convert_in_memory("golden-v1", REPO / "eval" / "golden.jsonl")
+    out = tmp_path / "golden.evalset.jsonl"
+    convert("golden-v1", REPO / "eval" / "golden.jsonl", out)
+    assert validate(out) == []
+    evalset = load_set(out)
     assert [to_golden_v1(r) for r in evalset.rows] == rows
     assert evalset.manifest["source"]["format"] == "golden-v1"
 

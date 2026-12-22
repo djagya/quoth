@@ -19,7 +19,8 @@ the `v*` tags.
   ([docs/EVAL.md](docs/EVAL.md#the-nightly-suite-gate)). A job that already passes `--suite` changes nothing. The
   daily serving-quality measurement went with the legacy gate (receipts keep `serving_quality: not_measured`).
 - **Snapshot bundles are removed (breaking).** `quoth bundle export|validate|import` and `docs/BUNDLES.md` are
-  gone. To copy a snapshot, copy its frozen `.db` and `.manifest.json` together. There is no one-scope export: to
+  gone. To copy a snapshot, copy its frozen `.db` and `.manifest.json` together and
+  open the copy with `--db`; to serve one through a pointer, build it in place with `quoth snapshot`. There is no one-scope export: to
   keep notes out of a snapshot, list them in the vault's `.quothignore` and build one with `quoth snapshot`.
 
 ### Memory

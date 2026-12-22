@@ -1,7 +1,7 @@
 """`eval convert --from private-v2`: the private gate runner's rows as an eval set v2.
 
 Synthetic rows only: the runner's format is `{id, question, expected_paths}` plus optional
-`kind`, `lang`, `origin`, `asked_at` (the retired runner; docs/EVAL.md#eval-set-v1).
+`kind`, `lang`, `origin`, `asked_at` (the retired runner; docs/EVAL.md#eval-sets-v1-and-v2).
 """
 from __future__ import annotations
 

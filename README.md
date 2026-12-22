@@ -162,7 +162,7 @@ flowchart LR
 | Layer | What it does |
 |---|---|
 | **Evidence engine** | Incremental, idempotent ingest by path and SHA-256. Heading-aware chunks with line locators. Dense top-k with bounded excerpts. |
-| **Snapshots and bundles** | Immutable snapshots with a manifest and freshness checks. A nightly job builds a successor and switches only when it passes a quality gate. |
+| **Snapshots** | Immutable snapshots with a manifest and freshness checks. A nightly job builds a successor and switches only when it passes a quality gate. |
 | **Core-memory ledger** | Typed claims with origin and authority, quote-verified against chat history, reviewed by the owner, compiled into a short always-loaded core block. |
 | **Sidecar and Hermes plugin** | One local process owns the model and the stores; a stdlib plugin talks to it over a Unix socket for the core block, recall, review tools and episode search. Other assistants read the same memory through two read-only MCP tools on that socket. |
 | **Memory page** | A private, read-only web page over your memory: overview (health and nightly jobs), review, memories, core, and an Ask box that shows what the assistant gets for a question. Runs behind Cloudflare Access, or on loopback for development. |
