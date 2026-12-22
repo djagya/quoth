@@ -16,6 +16,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from ..redact import redact
+from ..relevance import terms
 
 ALLOWED_SOURCES = {"telegram"}
 SYNTHETIC_PREFIXES = (
@@ -533,23 +534,27 @@ NEGATION_WORDS = frozenset((
     "no", "not", "nope", "nah", "never", "don't", "dont", "stop", "skip", "wait", "cancel", "later",
     "нет", "не", "ни", "никогда", "отмена", "стоп", "хватит", "подожди", "погоди", "потом", "пропусти",
     "пропустить"))
-# Said about item N with a negation, these answer the item and are no wording for it ("3: don't change it").
-_ANSWER_WORDS = frozenset((
-    "a", "it", "this", "that", "do", "change", "touch", "edit", "keep", "remember", "save", "add", "delete", "remove",
-    "drop", "need", "needed", "true", "correct", "right", "sure", "now", "yet", "please", "thanks",
-    "это", "этого", "так", "надо", "нужно", "стоит", "меняй", "менять", "трогай", "трогать", "запоминай", "сохраняй",
-    "добавляй", "удаляй", "удалять", "убирай", "верно", "правда", "правильно", "знаю", "уверен", "сейчас", "спасибо",
-    "пожалуйста"))
-# What may stand before "N: text" beside an assent: a request to edit, or a "no" that corrects the item.
-_EDIT_LEAD_RE = re.compile(r"(?:^\s*(?:no|нет)\b)?[\s,.!]*(?:\b(?:change|edit|fix|please|измени|исправь|поправь|поменяй"
-                           r"|пожалуйста)[\s,]*)*$", re.I)
+# Words that ask to drop, forget or undo what they name: never an edit of it ("forget 3: Lives in Brask").
+_OFF_WORDS = frozenset((*DROP_WORDS, *(r.split()[0] for r in UNDO_REPLIES), "delete", "remove", "forget", "забудь"))
+# A text of item N made of nothing but these and negations is an answer about the item ("3: don't change it").
+_ANSWER_WORDS = ASSENT_WORDS | ASSENT_FILLERS | _OFF_WORDS | frozenset((
+    "it", "it's", "this", "that", "that's", "is", "do", "change", "touch", "edit", "keep", "remember", "save", "add",
+    "need", "mind", "matter", "now", "yet", "very", "thanks",
+    "это", "этого", "так", "уже", "больше", "очень", "стоит", "меняй", "менять", "трогай", "трогать", "запоминай", "сохраняй",
+    "добавляй", "удаляй", "удалять", "убирай", "правда", "знаю", "уверен", "сейчас", "спасибо"))
 _EDGE_RE = re.compile(r"^[\W_]+|[\W_]+$")
-# "3: text" names item 3 of the round, "#12: text" the memory with id 12.
-_EDIT_START_RE = re.compile(r"(?:^|[\s,;])(\d{1,3}|#\d+)\s*:")
-_EDIT_SPLIT_RE = re.compile(r"[;\n]+\s*(?=(?:\d{1,3}|#\d+)\s*:)")
-_EDIT_RE = re.compile(r"^(\d{1,3}|#\d+)\s*:\s*(\S.*)$", re.S)
+# "3: text" names item 3 of the round, "#12: text" the memory with id 12; "8:30" is a time.
+_ITEM = r"(\d{1,3}|#\d+)\s*:(?!\d\d)"
+_EDIT_START_RE = re.compile(r"(?:^|[\s,;])" + _ITEM)
+_EDIT_SPLIT_RE = re.compile(r"[;\n]+\s*(?=" + _ITEM.replace("(", "(?:", 1) + ")")
+_EDIT_RE = re.compile(_ITEM + r"\s*(\S.*)", re.S)
+# Before an edit: a "no" that corrects the item, a "please", and the last word when nothing parts it from the number.
+_CORRECTS_RE = re.compile(r"^\s*(?:no|nope|nah|нет)\b[\s,.!]*")
+_PLEASE_RE = re.compile(r"[\s,]*\b(?:please|пожалуйста)\b[\s,]*")
+_LEAD_RE = re.compile(r"(?:^|(?<=[\s,;:.!]))([^\W\d][\w']*)\s+$")
 _NUMS = r"\d{1,3}(?:\s*(?:,|and|и)?\s*\d{1,3})*"
-_DROP = r"(?:(?:but|and|но|и|а)\s+)?(?:" + "|".join(DROP_WORDS) + r")\s+"
+_AND = r"(?:(?:but|and|но|и|а)\s+)?"
+_DROP = _AND + r"(?:" + "|".join(DROP_WORDS) + r")\s+"
 _DROP_RE = re.compile(r"(?:^|[\s,;:.!])" + _DROP + "(" + _NUMS + r")[\s.!,;]*$")
 
 
@@ -567,7 +572,7 @@ def _assent_head(head: str) -> tuple[bool, list[int]] | None:
         text = re.sub(rf"\b{phrase}\b", word, text)
     drop = _DROP_RE.search(text)
     words_part = text[:drop.start()] if drop else text
-    if re.sub(r"[\w'\s,;:.!]", "", words_part):
+    if re.sub(r"[\w'\s,;:.!\u2013\u2014-]", "", words_part):
         return None  # anything else (another emoji, a symbol) is not the grammar
     words = re.findall(r"[\w']+", words_part)
     if any(w not in ASSENT_WORDS | ASSENT_FILLERS for w in words):
@@ -589,9 +594,16 @@ def is_undo(message: str) -> bool:
     return " ".join(words) in UNDO_REPLIES
 
 
+def _words(text: str) -> list[str]:
+    return re.findall(r"[\w']+", unicodedata.normalize("NFC", text).casefold().replace("\u2019", "'"))
+
+
+def _negation(word: str) -> bool:
+    return word in NEGATION_WORDS or word.endswith("n't")
+
+
 def _negated(text: str) -> bool:
-    words = re.findall(r"[\w']+", unicodedata.normalize("NFC", text).casefold().replace("’", "'"))
-    return any(w in NEGATION_WORDS or w.endswith("n't") for w in words)
+    return any(map(_negation, _words(text)))
 
 
 def parse_review_reply(message: str) -> dict | None:
@@ -603,35 +615,61 @@ def parse_review_reply(message: str) -> dict | None:
     """
     text = unicodedata.normalize("NFC", message or "").strip()
     start = _EDIT_START_RE.search(text)
-    head, tail = (text[:start.start()], text[start.start():]) if start else (text, "")
+    head, tail = (text[:start.start(1)], text[start.start(1):]) if start else (text, "")
     edits = {}
-    for part in _EDIT_SPLIT_RE.split(re.sub(r"^[\s,;]+", "", tail)) if tail else []:
-        match = _EDIT_RE.match(part.strip())
-        if match is None or _CLOCK_RE.match(part.strip()) or _not_an_edit(match[2]):
+    for part in _EDIT_SPLIT_RE.split(tail) if tail else []:
+        match = _EDIT_RE.fullmatch(part.strip())
+        if match is None or _not_an_edit(match[2]):
             return None
-        edits[match[1] if match[1][0] == "#" else int(match[1])] = match[2].strip()
-    if edits:
-        head = _EDIT_LEAD_RE.sub("", head)
-    parsed = None if _negated(head) else _assent_head(head)
+        edits[match[1] if match[1][0] == "#" else int(match[1])] = match[2]
+    parsed = _edit_head(head) if edits else None if _negated(head) else _assent_head(head)
     if parsed is None or not (parsed[0] or parsed[1] or edits):
         return None
     return {"assent": parsed[0], "drop": parsed[1], "edits": edits}
 
 
-_CLOCK_RE = re.compile(r"^\d{1,2}:\d{2}")  # "10:30 ..." is a time, not an edit of item 10
-_DROP_CLAUSE_RE = re.compile(r"(?:^|[,;\n])\s*" + _DROP + r"\d")
-_NO_ANSWER_RE = re.compile(r"^(?:no|nope|nah|not|never|нет|не|ни|никогда)\s*(?:[,.!;:\u2013\u2014]|-\s|$)")  # "no, leave it"
+def _edit_head(head: str) -> tuple[bool, list[int]] | None:
+    """`_assent_head` of what stands before a reply's edits. An edit needs no known word before it ("update 3: …"):
+    it approves only the text the owner wrote. An assent or a drop there counts when the grammar is all there is but for
+    the edit's own one or two words, next to its number ("ok, but change 3: …", not "ok for 1, 3: …"). A negation, or
+    a word that drops, forgets or undoes and names no number of its own, refuses the reply."""
+    head = _PLEASE_RE.sub(" ", unicodedata.normalize("NFC", head).casefold().replace("\u2019", "'"))
+    head, corrects = _CORRECTS_RE.subn("", head)
+    if _negated(head):
+        return None
+    parsed = _assent_head(head)
+    for _ in range(2):
+        if parsed is None and (lead := _LEAD_RE.search(head)) and lead[1] not in _OFF_WORDS:
+            head = head[:lead.start()]
+            parsed = _assent_head(head)
+    if parsed is None and not _OFF_WORDS.intersection(_words(head)):
+        parsed = False, []
+    return None if corrects and parsed != (False, []) else parsed
+
+
+# "x, but drop 4", "x; forget it": a decision written into an edit's text.
+_OFF_CLAUSE_RE = re.compile(r"(?:^|[,;.\n])\s*" + _AND + r"(?:please\s+|пожалуйста\s+)?(?:" + "|".join(sorted(_OFF_WORDS))
+                            + r")(?:\s+(?:\d|(?:it|this|that|это|его|её)\b)|\W*$)")
+_NO_CLAUSE_RE = re.compile(r"^(?:" + "|".join(sorted(NEGATION_WORDS)) + r")\s*(?:[,.!;:\u2013\u2014]|-\s|$)")  # "no, leave it"
 _HOLD_WORDS = NEGATION_WORDS - {"no", "not", "never", "don't", "dont", "нет", "не", "ни", "никогда"}
 
 
 def _not_an_edit(text: str) -> bool:
-    """Edit text that is really a reply ("3: no", "1: wait, don't…", "3: не надо", "3: ok", "x; drop 4"). A fact
-    may start with a negation ("3: не курю", "3: no sugar in coffee")."""
+    """Edit text that is really an answer about the item, by its shape. A text says something of its own:
+    - it is not made of the review's own words alone ("3: ok", "3: не надо", "3: don't change it");
+    - it is no bare predicate of the item, "not" and one word or "не" and one word in -о ("3: not relevant",
+      "3: не актуально"); "3: не курю" and "3: no sugar" name a fact;
+    - it opens with no refusal that stands alone ("3: no, leave it"), and after a word that puts the item off it still
+      has two content words ("3: stop suggesting trips to Vienna", not "3: подожди с этим");
+    - it holds no decision on an item ("x; drop 4")."""
     folded = unicodedata.normalize("NFC", text).casefold().replace("\u2019", "'").strip()
-    words = re.findall(r"[\w']+", folded)
-    return (not words or words[0] in _HOLD_WORDS or _NO_ANSWER_RE.match(folded) is not None
-            or _negated(text) and all(w in NEGATION_WORDS | _ANSWER_WORDS or w.endswith("n't") for w in words)
-            or is_assent(text) or reply_key(text) in DROP_WORDS or _DROP_CLAUSE_RE.search(folded) is not None)
+    words = _words(folded)
+    said = [w for w in words if w not in _ANSWER_WORDS and not _negation(w)]
+    if not said or is_assent(text) or _NO_CLAUSE_RE.match(folded) or _OFF_CLAUSE_RE.search(folded):
+        return True
+    bare = " ".join(w for w in words if w not in _ANSWER_WORDS)
+    return (re.fullmatch(r"(?:not|isn't) [\w']+|не ?\w+о", bare) is not None
+            or words[0] in _HOLD_WORDS and len(terms(" ".join(said))) < 2)
 
 
 def _refusal(message: str) -> bool:
@@ -648,16 +686,18 @@ def _completed_reply_sql(db: sqlite3.Connection) -> str:
 
 
 def _put_back(db: sqlite3.Connection, copies: list[str], session_id: str) -> bool:
-    """Whether a compaction put an old message (its `message_copies`) back as the newest one: between its first row
-    and the rows the last compaction wrote (the session's active ones) stands a completed reply or another user row.
-    Rows are read by id: an owner's row carries the time it was sent, so a reply still being written when they
-    answered is dated after the answer, and Hermes dates a copied assistant row anew."""
-    first, first_session = min((int(mid), sid) for sid, mid in (c.removeprefix("hermes:").rsplit(":", 1) for c in copies))
-    return db.execute(
-        "SELECT 1 FROM messages WHERE session_id IN (?, ?) AND id > ?"
+    """Whether a compaction put an old message (its `message_copies`) back as the newest one: in any session that
+    holds it, a completed reply or another user row stands after its first row there and before the rows the last
+    compaction wrote (`session_id`'s active ones). Rows are read by id: an owner's row carries the time it was sent, so
+    a reply still being written when they answered is dated after the answer, and Hermes dates a copied assistant row anew."""
+    first: dict[str, int] = {}
+    for session, message in (c.removeprefix("hermes:").rsplit(":", 1) for c in copies):
+        first[session] = min(int(message), first.get(session, int(message)))
+    return any(db.execute(
+        "SELECT 1 FROM messages WHERE session_id = ? AND id > ?"
         " AND id < (SELECT min(id) FROM messages WHERE session_id = ? AND active = 1)"
-        f" AND (role = 'user' OR {_completed_reply_sql(db)}) LIMIT 1",
-        (first_session, session_id, first, session_id)).fetchone() is not None
+        f" AND (role = 'user' OR {_completed_reply_sql(db)}) LIMIT 1", (session, row, session_id)).fetchone()
+        for session, row in first.items())
 
 
 def _turn_message(state_db: str | Path, session_id: str) -> tuple[str, str, bool] | None:

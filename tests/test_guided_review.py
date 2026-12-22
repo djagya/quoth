@@ -348,6 +348,24 @@ def test_undo_batch_reverts_accept_reject_and_edit_as_events(ledger):
     ("Поменяй, пожалуйста, #12: Живу в Браске.", {"assent": False, "drop": [], "edits": {"#12": "Живу в Браске."}}),
     ("ok, change 3: Lives in Brask.", {"assent": True, "drop": [], "edits": {3: "Lives in Brask."}}),
     ("not now, 3: Lives in Brask.", None), ("ok, no, 3: Lives in Brask.", None),
+    # Words before an edit approve nothing and stop nothing: the shape "N: text" is the edit.
+    ("да, но 3: живу в Вене", {"assent": True, "drop": [], "edits": {3: "живу в Вене"}}),
+    ("ok, but 3: Lives in Vienna", {"assent": True, "drop": [], "edits": {3: "Lives in Vienna"}}),
+    ("ok — 3: Lives in Vienna", {"assent": True, "drop": [], "edits": {3: "Lives in Vienna"}}),
+    ("ок, только 3: живу в Вене", {"assent": True, "drop": [], "edits": {3: "живу в Вене"}}),
+    ("да, но, пожалуйста, исправь 3: живу в Вене", {"assent": True, "drop": [], "edits": {3: "живу в Вене"}}),
+    ("ok, drop 2, but 3: Lives in Vienna", {"assent": True, "drop": [2], "edits": {3: "Lives in Vienna"}}),
+    *((f"{lead} 3: Lives in Vienna", {"assent": False, "drop": [], "edits": {3: "Lives in Vienna"}})
+      for lead in ("and", "update", "замени", "no, change", "nope,", "please can you change", "3 is wrong,",
+                   "ok for 1 and 2,", "ok first one,")),  # an assent to some items is no assent to all
+    ("Correct #3: Lives in Vienna", {"assent": False, "drop": [], "edits": {"#3": "Lives in Vienna"}}),
+    *((f"{lead} 3: Lives in Brask", None) for lead in (
+        "forget", "delete", "ok, drop", "undo", "отмени", "wait,", "no, stop,", "no, ok,", "no, drop 2,", "ok but not")),
+    # A text may open with a word that is an answer when it stands alone, and may hold a time.
+    *((f"{item}: {text}", {"assent": False, "drop": [], "edits": {key: text}}) for item, key in (("3", 3), ("#3", "#3"))
+      for text in ("Later this year moves to Vienna", "Stop suggesting trips to Vienna", "Wakes at 7; 8:30 on weekends",
+                   "Wakes at 7\n8:30 on weekends", "больше не курю", "never smokes", "no coffee", "I'm not married",
+                   "not a vegetarian", "не женат", "чай")),
 ])
 def test_review_reply_grammar(reply, parsed):
     assert parse_review_reply(reply) == parsed
@@ -359,6 +377,10 @@ def test_review_reply_grammar(reply, parsed):
     "ok\n3: new text; drop 4",  # a drop hidden in an edit's text
     "ok\n3: new text, but drop 4", "3: не надо", "3: не трогай это", "3: нет, оставь", "3: no, leave it",
     "3: don't change it", "3: not sure", "3: подожди с этим",
+    "3: later", "3: stop", "3: потом", "3: later, busy now", "3: wait until I decide", "3: skip this one for now",
+    "3: not relevant", "3: it's not relevant", "3: not very important", "3: не актуально", "3: неактуально",
+    "3: это уже не важно", "#3: не актуально", "3: never mind", "3: верно", "3: remove it", "3: удали это",
+    "3: Lives in Brask, forget it", "ok\n3: new text; please drop 4",
 ])
 def test_replies_that_are_not_edits_parse_as_nothing(reply):
     assert parse_review_reply(reply) is None
@@ -1039,6 +1061,31 @@ def hermes_archive(state_db, *tail):
                    " VALUES (?, 'tg1', ?, 1, 0, ?, ?)", [(n + i, r, ts, text) for i, (r, text, ts) in enumerate(rows)])
     db.commit()
     db.close()
+
+
+def _put_in(state_db, session, *rows):
+    """Append `rows` (role, active, timestamp, content) to `session`, a chat Hermes split another one into."""
+    db = sqlite3.connect(state_db)
+    db.execute("INSERT OR IGNORE INTO sessions(id, source) VALUES (?, 'telegram')", (session,))
+    for role, active, ts, content in rows:
+        db.execute("INSERT INTO messages(id, session_id, role, active, timestamp, content)"
+                   " VALUES ((SELECT max(id) + 1 FROM messages), ?, ?, ?, ?, ?)", (session, role, active, ts, content))
+    db.commit()
+    db.close()
+
+
+@pytest.mark.parametrize("answered", [True, False], ids=["answered", "live"])
+def test_an_ok_carried_through_two_sessions_counts_only_until_it_is_answered(state_db, answered):
+    # Sent in tg1, carried into B by one compaction and (when answered: there) into C by the next.
+    sent, summary = time.time() + 60, "[CONTEXT COMPACTION — REFERENCE ONLY] Earlier.\n" + SUMMARY_END
+    say(state_db, "ok", at=sent)
+    _put_in(state_db, "B", ("user", 1, sent + 5, summary), ("user", 1, sent, "ok"))
+    assert turn_approval(state_db, "B", "ok", "review")
+    if answered:
+        _put_in(state_db, "B", ("assistant", 1, sent + 9, "Done."),
+                ("user", 1, sent + 20, "[IMPORTANT: Background process p1 exited with code 0]"))
+    _put_in(state_db, "C", ("user", 1, sent + 30, summary), ("user", 1, sent, "ok"))
+    assert (turn_approval(state_db, "C", "ok", "review") is None) == answered
 
 
 @pytest.mark.parametrize("answered", [True, False], ids=["answered", "unanswered"])

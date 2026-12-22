@@ -424,7 +424,8 @@ def test_compile_core_budget_order_and_labels(ledger):
 @pytest.mark.parametrize("text", [
     "Uses a password manager.", "Invests in bearer instruments.", "Prefers access token rotation.",
     "Менеджер паролей: пароль менеджер", "Phone +49 151 23456789 0", "Call 0049 151 2345 6789",
-    "On leave 2026-12-01 2026-12-05.", "Order number 1234567890123456."])
+    "On leave 2026-12-01 2026-12-05.", "Order number 1234567890123456.", "The password is long.", "Пароль это слово.",
+    "Hates password rules (too many).", "The API key expires in May."])
 def test_a_proposal_of_ordinary_words_and_numbers_is_no_credential(ledger, text):
     assert core.propose(ledger, text=text, kind="preference", origin="assistant_proposal", proposer="t")["claim"]
     assert core.seed(ledger, [{"text": text + " (imported)"}])["refused_credential"] == 0
@@ -434,11 +435,20 @@ def test_a_proposal_of_ordinary_words_and_numbers_is_no_credential(ledger, text)
     "password: hunter2x", "password hunter2x", "пароль hunter2x", "password: hunter", "Bearer abc123def456",
     "api_key=abcdefgh1", "Card 4111 1111 1111 1111", "4111111111111111", "2026-12-22 4111 1111 1111 1111",
     "sk-abcdefghij12345", "ghp_abcdefghijklmnopqrst1", "Uses a password manager; password hunter2x",
-    "DE89 3704 0044 0532 0130 00", "postgres://u:pw@h/db"])
-def test_a_proposal_of_a_real_secret_is_refused(ledger, text):
+    "DE89 3704 0044 0532 0130 00", "postgres://u:pw@h/db", "Router password: Xk29!mmQ", "My password is Tr0ub4dor&3",
+    "пароль это hunter2x", "пароль — hunter2x", 'password "correcthorse"', "The password is «correcthorse»",
+    "secret key XkQpLmZtRwYv", "the api key is abcdefgh1"])
+def test_a_real_secret_enters_the_ledger_by_no_way(ledger, text):
     with pytest.raises(core.LedgerRejected, match="credential"):
         core.propose(ledger, text=text, kind="preference", origin="assistant_proposal", proposer="t")
     assert ledger.execute("SELECT count(*) FROM claims").fetchone()[0] == 0
+    router = core.propose(ledger, text="Has a router.", kind="environment", origin="assistant_proposal",
+                          proposer="t")["claim"]["id"]
+    with pytest.raises(core.LedgerRejected, match="credential"):
+        core.suggest(ledger, router, action="accept", by="t", rewrite=text)
+    with pytest.raises(core.LedgerRejected, match="credential"):
+        core.edit(ledger, router, text=text)
+    assert core.current_suggestion(ledger, router) is None and core.get(ledger, router)["review_status"] == "pending"
 
 
 @pytest.mark.parametrize("fail", ["half a file from an earlier release", "disk full mid-write"])

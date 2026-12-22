@@ -57,23 +57,28 @@ def redact(text: str) -> tuple[str, int]:
     return text, hits
 
 
-# A word or words, not a value: "a password manager", "bearer instruments".
-_PROSE = re.compile(r"\W*[^\W\d_]+(?:[-'\u2019/][^\W\d_]+)*\W*")
+# What stands after a label, which an "is" or a dash may part from it: a value when a ":" or "=" gives it, it is quoted, or it is
+# no plain word ("hunter2x", "XkQpLm"); prose otherwise ("password manager", "the password is long").
+_LABELLED = re.compile(r"(?i)(?:\b(password|passwd|pwd|пароль)|(?:api|secret|access|auth|private)[-_ ]?"
+                       r"(?:key|token|password|pwd|secret))\b(?:\s+(?:is|это|[-\u2013\u2014])(?=[\s:=]))?(\s*[:=]\s*|\s+)"
+                       r"((?(1)\S{4,}|\S{8,}))")
+_PLAIN = re.compile(r"[^\w\"'\u201c\u201e\u00ab`]*[^\W\d_]+(?:[-'\u2019/][^\W\d_]+)*\W*")
+_MIXED_CASE = re.compile(r"[a-zа-яё][A-ZА-ЯЁ]")
 _CARD_START = re.compile(r"4|5[1-5]|2[2-7]|3[04-9]|6")  # what card networks issue: no year, no phone's 0
 
 
 def holds_secret(text: str) -> bool:
-    """`text` holds a credential the ledger must refuse: a match of the list above whose value looks like a secret.
-    Chat text is masked on any match (`redact`), a memory is refused only on this: a word after a label
-    ("password manager") is prose unless a ":" or "=" gives it as the value, and a long number is a card only
+    """`text` holds a credential the ledger must refuse. Chat text is masked on any match of the list above
+    (`redact`); here a word after a label must look like a value (`_LABELLED`), and a long number is a card only
     when it has a card's start, length and check digit (a phone number or two dates have not)."""
+    if any(m[2].strip() or not _PLAIN.fullmatch(m[3]) or _MIXED_CASE.search(m[3]) for m in _LABELLED.finditer(text)):
+        return True
     for label, pat in _REDACTIONS:
         for m in pat.finditer(text):
             if label == "card":
                 if _holds_card(re.search(r"[+\d -]+", text[max(0, m.start() - 1):])[0]):
                     return True
-            elif label not in ("bearer", "api_key_label", "password_pair") or not _PROSE.fullmatch(m[m.lastindex]) \
-                    or label != "bearer" and m[2].strip():
+            elif label not in ("api_key_label", "password_pair", "bearer") or label == "bearer" and not _PLAIN.fullmatch(m[2]):
                 return True
     return False
 
