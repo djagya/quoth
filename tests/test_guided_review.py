@@ -31,7 +31,9 @@ def state_db(tmp_path):
             parent_session_id TEXT, profile_name TEXT, user_id TEXT);
         CREATE TABLE messages (id INTEGER PRIMARY KEY, session_id TEXT NOT NULL, role TEXT NOT NULL,
             active INTEGER NOT NULL, timestamp REAL NOT NULL, content TEXT, display_kind TEXT,
-            platform_message_id TEXT, compacted INTEGER NOT NULL DEFAULT 0, tool_calls TEXT);
+            platform_message_id TEXT, compacted INTEGER NOT NULL DEFAULT 0, tool_calls TEXT, message_uid TEXT);
+        CREATE TRIGGER messages_message_uid_insert AFTER INSERT ON messages WHEN new.message_uid IS NULL
+        BEGIN UPDATE messages SET message_uid = lower(hex(randomblob(16))) WHERE id = new.id; END;
         INSERT INTO sessions(id, source) VALUES ('tg1', 'telegram');
         INSERT INTO messages(id, session_id, role, active, timestamp, content)
             VALUES (1, 'tg1', 'user', 1, 1.0, '[Ari] review memory please');
@@ -1043,12 +1045,18 @@ def test_an_edit_takes_only_the_owners_own_text(provider, served, state_db):
 @pytest.mark.parametrize("reply, allowed", [
     ("#1: forget this one", True), ("1: forget this one", True), ("#1: удали это воспоминание", True),
     ("#1: this is wrong, delete it from memory", True), ("Two things. 1: forget that I smoke. 2: Likes tea.", True),
-    # After the memory's own id any words will do: the assistant judges what they mean.
+    # After the memory's own id, words that call it untrue will do too.
     ("#1: удалить", True), ("#1: уже неправда, удалите", True), ("#1: no longer true", True),
     ("ok, drop 2, #1: forget this one", True),
+    ("#1: удалите", True), ("forget #1", True), ("забудь #1", True), ("forget #1 and #2", True), ("#1: forget", True),
+    ("#2: Lives in Vienna. Forget #1", True), ("forget the smoking one", True),
     ("#9: forget this one", False), ("#9: удалить", False), ("1: Lives in Vienna", False), ("ok, drop 1", False),
+    # A message that names memories by "#N" forgets none but those, and a plain edit none at all.
+    ("forget #999", False), ("#4: forget", False), ("забудь #4", False), ("forget #12", False),
+    ("1: forget this one, #4: Likes tea", False), ("#4: forget this one; #1: Likes tea", False),
+    ("#1: Lives in Vienna", False), ("#1: не курю", False),
 ])
-def test_a_forget_may_be_said_after_the_items_number(provider, served, state_db, reply, allowed):
+def test_a_forget_takes_only_a_memory_the_message_names(provider, served, state_db, reply, allowed):
     app, _ = served
     with app.lock:
         kept = core.propose(app.conn, text="Smokes.", kind="taste", origin="assistant_proposal",
@@ -1058,6 +1066,20 @@ def test_a_forget_may_be_said_after_the_items_number(provider, served, state_db,
     say(state_db, reply)
     out = _call(provider, "review_claims", action="forget", id=kept, reason="asked", approval_quote=reply)
     assert ("results" in out) if allowed else out["error"] == "approval_not_for_action"
+
+
+def test_an_edit_as_long_as_a_memory_may_be_works_with_the_whole_reply_quoted(provider, served, state_db):
+    app, _ = served
+    with app.lock:
+        a, b = _seed(app.conn, "Claim A.", "Claim B.")
+    text = ("Grows tomatoes. " * 40)[:core.MAX_CLAIM_CHARS - 1] + "."
+    reply = f"#{a}: {text}"
+    say(state_db, reply)
+    assert len(text) == 600 and _decide(provider, "edit", a, reply, text=text, kind="taste")["results"][0]["text"] == text
+    assistant_replies(state_db)
+    say(state_db, "forget this: " + text)  # a forget's quote is evidence, with the limit of a claim's
+    out = _call(provider, "review_claims", action="forget", id=a, reason="asked", approval_quote="forget this: " + text)
+    assert out["error"] == "approval_quote_not_found"
 
 
 def test_a_refused_reply_applies_none_of_its_parts(provider, served, state_db):
@@ -1076,16 +1098,44 @@ def test_a_refused_reply_applies_none_of_its_parts(provider, served, state_db):
         assert {core.get(app.conn, i)["review_status"] for i in (a, b, c)} == {"pending"}
 
 
-def hermes_archive(state_db, *tail):
-    """An in-place compaction (hermes_state_messages.py `archive_and_compact`): every row leaves the active set, and
-    the summary and then `tail` (role, content, timestamp) are inserted as the new active rows. A user row keeps its
-    time; an assistant row the gateway replayed has none, so it is dated anew."""
+_TODO = "[Your active task list was preserved across context compression]\n- [>] 1. Book trains."
+
+
+def hermes_archive(state_db, *tail, head=(), todo=None):
+    """An in-place compaction (hermes_state_messages.py `archive_and_compact`): every active row leaves the active set
+    and the new one is inserted in one go: `head` (early messages kept), the summary, then `tail`.
+
+    A `head` or `tail` item is the content of an active row to carry, or a (role, content) no row held before. A
+    carried row keeps its `message_uid`. A user row keeps its time too; an assistant row the gateway replayed has none,
+    so its first copy is dated anew and later copies keep that time. The original of a `tail` row is hidden (compacted
+    = 0), every other row archived (compacted = 1). `todo`: Hermes's todo list goes onto the last row ("folded"), onto
+    it at a new time ("anchor": the owner's message, merged into the list's row) or on a row of its own ("row")."""
     db = sqlite3.connect(state_db)
+    now = db.execute("SELECT max(timestamp) FROM messages").fetchone()[0] + 1
+    n, rows = db.execute("SELECT max(id) FROM messages").fetchone()[0], []
+
+    def carry(item, hide):
+        if isinstance(item, tuple):
+            return [*item, None, None]
+        old, role, ts, uid = db.execute("SELECT id, role, timestamp, message_uid FROM messages WHERE active = 1 AND"
+                                        " content = ? ORDER BY id DESC", (item,)).fetchone()
+        copied = db.execute("SELECT count(*) FROM messages WHERE message_uid = ?", (uid,)).fetchone()[0] > 1
+        if hide:
+            db.execute("UPDATE messages SET active = 0, compacted = 0 WHERE id = ?", (old,))
+        return [role, item, ts if role == "user" or copied else None, uid]
+
+    rows = [carry(item, False) for item in head]
+    rows.append(["user", "[CONTEXT COMPACTION — REFERENCE ONLY] Earlier.\n" + SUMMARY_END, None, None])
+    rows += [carry(item, True) for item in tail]
+    if todo == "row":
+        rows.append(["user", _TODO, None, None])
+    elif todo:
+        rows[-1][1] += "\n\n" + _TODO
+        rows[-1][2] = rows[-1][2] if todo == "folded" else None
     db.execute("UPDATE messages SET active = 0, compacted = 1 WHERE active = 1")
-    n = db.execute("SELECT max(id) FROM messages").fetchone()[0] + 1
-    rows = [("user", "[CONTEXT COMPACTION — REFERENCE ONLY] Earlier.\n" + SUMMARY_END, time.time() + 90), *tail]
-    db.executemany("INSERT INTO messages(id, session_id, role, active, compacted, timestamp, content)"
-                   " VALUES (?, 'tg1', ?, 1, 0, ?, ?)", [(n + i, r, ts, text) for i, (r, text, ts) in enumerate(rows)])
+    db.executemany("INSERT INTO messages(id, session_id, role, active, compacted, content, timestamp, message_uid)"
+                   " VALUES (?, 'tg1', ?, 1, 0, ?, ?, ?)",
+                   [(n + i, role, text, ts or now + i * 1e-6, uid) for i, (role, text, ts, uid) in enumerate(rows, 1)])
     db.commit()
     db.close()
 
@@ -1128,28 +1178,106 @@ def test_an_old_ok_a_compaction_puts_back_approves_nothing(provider, served, sta
     if answered:
         assistant_replies(state_db)
     say(state_db, "[IMPORTANT: Background process p1 exited with code 0]")
-    hermes_archive(state_db, ("user", "ok", sent))
+    hermes_archive(state_db, "ok")
     with app.lock:
         core.suggest(app.conn, b, action="reject", by="assistant", now=T0)
     assert _decide(provider, "apply", b, "ok").get("error") == "approval_quote_not_found"
-    hermes_archive(state_db, ("user", "ok", sent))  # and after one more compaction
+    hermes_archive(state_db, "ok")  # and after one more compaction
     assert _decide(provider, "apply", b, "ok").get("error") == "approval_quote_not_found"
     with app.lock:
         assert core.get(app.conn, b)["review_status"] == "pending"
 
 
-def test_a_quick_ok_holds_through_a_compaction_in_its_turn(provider, served, state_db):
-    # Sent while the assistant was still writing: its row comes after a reply dated later. The compaction keeps that
-    # reply and dates it anew.
-    app, _ = served
+_OPENING = "[Ari] review memory please"
+_NOTICE = "[IMPORTANT: Background process p1 exited with code 0]"
+
+
+def _ok_in_a_turn(app, state_db):
+    """Two memories to apply, and the owner's quick "ok": sent while the assistant was still writing, so its row comes
+    after a reply dated later. An earlier turn was answered "Done."."""
     with app.lock:
-        a, b = _seed(app.conn, "Claim A.", "Claim B.")
-        for cid in (a, b):
+        ids = _seed(app.conn, "Claim A.", "Claim B.")
+        for cid in ids:
             core.suggest(app.conn, cid, action="reject", by="assistant", now=T0)
     sent = time.time() + 60
+    assistant_replies(state_db)
+    say(state_db, "And the next ones?")
     assistant_replies(state_db, "Clear these two?")
     say(state_db, "ok", at=sent)
-    assert _decide(provider, "apply", a, "ok")["results"]
     assistant_works(state_db)
-    hermes_archive(state_db, ("assistant", "Clear these two?", time.time() + 95), ("user", "ok", sent))
-    assert _decide(provider, "apply", b, "ok")["results"]
+    return ids
+
+
+@pytest.mark.parametrize("compactions", [1, 2, 3])
+@pytest.mark.parametrize("head", [(), (_OPENING, "Done.")], ids=["no-head", "head"])
+@pytest.mark.parametrize("tail", [("ok",), ("Clear these two?", "ok")], ids=["ok", "reply-and-ok"])
+def test_an_ok_holds_through_every_compaction_of_its_turn_and_no_longer(provider, served, state_db, compactions,
+                                                                        head, tail):
+    app, _ = served
+    a, b = _ok_in_a_turn(app, state_db)
+    for _i in range(compactions):
+        hermes_archive(state_db, *tail, head=head)
+        assistant_works(state_db)
+    assert _decide(provider, "apply", a, "ok").get("results")
+    # Answered in the words of an earlier reply. A notice then opens a turn that no row records, and a compaction puts
+    # the "ok" back as the newest message.
+    assistant_replies(state_db)
+    for carried in (("Done.", *tail), tail, tail):
+        hermes_archive(state_db, *carried, head=head)
+        assert _decide(provider, "apply", b, "ok").get("error") == "approval_quote_not_found"
+
+
+def test_an_unanswered_ok_is_over_once_a_notice_opened_a_turn(provider, served, state_db):
+    # The turn was cut off; the compaction is the first to store the notice that opened the next one, above the "ok".
+    app, _ = served
+    _, b = _ok_in_a_turn(app, state_db)
+    hermes_archive(state_db, ("user", _NOTICE), "ok")
+    assert _decide(provider, "apply", b, "ok").get("error") == "approval_quote_not_found"
+
+
+@pytest.mark.parametrize("todo", ["folded", "row"])
+def test_an_ok_holds_when_a_compaction_in_its_turn_adds_hermes_todo_list(provider, served, state_db, todo):
+    app, _ = served
+    a, b = _ok_in_a_turn(app, state_db)
+    hermes_archive(state_db, "ok", todo=todo)
+    assert _decide(provider, "apply", a, "ok").get("results")
+    if todo == "row":
+        hermes_archive(state_db, "ok")  # the list is done: the next compaction drops its row
+        assert _decide(provider, "apply", b, "ok").get("results")
+    else:
+        assistant_replies(state_db)
+        hermes_archive(state_db, "ok\n\n" + _TODO)
+        assert _decide(provider, "apply", b, "ok").get("error") == "approval_quote_not_found"
+
+
+def test_an_old_message_put_back_at_a_new_time_forgets_nothing(provider, served, state_db):
+    # Merged into the todo list's row it gets that row's time, but keeps its `message_uid`.
+    app, _ = served
+    with app.lock:
+        kept = core.propose(app.conn, text="Drinks tea.", kind="taste", origin="assistant_proposal",
+                            proposer="assistant")["claim"]["id"]
+        core.accept(app.conn, kept)
+    say(state_db, "forget the tea memory")
+    assistant_replies(state_db, "Which one?")
+    hermes_archive(state_db, "forget the tea memory", todo="anchor")
+    out = _call(provider, "review_claims", action="forget", id=kept, reason="asked", approval_quote="forget the tea memory")
+    assert out.get("error") == "approval_quote_not_found"
+
+
+def test_without_message_uids_a_carried_reply_ends_the_turn(state_db):
+    # An older Hermes: the rows cannot tell a carried reply from a new one, so the owner is asked again.
+    db = sqlite3.connect(state_db)
+    db.executescript("DROP TRIGGER messages_message_uid_insert; UPDATE messages SET message_uid = NULL;")
+    db.close()
+    summary = "[CONTEXT COMPACTION — REFERENCE ONLY] Earlier.\n" + SUMMARY_END
+    sent = time.time() + 60
+    say(state_db, "ok", at=sent)
+    db = sqlite3.connect(state_db)
+    db.execute("ALTER TABLE messages DROP COLUMN message_uid")
+    db.close()
+    for _i in range(2):
+        _put_in(state_db, "tg1", ("user", 1, sent + 5, summary), ("user", 1, sent, "ok"))
+        assert turn_approval(state_db, "tg1", "ok", "review")
+    _put_in(state_db, "tg1", ("user", 1, sent + 5, summary), ("assistant", 1, sent + 5, "Clear these two?"),
+            ("user", 1, sent, "ok"))
+    assert turn_approval(state_db, "tg1", "ok", "review") is None
