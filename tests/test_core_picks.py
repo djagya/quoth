@@ -157,6 +157,45 @@ def test_dropping_an_earlier_picked_value_keeps_the_reviewed_one_that_replaced_i
     assert compile_core(ledger)["claim_ids"] == new[-1:]
 
 
+def test_a_correction_dated_before_the_dropped_pick_it_names_stays_in_the_core(ledger):
+    old = _auto(ledger, "Lives in Quendorf.", "identity", key="city")
+    _pick(ledger, [old])
+    new = core.propose(ledger, text="Lives in Brask.", kind="identity", origin="assistant_proposal", proposer="t",
+                       supersedes=old, valid_from="2026-03-01", now=T0)["claim"]["id"]
+    core.accept(ledger, new, now=T0)
+    core.reject(ledger, old)
+    assert compile_core(ledger)["claim_ids"] == [new]
+
+
+def test_a_reviewed_value_current_again_takes_the_place_of_the_dropped_pick(ledger):
+    first = _auto(ledger, "Lives in Velm.", "identity", key="city", valid_from="2026-08-01")
+    wrong = _auto(ledger, "Lives in Quendorf.", "identity", key="city")
+    _pick(ledger, [wrong])
+    core.accept(ledger, first, now=T0)  # "ok, drop 2" of a round that showed both
+    core.reject(ledger, wrong)
+    assert compile_core(ledger)["claim_ids"] == [first]
+
+
+def test_history_added_after_the_drop_does_not_push_the_reviewed_value_out(ledger):
+    old = _auto(ledger, "Lives in Quendorf.", "identity", key="city")
+    _pick(ledger, [old])
+    new = _auto(ledger, "Lives in Brask.", "identity", key="city", valid_from="2026-09-15")
+    core.accept(ledger, new, now=T0)
+    core.reject(ledger, old)
+    _auto(ledger, "Lives in Velm.", "identity", key="city", valid_from="2026-09-10")
+    assert compile_core(ledger)["claim_ids"] == [new]
+
+
+def test_a_picked_edit_undone_and_edited_again_leads_to_the_new_edit(ledger):
+    first = _auto(ledger, "Lives in Quendorf.", "identity", key="city")
+    edit = core.edit(ledger, first, text="Lives in Quendorf, near the lake.", batch="hermes:tg1:5")["id"]
+    _pick(ledger, [edit])
+    core.undo_batch(ledger, "hermes:tg1:5")
+    assert core.get(ledger, edit)["review_status"] == "rejected" and compile_core(ledger)["claim_ids"] == []
+    again = core.edit(ledger, first, text="Lives in Quendorf, by the park.")["id"]
+    assert compile_core(ledger)["claim_ids"] == [again]
+
+
 def test_a_picked_value_dropped_before_the_upgrade_still_leads_to_the_one_that_replaced_it(tmp_path):
     old = core.open_ledger(tmp_path / "ledger.db")
     dropped = _auto(old, "Lives in Quendorf.", "identity", key="city")
@@ -173,7 +212,7 @@ def test_a_picked_value_dropped_before_the_upgrade_still_leads_to_the_one_that_r
     conn.close()
 
 
-def test_dropping_a_picked_value_brings_no_unreviewed_or_earlier_one_in(ledger):
+def test_dropping_a_picked_value_brings_no_unreviewed_one_in(ledger):
     first = _auto(ledger, "Lives in Velm.", "identity", key="city", valid_from="2026-08-01")
     old = _auto(ledger, "Lives in Quendorf.", "identity", key="city")
     _pick(ledger, [old])

@@ -387,8 +387,8 @@ Picks are added one by one against the limit: a pick that does not fit is skippe
 (`dropped_ids`), and a later, shorter pick may still go in. A picked claim that the owner
 edits, or that a newer value the owner reviewed replaces, stays picked through its successor
 (the edit, or the new value) while that is accepted and current; an unreviewed replacement
-waits for the next nightly pick, and the old value leaves meanwhile. The new value also stays when the owner
-drops the old one. A claim that is rejected, forgotten or has its auto-add undone leaves the core at the next compile. Unreviewed claims
+waits for the next nightly pick, and the old value leaves meanwhile. When the owner drops a pick, the value its
+subject has now takes its place, once reviewed. A claim that is rejected, forgotten or has its auto-add undone leaves the core at the next compile. Unreviewed claims
 carry `[unreviewed]`, the assistant's reviewed inferences `[inferred]`. `--publish DIR` writes `core-<sha12>.md` and `.json` (mode 0444), each
 as a temporary file renamed into place (a write cut short changes nothing and blocks no later publish),
 repoints `core.md` and `core.json`, and records the version in `core_versions`. The

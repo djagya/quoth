@@ -192,13 +192,6 @@ def get(conn: sqlite3.Connection, claim_id: int) -> dict | None:
     return next(iter(claims(conn, "id = ?", (claim_id,), held=timeline(conn, claim_id))), None)
 
 
-def next_of_dropped(conn, claim_id: int) -> int | None:
-    """The value that would come after the rejected claim `claim_id` in its subject had it stood (`timeline`)."""
-    rows, links = _graph(conn, claim_id)
-    rows[claim_id] = dict(rows[claim_id]) | {"review_status": "accepted", "stands": 1, "forgotten": 0}
-    return _spans(_subject((rows, links), claim_id), {})[claim_id][2]
-
-
 def claims(conn, where: str = "1", args: Iterable = (), *, order: str = "id", held: dict | None = None) -> list[dict]:
     """The claims `where` selects, as every reader sees them: the stored row plus `authority`, `current` and, for an
     accepted claim, what its subject says now (`timeline`): `since`, `valid_to` (when the value ended, or None)
