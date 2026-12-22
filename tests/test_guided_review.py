@@ -1308,6 +1308,41 @@ def test_a_joined_ok_applies_what_was_recorded_before_it_was_sent(provider, serv
     assert out.get("results") and out["approval_locator"] == "hermes:tg1:3"
 
 
+def test_undo_in_a_branch_reaches_the_ok_given_before_it(provider, served, state_db):
+    # Hermes's /branch copies the chat's rows with their times under new uids (gateway/slash_commands_session.py).
+    app, _ = served
+    with app.lock:
+        a = _seed(app.conn, "Claim A.")[0]
+    say(state_db, "ok, drop 1")
+    assert _call(provider, "review_claims", action="reject", ids=[a], approval_quote="ok, drop 1")["results"]
+    assistant_replies(state_db)
+    db = sqlite3.connect(state_db)
+    db.execute("INSERT INTO sessions(id, source, parent_session_id) VALUES ('B', 'telegram', 'tg1')")
+    db.execute("INSERT INTO messages(session_id, role, content, timestamp, active) SELECT 'B', role, content, timestamp, 1"
+               " FROM messages WHERE session_id = 'tg1' ORDER BY id")
+    undo = db.execute("INSERT INTO messages(session_id, role, content, timestamp, active) VALUES ('B', 'user', 'undo', ?, 1)",
+                      (time.time() + 90,)).lastrowid
+    db.commit()
+    db.close()
+    target = previous_authored(state_db, f"hermes:B:{undo}")
+    with app.lock:
+        assert core.undo_batch(app.conn, target)["results"][0]["id"] == a
+
+
+def test_a_photo_with_a_caption_holds_when_the_todo_list_joins_it(state_db):
+    parts = [{"type": "text", "text": "ok, drop 1"}, {"type": "image_url", "image_url": {"url": "x"}}]
+    say(state_db, "\x00json:" + json.dumps(parts))
+    before = _turn_message(state_db, "tg1")
+    hermes_archive(state_db, "\x00json:" + json.dumps(parts))
+    db = sqlite3.connect(state_db)
+    db.execute("UPDATE messages SET content = ? WHERE id = (SELECT max(id) FROM messages)",
+               ("\x00json:" + json.dumps([*parts, {"type": "text", "text": _TODO}]),))
+    db.execute("UPDATE messages SET compacted = 0 WHERE active = 0")
+    db.commit()
+    db.close()
+    assert before and _turn_message(state_db, "tg1") == before
+
+
 def test_a_message_the_owner_took_back_approves_nothing(state_db):
     row = say(state_db, "ok").rsplit(":", 1)[1]
     assert _turn_message(state_db, "tg1")

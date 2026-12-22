@@ -676,7 +676,7 @@ def _as_sent(db: sqlite3.Connection, session_id: str):
     """A chat's user and assistant messages as first written, newest first: (locator, role, content, source, injected,
     calls tools, uid). Each comes from its first row, so no copy a compaction makes is read, whatever text, time or place it
     has: Hermes gives a message one `message_uid` and keeps it in every copy (agent/message_metadata.py), or, before
-    that column, only its time. The chat goes on from the session it was split from, up to the split."""
+    that column, only its time. The chat goes on from the session before it (a split, a /branch, a /new), up to there."""
     columns = {r[1] for r in db.execute("PRAGMA table_info(messages)")}
     uid = "m.message_uid" if "message_uid" in columns else "NULL"
     tools = "coalesce(trim(m.tool_calls), '') NOT IN ('', '[]', 'null')" if "tool_calls" in columns else "0"
@@ -711,13 +711,13 @@ def _turn_message(state_db: str | Path, session_id: str) -> tuple[str, str] | No
                     continue  # a row with tool calls is the turn at work
                 turn = _live_turn(content)
                 text = None if role == "assistant" or injected or not uid and turn != content else _authored(content, source)
-                rows = [(turn in _clean_text(row), copy) for row, copy in db.execute(  # what Hermes still shows, from it on
+                rows = [(_transport_text(turn) in _transport_text(_clean_text(row)), copy) for row, copy in db.execute(  # what Hermes still shows, from it on
                     "SELECT m.content, m.timestamp = f.timestamp FROM messages f JOIN messages m ON m.id >= f.id"
                     " WHERE f.id = ? AND m.session_id = ? AND m.role = 'user' AND (m.active = 1 OR m.compacted = 1)",
                     (int(locator.rsplit(":", 1)[1]), session_id))]
                 held = any(holds for holds, _ in rows) and (uid or all(holds for holds, copy in rows if copy))
                 return (locator, text) if text and held and LOCATOR_RE.fullmatch(locator) else None
-    except sqlite3.Error:
+    except (sqlite3.Error, ValueError):  # ValueError: a row whose parts cannot be read
         pass
     return None
 
@@ -760,14 +760,16 @@ def approval(state_db: str | Path, session_id: str, quote: str, mode: str) -> tu
 
 
 def previous_authored(state_db: str | Path, locator: str) -> str | None:
-    """Locator of the owner's message sent right before the one at `locator` in the same chat (`_as_sent`)."""
+    """Locator of the owner's message sent right before the one at `locator` in the same chat (`_as_sent`): its first
+    copy's, which decisions are recorded under. Hermes's /branch copies a chat's rows under new uids."""
     match = LOCATOR_RE.fullmatch(locator or "")
     if match is None:
         return None
     try:
         with closing(sqlite3.connect(f"file:{Path(state_db).resolve()}?mode=ro", uri=True)) as db:
-            return next((sent for sent, role, content, source, injected, *_ in _as_sent(db, match["session"])
+            sent = next((sent for sent, role, content, source, injected, *_ in _as_sent(db, match["session"])
                          if role == "user" and int(sent.rsplit(":", 1)[1]) < int(match["message"])
                          and not injected and _authored(content, source)), None)
+        return sent and min(message_copies(state_db, sent), key=lambda copy: int(copy.rsplit(":", 1)[1]))
     except sqlite3.Error:
         return None
