@@ -153,6 +153,41 @@ def test_ledger_health_cli_exits_red_on_a_stale_core(tmp_path, capsys):
     assert "core" not in json.loads(capsys.readouterr().out)
 
 
+def test_a_cli_decision_publishes_the_core_beside_the_ledger_again(tmp_path, capsys):
+    path, core_dir = tmp_path / "ledger.db", tmp_path / "core"
+
+    def run(*args):
+        assert cli.main(["--ledger", str(path), *args]) == 0
+        return json.loads(capsys.readouterr().out)
+
+    tea = run("propose", "--text", "Likes green tea.", "--kind", "taste", "--origin", "assistant_proposal")["claim"]["id"]
+    run("accept", str(tea))
+    assert not core_dir.exists()  # no core published here: nothing to keep fresh
+    run("compile-core", "--publish", str(core_dir), "--budget", "1500")
+    page = lambda: (core_dir / "core.md").read_text()  # noqa: E731
+    assert "green tea" in page()
+    oat = run("edit", str(tea), "--text", "Likes oat milk.")["id"]
+    assert "oat milk" in page() and "green tea" not in page()
+    run("forget", str(oat), "--reason", "gone")
+    assert "oat milk" not in page()
+    assert json.loads((core_dir / "core.json").read_text())["budget"] == 1500  # as it was published
+
+
+def test_a_cli_decision_stands_when_its_publish_fails(tmp_path, capsys, monkeypatch):
+    path = tmp_path / "ledger.db"
+    conn = core.open_ledger(path)
+    cid = _accepted(conn, "Likes green tea.")
+    publish_core(conn, tmp_path / "core")
+
+    def broken(*args):
+        raise PermissionError
+    monkeypatch.setattr(cli, "publish_core", broken)
+    assert cli.main(["--ledger", str(path), "forget", str(cid), "--reason", "gone"]) == 1
+    assert json.loads(capsys.readouterr().err) == {"error": "core_publish_failed", "reason": "PermissionError"}
+    assert core.get(conn, cid)["current"] is False
+    conn.close()
+
+
 def test_sidecar_health_reports_core_freshness(provider, served, state_db, tmp_path):
     app, _ = served
     assert "core" not in app.health()  # no --core-dir

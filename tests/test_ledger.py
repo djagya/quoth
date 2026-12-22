@@ -1,4 +1,6 @@
 """Core-memory ledger: schema guarantees, quote verification, reconcile, review, core compile."""
+import errno
+import hashlib
 import json
 import os
 import sqlite3
@@ -417,6 +419,52 @@ def test_compile_core_budget_order_and_labels(ledger):
     assert "Ran 5 km" not in out["text"]
     assert out["claim_ids"][:2] == [a["id"], b["id"]] and out["dropped_ids"]
     assert set(out["dropped_ids"]) <= {c["id"] for c in filler}
+
+
+@pytest.mark.parametrize("text", [
+    "Uses a password manager.", "Invests in bearer instruments.", "Prefers access token rotation.",
+    "Менеджер паролей: пароль менеджер", "Phone +49 151 23456789 0", "Call 0049 151 2345 6789",
+    "On leave 2026-12-01 2026-12-05.", "Order number 1234567890123456."])
+def test_a_proposal_of_ordinary_words_and_numbers_is_no_credential(ledger, text):
+    assert core.propose(ledger, text=text, kind="preference", origin="assistant_proposal", proposer="t")["claim"]
+    assert core.seed(ledger, [{"text": text + " (imported)"}])["refused_credential"] == 0
+
+
+@pytest.mark.parametrize("text", [
+    "password: hunter2x", "password hunter2x", "пароль hunter2x", "password: hunter", "Bearer abc123def456",
+    "api_key=abcdefgh1", "Card 4111 1111 1111 1111", "4111111111111111", "2026-12-22 4111 1111 1111 1111",
+    "sk-abcdefghij12345", "ghp_abcdefghijklmnopqrst1", "Uses a password manager; password hunter2x",
+    "DE89 3704 0044 0532 0130 00", "postgres://u:pw@h/db"])
+def test_a_proposal_of_a_real_secret_is_refused(ledger, text):
+    with pytest.raises(core.LedgerRejected, match="credential"):
+        core.propose(ledger, text=text, kind="preference", origin="assistant_proposal", proposer="t")
+    assert ledger.execute("SELECT count(*) FROM claims").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize("fail", ["half a file from an earlier release", "disk full mid-write"])
+def test_a_core_file_cut_short_blocks_no_later_publish(ledger, tmp_path, monkeypatch, fail):
+    _accepted(ledger, "Name: Platypus.", "identity")
+    out, text = tmp_path / "core", compile_core(ledger)["text"]
+    if fail.startswith("half"):
+        out.mkdir()
+        (out / f"core-{hashlib.sha256(text.encode()).hexdigest()[:12]}.md").write_text(text[:40])
+    else:
+        published = publish_core(ledger, out)["sha256"]
+        _accepted(ledger, "Lives in Quendorf.", "identity")
+        text = compile_core(ledger)["text"]
+
+        def full(fd):
+            os.ftruncate(fd, 40)
+            raise OSError(errno.ENOSPC, "full")
+        with monkeypatch.context() as patch:
+            patch.setattr(os, "fsync", full)
+            with pytest.raises(OSError):
+                publish_core(ledger, out)
+        kept = (out / "core.md").read_bytes()  # the core published before still stands, whole
+        assert hashlib.sha256(kept).hexdigest() == published and b"Quendorf" not in kept
+    publish_core(ledger, out)
+    assert (out / "core.md").read_text() == text
+    assert [p.name for p in out.iterdir() if p.name.startswith(".")] == []
 
 
 def test_publish_core_is_immutable_and_atomic(ledger, tmp_path):
