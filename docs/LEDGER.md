@@ -276,19 +276,11 @@ rounds of 10), each junk bucket's `count` and `stamp`, and one group of numbered
 accepted and current, or pending with a current `accept` suggestion; otherwise it stays pending
 (`duplicate_target_not_kept`).
 
-**Dropping a claim drops its confirmed copies.** When the owner rejects a claim (`reject`, or
-`apply` of a junk suggestion), its family goes with it in the same transaction and under the
-same approval, with no extra review round. The family is every claim confirmed as a copy of it,
-transitively: a claim whose latest decision is a rejection as a duplicate of a family member.
-Copies already rejected stay as they are, with no new event. A copy that is pending only
-because the system restored it (`restored` with `target_dropped` in the family, and no decision
-by the owner since) is rejected again: a `rejected` event with `duplicate_of` (its original
-target), `family_of` (the dropped claim) and the same `batch`, so `undo` returns it to pending
-together with the claim. A claim with only a pending `duplicate` suggestion, a copy the owner
-decided again after a restore (accepted, edited, undone, or dropped for another reason) and
-every accepted claim are left alone. Each reject result carries `family: {root, ids,
-rejected_now, already_rejected}`, and the re-rejects count toward the approval cap. A repeat
-of the same reject is refused per id (`not_pending`) and writes nothing.
+**Dropping a claim drops its confirmed copies.** They were rejected when the owner confirmed them (`duplicate_of` in
+the event) and stay so: only the claim's own rejection is written. Each reject result carries `family: {ids}`, the
+claims rejected as a duplicate of it or, transitively, of one of those. A copy that is pending is a claim of its own and
+is dropped by itself: one that only has a `duplicate` suggestion, and one a release before 0.18.1 returned to review. A
+repeat of the same reject is refused per id (`not_pending`) and writes nothing.
 
 **A replaced original restores copies.** When a pending original ends without the owner's decision
 (replaced by a newer proposal for its slot, latest-wins), its rejected copies return

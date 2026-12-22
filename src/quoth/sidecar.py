@@ -1158,16 +1158,7 @@ class Quoth:
                     raise SidecarError("bucket_too_large")
             if sent is not None and ledger.last_recorded(self.conn, ids, suggestions=action == "apply")[:19] > sent:
                 raise SidecarError("recorded_after_approval")  # the owner has not seen it: nothing is applied
-            # A drop also rejects its family's restored copies: they count against the cap too.
-            if action == "reject":
-                dropping = ids
-            elif action == "apply":
-                dropping = [cid for cid in ids if (ledger.current_suggestion(self.conn, cid) or {})
-                            .get("action") in ledger.JUNK_BUCKETS]
-            else:
-                dropping = []
-            family = ledger.family_rejects(self.conn, dropping) - set(ids)
-            if used["decisions"] + len(ids) + len(family) > ledger.BUCKET_CAP:
+            if used["decisions"] + len(ids) > ledger.BUCKET_CAP:
                 raise SidecarError("approval_cap_reached")
             if action == "apply":
                 applied = ledger.apply_suggestions(self.conn, ids, note=note, batch=locator)

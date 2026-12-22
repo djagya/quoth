@@ -136,8 +136,7 @@ def test_suggest_topic_covered_and_resuggest(ledger):
     assert core.presort_summary(ledger) == {"covered": 1, "none": 1}
     out = core.apply_suggestions(ledger, [a, b], batch="hermes:tg1:9")
     assert out[0] == {"id": a, "applied": "covered", "result_id": a, "review_status": "rejected",
-                      "text": "Ari drinks green tea.",
-                      "family": {"root": a, "ids": [], "rejected_now": [], "already_rejected": []}}
+                      "text": "Ari drinks green tea.", "family": {"ids": []}}
     assert out[1] == {"id": b, "error": "no_suggestion"}
     assert core.get(ledger, a)["review_note"] == "already in notes: FOOD/tea.md:3-4"
 
@@ -212,8 +211,7 @@ def test_dropping_an_original_drops_its_confirmed_copies(ledger):
     # A later round drops T itself: the owner confirmed the copies as the same fact, so they stay dropped.
     events = len(core.claim_events(ledger, d1))
     out = core.reject(ledger, t, batch="hermes:tg1:4")
-    assert out["review_status"] == "rejected" and "restored_duplicates" not in out
-    assert out["family"] == {"root": t, "ids": [d1, d2], "rejected_now": [], "already_rejected": [d1, d2]}
+    assert out["review_status"] == "rejected" and out["family"] == {"ids": [d1, d2]}
     for d in (d1, d2):
         assert core.get(ledger, d)["review_status"] == "rejected"
     assert len(core.claim_events(ledger, d1)) == events  # already rejected: no new event
@@ -236,8 +234,7 @@ def test_apply_then_drop_in_one_reply_drops_the_copy_too(provider, served, state
     applied = _call(provider, "review_claims", action="apply", ids=[d], approval_quote=reply)
     assert applied["results"][0]["review_status"] == "rejected"
     dropped = _call(provider, "review_claims", action="reject", ids=[t], approval_quote=reply)
-    assert dropped["results"][0]["family"] == {"root": t, "ids": [d], "rejected_now": [],
-                                               "already_rejected": [d]}
+    assert dropped["results"][0]["family"] == {"ids": [d]}
     with app.lock:
         assert core.get(app.conn, d)["review_status"] == "rejected"
     # The same through apply: the original's suggestion was changed to reject.
@@ -248,7 +245,7 @@ def test_apply_then_drop_in_one_reply_drops_the_copy_too(provider, served, state
     _call(provider, "review_claims", action="apply", ids=[d2], approval_quote="ok")
     _call(provider, "review_claims", action="suggest", id=t2, suggestion="reject")
     out = _call(provider, "review_claims", action="apply", ids=[t2], approval_quote="ok")
-    assert out["results"][0]["family"]["already_rejected"] == [d2]
+    assert out["results"][0]["family"] == {"ids": [d2]}
     with app.lock:
         assert core.get(app.conn, d2)["review_status"] == "rejected"
 

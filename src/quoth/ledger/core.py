@@ -323,7 +323,7 @@ def propose(conn: sqlite3.Connection, *, text: str, kind: str, origin: str, prop
                          " superseded_by = ? WHERE id = ?", (now, claim_id, old))
             _event(conn, old, "expired_latest_wins", proposer, now, by=claim_id)
             # Not the owner's decision: copies dropped in its favour return to review.
-            _restore_duplicates_of(conn, old, proposer, now, None)
+            _restore_duplicates_of(conn, old, proposer, now)
         closest = sorted(
             ({"id": r["id"], "text": r["text"], "kind": r["kind"], "review_status": r["review_status"],
               "authority": AUTHORITY[r["origin"]], "similarity": round(similarity(text, r["text"]), 3)}
@@ -729,19 +729,20 @@ def reject(conn, claim_id: int, actor: str = "owner", note: str | None = None, n
     A dropped auto-added claim leaves memory; when it was current, the value it replaced comes
     back. `duplicate_of` records that a claim was dropped as a copy of that claim.
 
-    The owner's drop takes its confirmed copies with it (`family`, see `duplicate_family`), in
-    the same transaction and under the same batch: copies already rejected stay rejected, and
-    copies that are pending only because the system restored them are rejected again
-    (`family_of`). Nothing else changes: a claim with only a pending `duplicate` suggestion,
-    a copy the owner decided again, and accepted claims are left alone.
+    Nothing else changes: the copies the owner confirmed of it (`family`, transitively) were rejected then, and stay so.
     """
     now = now or _now()
     with _tx(conn):
-        family = _reject(conn, claim_id, actor, now, note, batch, duplicate_of)
-    return {**get(conn, claim_id), "family": family}
+        _reject(conn, claim_id, actor, now, note, batch, duplicate_of)
+    family, frontier = {claim_id}, [claim_id]
+    while frontier:
+        copies = set(_copies(conn, frontier.pop())) - family
+        family |= copies
+        frontier += copies
+    return {**get(conn, claim_id), "family": {"ids": sorted(family - {claim_id})}}
 
 
-def _reject(conn, claim_id, actor, now, note, batch, duplicate_of) -> dict:
+def _reject(conn, claim_id, actor, now, note, batch, duplicate_of) -> None:
     auto = _unreviewed(conn, claim_id)
     if auto is None:
         _pending(conn, claim_id)
@@ -753,95 +754,17 @@ def _reject(conn, claim_id, actor, now, note, batch, duplicate_of) -> dict:
     _event(conn, claim_id, "rejected", actor, now, **_batch(batch),
            **({"duplicate_of": duplicate_of} if duplicate_of is not None else {}),
            **({"was_auto": True} if auto is not None else {}))
-    return _drop_family(conn, claim_id, actor, now, note, batch)
 
 
-# Events that record no decision: presort suggestions and re-proposals of the same text (one may restate a date).
-_NO_DECISION = ("suggested", "re_proposed", "restated")
+def _copies(conn, target: int) -> list[int]:
+    """The claims the owner's last word on is a rejection as a duplicate of `target`."""
+    return [r[0] for r in conn.execute(
+        "SELECT c.id FROM claims c JOIN ledger_events e ON e.id = (SELECT max(id) FROM ledger_events"
+        " WHERE claim_id = c.id AND action = 'rejected') WHERE c.review_status = 'rejected'"
+        " AND json_extract(e.detail, '$.duplicate_of') = ? ORDER BY c.id", (target,))]
 
 
-def _last_decision(conn, claim_id) -> tuple[str | None, dict]:
-    _, action, detail = _last_decision_event(conn, claim_id)
-    return action, detail
-
-
-def _last_decision_event(conn, claim_id) -> tuple[int | None, str | None, dict]:
-    """(event id, action, decoded detail) of the claim's latest decision event."""
-    row = conn.execute(f"SELECT id, action, detail FROM ledger_events WHERE claim_id = ?"
-                       f" AND action NOT IN {_NO_DECISION} ORDER BY id DESC LIMIT 1", (claim_id,)).fetchone()
-    if row is None:
-        return None, None, {}
-    try:
-        detail = json.loads(row[2]) if row[2] else {}
-    except ValueError:
-        detail = {}
-    return row[0], row[1], detail if isinstance(detail, dict) else {}
-
-
-def duplicate_family(conn, root: int) -> dict:
-    """The claims confirmed as copies of `root`, transitively: what dropping `root` drops with it.
-
-    A claim C belongs when its latest decision is a rejection as a duplicate of a member
-    (`already_rejected`), or a system restore after that member was dropped (`restored`, with
-    `target_dropped`) and the owner has decided nothing about C since (`to_reject`, as
-    (id, original target) pairs). The walk starts at `root`, keeps a visited set (so a cycle
-    ends) and skips superseded claims. Pending `duplicate` suggestions are not confirmations;
-    accepted claims, and copies the owner accepted, edited, undid or dropped for another
-    reason, are never members. Read-only.
-    """
-    seen, frontier = {root}, [root]
-    already, to_reject = [], []
-    while frontier:
-        target = frontier.pop(0)
-        candidates = conn.execute(
-            "SELECT DISTINCT claim_id FROM ledger_events WHERE (action = 'rejected'"
-            " AND json_extract(detail, '$.duplicate_of') = ?) OR (action = 'restored'"
-            " AND json_extract(detail, '$.target_dropped') = ?) ORDER BY claim_id",
-            (target, target)).fetchall()
-        for (cid,) in candidates:
-            if cid in seen:
-                continue
-            row = conn.execute("SELECT review_status, superseded_by FROM claims WHERE id = ?",
-                               (cid,)).fetchone()
-            if row is None or row["superseded_by"] is not None:
-                continue
-            action, detail = _last_decision(conn, cid)
-            if row["review_status"] == "rejected" and action == "rejected" \
-                    and detail.get("duplicate_of") == target:
-                already.append(cid)
-            elif row["review_status"] == "pending" and action == "restored" \
-                    and detail.get("target_dropped") == target:
-                to_reject.append((cid, target))
-            else:
-                continue  # the owner decided this claim again, or it is not a copy of `target`
-            seen.add(cid)
-            frontier.append(cid)
-    return {"root": root, "already_rejected": sorted(already), "to_reject": sorted(to_reject)}
-
-
-def _drop_family(conn, root: int, actor, now, note, batch) -> dict:
-    family = duplicate_family(conn, root)
-    rejected_now = []
-    for cid, target in family["to_reject"]:
-        why = f"duplicate of #{target}, dropped with #{root}"
-        conn.execute("UPDATE claims SET review_status = 'rejected', reviewed_at = ?, review_note = ?"
-                     " WHERE id = ?", (now, why + (f"; {note}" if note else ""), cid))
-        _event(conn, cid, "rejected", actor, now, duplicate_of=target, family_of=root, **_batch(batch))
-        rejected_now.append(cid)
-    # Read back inside the transaction: no confirmed copy of the dropped claim is left pending.
-    if duplicate_family(conn, root)["to_reject"]:
-        raise RuntimeError("duplicate family left pending")
-    return {"root": root, "ids": sorted(rejected_now + family["already_rejected"]),
-            "rejected_now": rejected_now, "already_rejected": family["already_rejected"]}
-
-
-def family_rejects(conn, claim_ids: Iterable[int]) -> set[int]:
-    """Ids that rejecting `claim_ids` would reject as well (their families' restored copies)."""
-    ids = set(claim_ids)
-    return {cid for root in ids for cid, _ in duplicate_family(conn, root)["to_reject"]} - ids
-
-
-def _restore_duplicates_of(conn, target: int, actor, now, batch) -> list[int]:
+def _restore_duplicates_of(conn, target: int, actor, now) -> None:
     """Return to review the copies rejected as duplicates of `target`, which just ended without
     the owner's decision (replaced by a newer proposal for its slot).
 
@@ -849,21 +772,10 @@ def _restore_duplicates_of(conn, target: int, actor, now, batch) -> list[int]:
     with `target` gone and nothing else holding it, the copies come back (`restored`,
     `target_dropped`). An owner's reject never calls this: dropping a claim drops its copies.
     """
-    restored = []
-    for (cid,) in conn.execute("SELECT DISTINCT claim_id FROM ledger_events WHERE action = 'rejected'"
-                               " AND json_extract(detail, '$.duplicate_of') = ? ORDER BY claim_id",
-                               (target,)).fetchall():
-        row = conn.execute("SELECT review_status, superseded_by FROM claims WHERE id = ?", (cid,)).fetchone()
-        last = conn.execute("SELECT json_extract(detail, '$.duplicate_of') FROM ledger_events"
-                            " WHERE claim_id = ? AND action = 'rejected' ORDER BY id DESC LIMIT 1",
-                            (cid,)).fetchone()
-        if row["review_status"] != "rejected" or row["superseded_by"] is not None or last[0] != target:
-            continue  # back in review already, or rejected again for another reason
+    for cid in _copies(conn, target):
         conn.execute("UPDATE claims SET review_status = 'pending', reviewed_at = NULL, review_note = NULL"
                      " WHERE id = ?", (cid,))
-        _event(conn, cid, "restored", actor, now, target_dropped=target, **_batch(batch))
-        restored.append(cid)
-    return restored
+        _event(conn, cid, "restored", actor, now, target_dropped=target)
 
 
 def edit(conn, claim_id: int, *, text: str | None = None, kind: str | None = None,
