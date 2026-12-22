@@ -57,11 +57,6 @@
   width:3px; border-radius:3px; background:var(--q-candle); }
 .quoth-nav .quoth-icon { width:1.15rem; height:1.15rem; }
 .quoth-nav button[aria-current="page"] .quoth-icon { color:var(--q-candle-text); }
-.quoth-lab { padding-top:1rem; border-top:1px solid var(--q-line); }
-.quoth-lab-title { display:flex; align-items:center; gap:.5rem; margin:0 0 .4rem .7rem; color:var(--q-muted);
-  font:600 .7rem/1 var(--q-sans); letter-spacing:.12em; text-transform:uppercase; }
-.quoth-lab-title .quoth-icon { width:.95rem; height:.95rem; }
-.quoth-nav-lab button { min-height:34px; font-size:.85rem; padding-inline-start:.7rem; }
 .quoth-colophon { margin:auto 0 0; padding:.9rem .7rem 0; border-top:1px solid var(--q-line); color:var(--q-muted); font-size:.78rem; line-height:1.45; }
 
 /* scroll-padding-bottom keeps a focused or revealed item clear of the sticky reply bar. */
@@ -177,6 +172,7 @@
 .quoth-key i { width:.65rem; height:.65rem; border-radius:3px; display:inline-block; }
 .quoth-actions { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:1rem; margin:1.4rem 0 .4rem;
   padding-top:1.2rem; border-top:1px solid var(--q-line); }
+.quoth-tell + .quoth-tell { margin-top:.5rem; }
 .quoth-tell { margin:0; display:flex; flex-wrap:wrap; align-items:center; gap:.4rem; }
 .quoth-meta:has(> .quoth-dot) { display:flex; align-items:center; gap:.5rem; }
 .quoth-stats { display:grid; grid-template-columns:repeat(2, minmax(0,1fr)); gap:1rem; margin:0 0 1.25rem; }
@@ -282,10 +278,12 @@ details[open] > summary > .quoth-chevron { transform:rotate(180deg); }
 .quoth-more { padding:.8rem 0 .2rem; border-top:1px solid var(--q-line); }
 
 /* ---------------------------------------------------------------- memories */
-.quoth-filters { display:grid; grid-template-columns:repeat(3, minmax(8.5rem, 1fr)) minmax(14rem, 2fr) auto; gap:.25rem 1rem; align-items:end;
+.quoth-filters { display:grid; grid-template-columns:repeat(auto-fit, minmax(9rem, 1fr)); gap:.25rem 1rem; align-items:end;
   padding:1rem 1.2rem .4rem; border:1px solid var(--q-line); border-radius:var(--q-radius); background:var(--q-raised); }
 .quoth-filters .quoth-field { margin:.3rem 0 .6rem; color:var(--q-muted); font-size:.78rem; letter-spacing:.02em; }
 .quoth-filters .quoth-controls { margin:.3rem 0 .6rem; flex-wrap:nowrap; }
+.quoth-filters .quoth-search { grid-column:span 2; }
+.quoth-filters .quoth-controls button { white-space:nowrap; }
 .quoth-summary { display:flex; flex-wrap:wrap; justify-content:space-between; gap:.4rem 1.5rem; margin:1.4rem 0 .4rem; color:var(--q-muted); font-size:.88rem; }
 .quoth-count { color:var(--q-ink); font-weight:600; }
 .quoth-totals { display:flex; flex-wrap:wrap; gap:.2rem 1rem; }
@@ -319,6 +317,11 @@ details[open] > summary > .quoth-chevron { transform:rotate(180deg); }
 .quoth-quotation-small { padding:1.1rem 1.25rem 1rem 3rem; margin:0; }
 .quoth-quotation-small::before { font-size:3rem; left:.8rem; top:.45rem; }
 .quoth-quotation-small blockquote { font-size:1.05rem; }
+.quoth-words { margin-bottom:1.5rem; }
+.quoth-words[data-none="true"] { padding:.9rem 1.25rem; }
+.quoth-words[data-none="true"]::before { content:none; }
+.quoth-unreviewed { margin-top:1.1rem; padding-top:1rem; border-top:1px solid var(--q-line); display:grid; gap:.5rem; justify-items:start; }
+.quoth-unreviewed .quoth-plan { margin:0; }
 .quoth-nevermore { margin:-.5rem 0 1.75rem; padding:1rem 1.25rem; border-inline-start:3px solid var(--q-claret); border-radius:0 8px 8px 0;
   background:color-mix(in oklab, var(--q-claret) 7%, transparent); }
 .quoth-nevermore p { margin:.1rem 0; }
@@ -353,7 +356,7 @@ details[open] > summary > .quoth-chevron { transform:rotate(180deg); }
 .quoth-manuscript li::marker { color:var(--q-muted); }
 .quoth-manuscript p { margin:.4rem 0; }
 .quoth-raw { margin:1rem 0; max-width:46rem; }
-.quoth-raw > summary, .quoth-later > summary, .quoth-view details:not([class]) > summary { cursor:pointer; min-height:40px; display:flex; align-items:center; gap:.5rem; color:var(--q-candle-text); font-weight:600; font-size:.9rem; }
+.quoth-raw > summary, .quoth-later > summary { cursor:pointer; min-height:40px; display:flex; align-items:center; gap:.5rem; color:var(--q-candle-text); font-weight:600; font-size:.9rem; }
 .quoth-pre { white-space:pre-wrap; overflow-wrap:anywhere; margin:.5rem 0; padding:1rem 1.1rem; border-radius:8px; border:1px solid var(--q-line);
   background:color-mix(in oklab, var(--q-ink) 4%, var(--q-paper)); font:400 .84rem/1.6 var(--q-mono); }
 .quoth-versions { list-style:none; margin:0; padding:0; }
@@ -368,10 +371,9 @@ details[open] > summary > .quoth-chevron { transform:rotate(180deg); }
 /* ---------------------------------------------------------------- recall, said, nights */
 .quoth-ask { max-width:52rem; }
 .quoth-ask .quoth-field { margin-top:0; }
-.quoth-ask-row { display:grid; grid-template-columns:minmax(0,1fr) 7rem auto; gap:0 1rem; align-items:end; }
-.quoth-ask-row .quoth-controls { margin:.75rem 0; }
 .quoth-results { margin-top:1.25rem; }
 .quoth-recall { display:grid; grid-template-columns:minmax(0,1.5fr) minmax(0,1fr); gap:1.25rem; align-items:start; }
+.quoth-recall + .quoth-card { margin-top:1.25rem; }
 .quoth-recall > .quoth-card:first-child { grid-row:span 2; }
 .quoth-recall .quoth-card { margin:0; }
 .quoth-plainlist { margin:.5rem 0 0; padding-inline-start:1.2rem; font:500 .85rem/1.5 var(--q-mono); }
@@ -391,31 +393,14 @@ details[open] > summary > .quoth-chevron { transform:rotate(180deg); }
 .quoth-key[data-tone="never"] i { background:var(--q-claret); }
 .quoth-key[data-tone="plain"] i { background:var(--q-line-strong); }
 
-/* ---------------------------------------------------------------- retrieval lab (kept functional) */
-.quoth-view details:not([class]) { border:1px solid var(--q-line); border-radius:8px; padding:.4rem .8rem; margin:.5rem 0; background:var(--q-raised); }
-.quoth-view ol:not([class]) { padding-inline-start:1.5rem; }
-.quoth-view ol:not([class]) > li { border-block-end:1px solid var(--q-line); padding:.5rem; }
-.quoth-reveal { white-space:pre-wrap; overflow-wrap:anywhere; }
-.quoth-builder { display:grid; grid-template-columns:minmax(11rem,1fr) minmax(0,2fr) minmax(12rem,1fr); gap:.75rem; align-items:start; }
-.quoth-builder > section { min-width:0; border:1px solid var(--q-line); border-radius:8px; padding:.6rem; background:var(--q-raised); }
-.quoth-builder h3 { margin:.2rem 0 .5rem; font:500 1.05rem/1.3 var(--q-serif); }
-.quoth-palette button, .quoth-canvas button { width:100%; text-align:start; margin-block:.25rem; overflow-wrap:anywhere; }
-.quoth-linear { grid-column:1/-1; }
-.quoth-step { border-block-end:1px solid var(--q-line); padding:.5rem 0; }
-.quoth-step button { margin:.2rem; }
-.quoth-view fieldset { border:1px solid var(--q-line); border-radius:8px; }
-
 /* ---------------------------------------------------------------- widths */
 @media (max-width:1180px) {
   .quoth-panel { grid-template-columns:13.5rem minmax(0,1fr); }
   .quoth-overview > .quoth-card:not(.quoth-hero) { grid-column:1 / -1; }
-  .quoth-filters { grid-template-columns:repeat(3, minmax(0,1fr)); }
-  .quoth-filters .quoth-search { grid-column:1 / 3; }
   .quoth-review { grid-template-columns:minmax(0,1fr); gap:1.25rem; }
   .quoth-review-rail { position:static; order:-1; }
   .quoth-detail { grid-template-columns:1fr; gap:1rem; }
 }
-@media (min-width:768px) and (max-width:1023px) { .quoth-builder { grid-template-columns:repeat(2,minmax(0,1fr)); } }
 @media (max-width:899px) {
   .quoth-page { padding:0; display:block; }
   .quoth-panel { width:100%; height:100dvh; border-radius:0; border:0; grid-template-columns:minmax(0,1fr); grid-template-rows:auto minmax(0,1fr); }
@@ -436,18 +421,12 @@ details[open] > summary > .quoth-chevron { transform:rotate(180deg); }
   .quoth-nav button { white-space:nowrap; min-height:44px; padding:.5rem .7rem; border-radius:0; }
   .quoth-nav button[aria-current="page"] { background:transparent; }
   .quoth-nav button[aria-current="page"]::before { inset:auto .5rem 0; width:auto; height:3px; border-radius:3px 3px 0 0; }
-  .quoth-lab { display:flex; align-items:center; padding:0 0 0 .5rem; margin-inline-start:.5rem; border-top:0; border-inline-start:1px solid var(--q-line); }
-  .quoth-lab-title { margin:0 .25rem 0 .5rem; }
-  .quoth-lab-title span { display:none; }
   .quoth-colophon { display:none; }
-  .quoth-content { padding:1.5rem 1rem 3rem; }
+  .quoth-content { padding:1.5rem 1rem 3rem; scroll-padding-bottom:8.5rem; }
 }
 @media(max-width:767px) {
-  .quoth-builder { display:flex; flex-direction:column; }
-  .quoth-builder > section { width:100%; }
-  .quoth-canvas { display:none; }
-  .quoth-linear { order:0; } .quoth-inspector { order:1; } .quoth-palette { order:2; }
   .quoth-nav .quoth-icon { display:none; }
+  .quoth-view .quoth-link, .quoth-view .quoth-copy { min-height:44px; display:inline-flex; align-items:center; }
   .quoth-pagehead { margin-bottom:1.25rem; }
   .quoth-card, .quoth-topic, .quoth-howto { padding:1.1rem 1rem 1.2rem; }
   .quoth-tagline { display:none; }
@@ -480,19 +459,15 @@ details[open] > summary > .quoth-chevron { transform:rotate(180deg); }
   .quoth-reply-label, .quoth-reply-stamp { position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0 0 0 0); }
   .quoth-reply .quoth-say-large { flex:1; justify-content:space-between; border:0; background:transparent; padding:0; }
   .quoth-say-large .quoth-phrase { font-size:1.08rem; }
-  .quoth-filters { grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto; gap:0 .6rem; padding:.7rem .8rem .1rem; }
+  .quoth-filters { grid-template-columns:repeat(2, minmax(0,1fr)); gap:0 .6rem; padding:.7rem .8rem .1rem; }
   .quoth-filters .quoth-field { margin:.2rem 0 .5rem; }
-  .quoth-filters label:nth-child(2) { grid-column:2 / -1; }
-  .quoth-filters label:nth-child(3) { grid-column:1 / -1; }
-  .quoth-filters .quoth-search { grid-column:1 / 3; }
-  .quoth-filters .quoth-controls { grid-column:3; margin:.2rem 0 .5rem; align-self:end; }
+  .quoth-filters label:nth-child(3), .quoth-filters .quoth-search, .quoth-filters .quoth-controls { grid-column:1 / -1; }
+  .quoth-filters .quoth-controls { margin:.2rem 0 .5rem; }
   .quoth-table caption { position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0 0 0 0); }
   .quoth-row { grid-template-columns:1fr; gap:.1rem; }
   .quoth-quotation { padding:1.2rem 1.1rem 1.1rem 2.6rem; }
   .quoth-quotation::before { font-size:3rem; left:.6rem; }
   .quoth-manuscript { padding:1.3rem 1.1rem; }
-  .quoth-ask-row { grid-template-columns:1fr auto; }
-  .quoth-ask-row .quoth-grow { grid-column:1 / -1; }
   .quoth-recall { grid-template-columns:1fr; }
   .quoth-versions > li { grid-template-columns:1fr; }
   /* Tables become cards: the first two cells lead, the rest follow as labelled lines. */

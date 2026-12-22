@@ -5,6 +5,23 @@ the `v*` tags.
 
 ## Unreleased
 
+### Memory page
+
+- **Five views.** Overview (with the sidecar's health and the nightly pick and refresh jobs), Review, Memories, Core
+  and Ask. The retrieval lab, Recall and Refresh history are gone, with `control/lab.py`, `lab_suites.py`,
+  `observations.py`, `parity.py`, `quoth.pipeline`, their routes (`--snapshot`, `--model-cache`, `--receipts`,
+  `--lab-state` flags too) and the two lab eval placeholders.
+- **A memory's page** shows what it says (marked as the assistant's summary unless you reviewed it), your own
+  quote, where it came from, and `forget #N` / `#N: new text` ready to copy. With the sidecar's
+  `--prefetch-log` it also says when the assistant last looked it up, within the days the log keeps.
+  Memories open on what was added this week, with a not-reviewed count and filter; core lines link to
+  their memories.
+- **Ask** shows what the assistant gets for a question (one `/v1/evidence` dry run, not logged as its own search)
+  and what it said before, with note excerpts as long as the assistant's. `POST /memory/recall` is
+  replaced by `POST /memory/ask`.
+- The page shows its own version even when the sidecar is down or busy.
+- A blank request line now gets the 400 page with the strict headers, like every other malformed line.
+
 ### MCP
 
 - **`quoth mcp` serves two read-only memory tools.** With `--socket PATH` (bare:

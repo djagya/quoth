@@ -43,7 +43,7 @@ services:
       PYTHONUNBUFFERED: "1"
       QUOTH_HOME: ${QUOTH_HOME:?}
     entrypoint: ["${QUOTH_PREFIX:?}/quoth-current/bin/python", "-m", "quoth.control"]
-    # Memory views only (no lab snapshot). The ledger and core come from the
+    # Memory views only. The ledger and core come from the
     # sidecar over its socket; this container never opens ledger.db.
     command:
       - --host

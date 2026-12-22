@@ -363,9 +363,9 @@ GATED = ["/", "/boot.js", "/control.css", PREFIX + "/memory/sources", PREFIX + "
 
 
 def test_health_is_open_and_shows_no_memory():
-    app = ControlApp(None, None, None, access=AccessTeam.verifier(), memory=MemoryViews())
+    app = ControlApp(access=AccessTeam.verifier(), memory=MemoryViews())
     headers, body = call(app, "/health")
-    assert headers["status"] == 200 and json.loads(body) == {"status": "ready", "lab": "disabled"}
+    assert headers["status"] == 200 and json.loads(body) == {"status": "ready"}
     assert call(app, "/health", "POST")[0]["status"] == 401  # only GET /health is open
 
 
@@ -375,7 +375,7 @@ def test_every_route_but_health_is_gated(path):
     for verifier, token, status in [(AccessTeam.verifier(), None, 401),
                                     (AccessTeam.verifier(), BAD_TOKENS["wrong_aud"](), 403),
                                     (AccessTeam.verifier(fail), AccessTeam.token(), 503)]:
-        app = ControlApp(None, None, None, access=verifier, memory=MemoryViews())
+        app = ControlApp(access=verifier, memory=MemoryViews())
         headers, body = call(app, path, token=token)
         assert headers["status"] == status, path
         assert headers["Content-Type"].startswith("application/json")
@@ -383,7 +383,7 @@ def test_every_route_but_health_is_gated(path):
 
 
 def test_the_page_is_served_with_a_valid_token():
-    app = ControlApp(None, None, None, access=AccessTeam.verifier(), memory=MemoryViews())
+    app = ControlApp(access=AccessTeam.verifier(), memory=MemoryViews())
     token = AccessTeam.token()
     for path, kind, marker in [("/", "text/html", b'src="/boot.js"'), ("/boot.js", "text/javascript", b"'/api/memory/v1'"),
                                ("/control.css", "text/css", b".quoth-page")]:
@@ -394,7 +394,7 @@ def test_the_page_is_served_with_a_valid_token():
 
 
 def test_loopback_development_serves_without_access():
-    app = ControlApp(None, None, None, memory=MemoryViews())
+    app = ControlApp(memory=MemoryViews())
     assert call(app, "/")[0]["status"] == 200
 
 
@@ -403,7 +403,7 @@ def test_loopback_development_serves_without_access():
 @pytest.mark.parametrize("path", ["/", "/boot.js", PREFIX + "/memory/sources", PREFIX + "/memory/queue"])
 def test_loopback_refuses_a_foreign_host(host, path):
     """DNS rebinding: a hostile page's own name resolves to 127.0.0.1; its Host header gives it away."""
-    app = ControlApp(None, None, None, memory=MemoryViews())
+    app = ControlApp(memory=MemoryViews())
     headers, body = call(app, path, host=host)
     assert headers["status"] == 403 and json.loads(body)["error"]["code"] == "host_not_allowed"
     assert headers["Content-Security-Policy"] == CSP and headers["Cache-Control"] == "no-store"
@@ -412,19 +412,19 @@ def test_loopback_refuses_a_foreign_host(host, path):
 
 @pytest.mark.parametrize("host", ["127.0.0.1:17889", "localhost:17889", "127.0.0.1", "LOCALHOST:1234"])
 def test_loopback_admits_its_own_host_names(host):
-    app = ControlApp(None, None, None, memory=MemoryViews())
+    app = ControlApp(memory=MemoryViews())
     assert call(app, "/", host=host)[0]["status"] == 200
     assert call(app, PREFIX + "/memory/sources", host=host)[0]["status"] == 200
 
 
 def test_loopback_health_stays_open_to_any_host():
-    app = ControlApp(None, None, None, memory=MemoryViews())
+    app = ControlApp(memory=MemoryViews())
     assert call(app, "/health", host="rebind.attacker.example")[0]["status"] == 200
 
 
 def test_access_mode_does_not_check_the_host():
     """Behind the tunnel the Host is the public name; the token decides."""
-    app = ControlApp(None, None, None, access=AccessTeam.verifier(), memory=MemoryViews())
+    app = ControlApp(access=AccessTeam.verifier(), memory=MemoryViews())
     assert call(app, "/", token=AccessTeam.token(), host="memory.example.com")[0]["status"] == 200
 
 
@@ -432,7 +432,7 @@ def test_access_mode_does_not_check_the_host():
                                          (PREFIX + "/memory/sources", True), ("/health", False), ("/", False),
                                          (PREFIX + "/nope", True)])
 def test_every_response_carries_the_strict_headers(path, token):
-    app = ControlApp(None, None, None, access=AccessTeam.verifier(), memory=MemoryViews())
+    app = ControlApp(access=AccessTeam.verifier(), memory=MemoryViews())
     headers, _ = call(app, path, token=AccessTeam.token() if token else None)
     assert headers["Content-Security-Policy"] == CSP
     assert headers["Cache-Control"] == "no-store" and headers["X-Content-Type-Options"] == "nosniff"
@@ -442,7 +442,7 @@ def test_every_response_carries_the_strict_headers(path, token):
 @pytest.fixture
 def live_port():
     """A real loopback server, as `serve` builds it."""
-    server = make_server("127.0.0.1", 0, ControlApp(None, None, None, memory=MemoryViews()),
+    server = make_server("127.0.0.1", 0, ControlApp(memory=MemoryViews()),
                          server_class=BoundedThreadingWSGIServer, handler_class=QuietHandler)
     thread = threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True)
     thread.start()
@@ -472,6 +472,10 @@ MALFORMED = {400: b"GARBAGE\r\n",
              414: b"GET /" + b"a" * 65532,
              431: b"GET / HTTP/1.1\r\n" + b"".join(b"X-%d: y\r\n" % i for i in range(101)),
              505: b"GET / HTTP/9.9\r\n"}
+# A request line with no version, a bad one, or none at all: still the server's own page, still the strict headers.
+BAD_LINES = {"no version": b"GET /x\r\n\r\n", "bad version": b"GET / HTTP/9.x\r\n\r\n", "not a version": b"GET / FOO\r\n\r\n",
+             "extra word": b"GET / HTTP/1.1 x\r\n\r\n", "binary": b"\x16\x03\x01\r\n", "blank line": b"\r\n",
+             "blank then request": b"\r\nGET /health HTTP/1.1\r\n\r\n"}
 # Pre-HTTP/1.0 shapes: the server answers with a status line (as HTTP/1.0), so the headers can follow.
 OLD_SHAPES = {"three words": b"GET / HTTP/0.9\r\n\r\n", "two words": b"GET /\r\n"}
 
@@ -480,6 +484,16 @@ OLD_SHAPES = {"three words": b"GET / HTTP/0.9\r\n\r\n", "two words": b"GET /\r\n
 def test_the_servers_own_error_pages_carry_the_strict_headers(live_port, status):
     got, fields, body = raw(live_port, MALFORMED[status])
     assert got == status
+    assert fields["content-security-policy"] == CSP and fields["cache-control"] == "no-store"
+    assert fields["x-content-type-options"] == "nosniff" and fields["referrer-policy"] == "no-referrer"
+    assert b"ledger" not in body
+
+
+@pytest.mark.parametrize("shape", sorted(BAD_LINES))
+def test_a_bad_request_line_gets_the_strict_headers(live_port, shape):
+    """J-4366: http.server answers some bad lines bare (or not at all); every one is a 4xx with the headers."""
+    got, fields, body = raw(live_port, BAD_LINES[shape])
+    assert 400 <= got < 500 or got == 505
     assert fields["content-security-policy"] == CSP and fields["cache-control"] == "no-store"
     assert fields["x-content-type-options"] == "nosniff" and fields["referrer-policy"] == "no-referrer"
     assert b"ledger" not in body
@@ -494,6 +508,12 @@ def test_an_http_0_9_request_is_refused_with_the_strict_headers(live_port, shape
     assert fields["x-content-type-options"] == "nosniff" and fields["referrer-policy"] == "no-referrer"
     assert b"ledger" not in body
     assert capfd.readouterr().err == ""  # no traceback on stderr
+
+
+def test_a_connection_closed_without_a_request_gets_no_reply(live_port):
+    with socket.create_connection(("127.0.0.1", live_port), timeout=3) as client:
+        client.shutdown(socket.SHUT_WR)
+        assert client.recv(1) == b""  # a 400 here would go to a peer that is gone, and log a traceback
 
 
 def test_an_idle_connection_is_closed(live_port, monkeypatch):

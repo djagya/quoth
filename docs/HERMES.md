@@ -550,7 +550,7 @@ query string.
 | POST | `/v1/view` | `{args}` | `{text}` for `/quoth` |
 | POST | `/v1/episodes` | `{query, k?, who?, session_id?}` | `{origin, answer_use, model, hits}` |
 | POST | `/v1/owner-messages` | `{since, until?, limit?, offset?}` or `{locator}` | `{since, until, messages, next_offset}`, or `{messages}` with the one message whole; each message has `cited_by` |
-| POST | `/v1/ledger-view` | `{view, ...}` | `{view}`: `claims`, `claim`, `queue`, `core` or `core_version`, over a separate read-only connection |
+| POST | `/v1/ledger-view` | `{view, ...}` | `{view}`: `claims`, `claim`, `queue`, `core` or `core_version`, over a separate read-only connection; `claim` adds `lookup: {at, days}` with `--prefetch-log` |
 
 Every success is `{"ok": true, ...}`. Every error is `{"ok": false, "error": "<code>"}` with
 a stable code that never contains paths or content.
@@ -727,13 +727,15 @@ quoth episodes health --interval 300               # exit 1 when red
 
 ## Memory page
 
-`web/memory-page/` is a private page over your memory: an overview (what waits for review,
-what the assistant knows, health), the ledger, the review queue, the core block with its
-versions and the nightly picks, a recall playground that shows exactly what the assistant
-gets, a search over what the assistant said, and refresh history. With a frozen snapshot
-configured it adds the retrieval lab. It has no decision buttons: the queue view drafts the
-reply you send in chat ("ok, drop 3 5"), and that reply stays the approval. It keeps nothing
-in browser storage.
+`web/memory-page/` is a private page over your memory, in five views: Overview (what waits for
+review, what the assistant knows, the sidecar's health and the nightly jobs), Review (the pending
+queue and the memories added without your review), Memories (opens on what was added this week,
+with a not-reviewed filter; each memory's page shows the assistant's summary, your own quote,
+where it came from, when a memory search last returned it (from the prefetch log, so only
+with `--prefetch-log`), and the phrases to say in chat to forget or reword it), Core (the block loaded at every session, each line linked to its memory) and Ask (what the
+assistant gets for a question, from one `/v1/evidence` dry run, and what it said before). It has
+no decision buttons: the review view drafts the reply you send in chat ("ok, drop 3 5"), and
+that reply stays the approval. It keeps nothing in browser storage.
 
 `python -m quoth.control` serves the page at `/` and its read-only API under
 `/api/memory/v1`:
@@ -764,11 +766,11 @@ python -m quoth.control --host 0.0.0.0 \
 - Every response, the server's own error pages included, is `Cache-Control: no-store` with a
   self-only Content-Security-Policy, no framing and no referrer.
 - With `--quoth-socket` alone, ledger and core views come from the sidecar's
-  `/v1/ledger-view`, so the page never opens `ledger.db`. Recall uses `/v1/prefetch` with
-  `dry_run: true`, and episode search `/v1/episodes`, so the page shows exactly what the
-  assistant gets.
+  `/v1/ledger-view`, so the page never opens `ledger.db`. Ask uses `/v1/evidence` with
+  `dry_run: true` (not logged as the assistant's own search), and what the assistant said uses
+  `/v1/episodes`, so the page shows what the assistant gets.
 - `--nightly-receipts DIR` and `--heartbeat FILE` (default `<receipts>/../heartbeat.json`)
-  add refresh history: outcomes, timings and reasons only.
+  add the vault refresh job to Overview: outcomes, timings and reasons only.
 - `--ledger` and `--core-dir` read the files directly, for development.
 
 ### Putting it behind Cloudflare Access

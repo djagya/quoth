@@ -46,16 +46,23 @@
   let id = 1;
   const topicNames = Object.keys(TOPICS);
   const make = (topic, status, hoursAgo, extra = {}) => {
-    const origin = pick(ORIGINS);
+    const origin = extra.origin || pick(ORIGINS);
     const fact = pick(TOPICS[topic]);
     const c = {id: id++, text: 'The owner ' + fact + '.', kind: KINDS[topic], origin, authority: AUTH[origin], proposer: origin === 'imported' ? 'builtin_memory' : 'assistant',
       review_status: status, current: status === 'accepted' || status === 'pending', recorded_at: iso(hoursAgo), quote_verified: origin === 'owner_statement' ? 1 : 0,
-      supersedes: null, superseded_by: null, valid_to: null, auto_accepted: 0,
+      supersedes: null, superseded_by: null, valid_to: null, auto_accepted: 0, reviewed_at: null,
       topic, ...extra};
     claims.push(c);
     return c;
   };
-  for (let i = 0; i < 412; i++) make(pick(topicNames.slice(0, 9)), 'accepted', 2000 + i * 6);
+  // Accepted: 36 added this week by the nightly job (not reviewed), 240 older ones not reviewed, 136 the owner reviewed.
+  for (let i = 0; i < 412; i++) {
+    const age = i < 36 ? 6 + i * 4.5 : 2000 + i * 6;
+    const reviewed = i >= 276;
+    make(pick(topicNames.slice(0, 9)), 'accepted', age, {auto_accepted: reviewed ? 0 : 1, reviewed_at: reviewed ? iso(age - 1) : null,
+      origin: reviewed ? 'assistant_proposal' : 'owner_statement', authority: reviewed ? 'assistant' : 'owner', quote_verified: reviewed ? 0 : 1,
+      proposer: reviewed ? 'assistant' : 'assistant:cron'});
+  }
   const pendingActions = ACTIONS.flatMap(([a, n]) => Array(n).fill(a)).sort(() => rand() - .5);
   const accepted = claims.slice();
   pendingActions.forEach((action, i) => {
@@ -85,6 +92,7 @@
     pending.filter(c => c.suggestion.topic === t).sort((a, b) => ORDER.indexOf(a.suggestion.action) - ORDER.indexOf(b.suggestion.action))
       .forEach((c, i) => { positions[c.id] = i + 1; });
   }
+  const unreviewedNow = c => c.review_status === 'accepted' && c.auto_accepted === 1 && !c.reviewed_at && !c.superseded_by && !c.valid_to;
   const row = c => ({id: c.id, text: c.text, kind: c.kind, origin: c.origin, authority: c.authority, review_status: c.review_status,
     current: c.current, recorded_at: c.recorded_at, quote_verified: c.quote_verified, supersedes: c.supersedes, superseded_by: c.superseded_by,
     valid_to: c.valid_to, auto_accepted: c.auto_accepted});
@@ -108,7 +116,7 @@
       for (const c of members) by[c.suggestion.action] = (by[c.suggestion.action] || 0) + 1;
       return {topic: t, total: members.length, to_read: members.filter(c => ['accept', 'keep', 'none'].includes(c.suggestion.action)).length, by_suggestion: by};
     }).filter(t => t.total).sort((a, b) => (a.topic === 'Other') - (b.topic === 'Other') || a.topic.localeCompare(b.topic));
-    return {pending: pending.length, oldest_pending_age_days: 19.4, status: 'red', reasons: ['pending_queue_large', 'pending_queue_old'],
+    return {pending: pending.length, unreviewed: claims.filter(unreviewedNow).length, oldest_pending_age_days: 19.4, status: 'red', reasons: ['pending_queue_large', 'pending_queue_old'],
       counts, groups, truncated: pending.length > 300, topics,
       plan: {cleanup, to_read: toRead, unsorted: counts.none, round_size: 10, rounds: Math.ceil(toRead / 10)},
       buckets: {duplicate: counts.duplicate, covered: counts.covered, stale: counts.stale, reject: counts.reject}};
@@ -121,21 +129,25 @@
     else if (body.status) rows = rows.filter(c => c.review_status === body.status);
     if (body.kind) rows = rows.filter(c => c.kind === body.kind);
     if (body.authority) rows = rows.filter(c => c.authority === body.authority);
+    if (body.added === 'week') rows = rows.filter(c => Date.parse(c.recorded_at) >= NOW - 7 * 86400e3);
+    if (body.review === 'unreviewed') rows = rows.filter(unreviewedNow);
     if (body.q) rows = rows.filter(c => c.text.toLowerCase().includes(body.q.toLowerCase()));
     const offset = body.offset || 0, limit = body.limit || 50;
     return {total: rows.length, offset, limit, ledger_totals: totals,
+      counts: {unreviewed: claims.filter(unreviewedNow).length, added_week: claims.filter(c => Date.parse(c.recorded_at) >= NOW - 7 * 86400e3).length},
       filters: {status: ['pending', 'accepted', 'rejected', 'expired', 'current'],
         kind: ['identity', 'preference', 'consent', 'correction', 'environment', 'person', 'taste', 'project_state', 'episode', 'pointer', 'unclassified'],
         authority: ['owner', 'assistant', 'imported']},
-      items: rows.slice(offset, offset + limit).map(c => ({...row(c), suggestion: c.suggestion?.action || null}))};
+      items: rows.slice(offset, offset + limit).map(c => ({...row(c), suggestion: c.suggestion?.action || null, unreviewed: unreviewedNow(c)}))};
   };
   const detail = n => {
     const c = byId[n];
     if (!c) return null;
     const chain = c.supersedes || c.superseded_by ? [byId[1], byId[replacement.id]].map(x => ({id: x.id, text: x.text, kind: x.kind,
       review_status: x.review_status, current: x.current, ...(x.id === c.id ? {self: true} : {})})) : [];
-    return {claim: {...c, evidence_locator: c.origin === 'owner_statement' ? 'hermes:tg1:' + (4000 + c.id) : null,
+    return {lookup: {at: c.review_status === 'accepted' && c.current ? iso(52) : null, days: 30}, claim: {...c, evidence_locator: c.origin === 'owner_statement' ? 'hermes:tg1:' + (4000 + c.id) : null,
         evidence_quote: c.origin === 'owner_statement' ? 'I ' + c.text.replace(/^The owner /, '').replace(/s\b/, '') : null,
+        since: c.recorded_at, until: null,
         reason: c.origin === 'assistant_proposal' ? 'came up twice in conversation' : null, confidence: c.origin === 'assistant_proposal' ? 0.82 : null,
         subject_key: null, valid_from: c.review_status === 'accepted' ? c.recorded_at : null, reviewed_at: c.reviewed_at || null,
         review_note: c.review_note || (c.review_status === 'accepted' ? 'approved via hermes:tg1:' + (5000 + c.id) : null), forget_reason: null},
@@ -146,22 +158,21 @@
         ...(c.superseded_by ? [{at: iso(50), action: 'superseded', actor: 'owner', detail: {by: c.superseded_by}}] : [])],
       chain};
   };
-  const coreText = ['# Core memory', '', '## Preferences', ...accepted.filter(c => c.kind === 'preference').slice(0, 9).map(c => '- ' + c.text),
-    '', '## People', ...accepted.filter(c => c.kind === 'person').slice(0, 6).map(c => '- ' + c.text),
-    '', '## Environment', ...accepted.filter(c => c.kind === 'environment').slice(0, 8).map(c => '- ' + c.text),
-    '', '## Taste', ...accepted.filter(c => c.kind === 'taste').slice(0, 6).map(c => '- ' + c.text)].join('\n');
-  const core = {source: 'published', file: 'core-3f9a1c2e7b10.md', text: coreText, live_differs: true,
+  const coreGroups = [['Preferences', 'preference', 9], ['People', 'person', 6], ['Environment', 'environment', 8], ['Taste', 'taste', 6]]
+    .map(([title, kind, n]) => [title, accepted.filter(c => c.kind === kind).slice(0, n)]);
+  const coreText = ['# Core memory', ...coreGroups.flatMap(([title, list]) => ['', '## ' + title, ...list.map(c => '- ' + c.text)])].join('\n');
+  const coreIds = coreGroups.flatMap(([, list]) => list.map(c => c.id));
+  const core = {source: 'published', file: 'core-3f9a1c2e7b10.md', text: coreText, claim_ids: coreIds, live_differs: true,
     live: {claim_ids: Array.from({length: 29}, (_, i) => i + 2), dropped_ids: [41, 52], chars: coreText.length, limit: 3200, budget: 4000},
     versions: Array.from({length: 6}, (_, i) => ({id: 6 - i, sha256: (i + 'f3a9c1e7b2d4').repeat(6).slice(0, 64), chars: coreText.length - i * 40,
       claims: 29 - i, budget: 4000, compiled_at: iso(30 + i * 170)}))};
-  const recall = {text: '<quoth-recall>\n- #' + replacement.id + ' environment: ' + replacement.text + '\n- #57 environment: The owner keeps the paddles on the left rack.\n</quoth-recall>\n<quoth-evidence>\nHOME/Shed inventory.md:1-6 (2026-09-14)\n</quoth-evidence>',
-    evidence_status: 'ok', episodes_status: 'ok',
-    claims: [{id: replacement.id, kind: 'environment', authority: 'owner', text: replacement.text, cosine: 0.81, match: 'cosine'},
-      {id: 57, kind: 'environment', authority: 'assistant', text: 'The owner keeps the paddles on the left rack.', cosine: 0.74, match: 'cosine'},
-      {id: 112, kind: 'preference', authority: 'assistant', text: 'The owner prefers paddling on calm mornings.', cosine: 0.58, match: 'cosine'},
-      {id: 9, kind: 'environment', authority: 'imported', text: 'The owner stores the life vests in the shed loft.', cosine: null, match: 'words'}],
-    evidence: [{locator: 'HOME/Shed inventory.md:1-6', note_date: '2026-09-14'}, {locator: 'JOURNAL/2026-09.md:41-44', note_date: '2026-09-21'}],
-    episodes: [{locator: 'hermes:tg1:20231', timestamp: iso(70), score: 0.66}, {locator: 'hermes:tg1:19876', timestamp: iso(300), score: 0.61}]};
+  const ask = {notes_error: null,
+    memories: [{id: replacement.id, kind: 'environment', authority: 'owner', text: replacement.text, since: iso(50).slice(0, 10), reviewed: true, label: null},
+      {id: 57, kind: 'environment', authority: 'assistant', text: 'The owner keeps the paddles on the left rack.', since: '2026-08-14', reviewed: false, label: null},
+      {id: 9, kind: 'environment', authority: 'imported', text: 'The owner stores the life vests in the shed loft.', since: '2026-05-02', reviewed: true, label: null},
+      {id: 1, kind: 'environment', authority: 'owner', text: 'The owner keeps the kayak in the blue shed.', since: '2026-03-01', reviewed: true, label: 'previously (2026-03-01 to 2026-11-01)'}],
+    notes: [{locator: 'HOME/Shed inventory.md:1-6', note_date: '2026-09-14', text: 'Paddles: left rack. Life vests: loft. Kayak moved to the green shed.'},
+      {locator: 'JOURNAL/2026-09.md:41-44', note_date: '2026-09-21', text: 'Cleaned the shed; the paddles went back on the left rack.\n' + 'The vests dry on the hooks by the door before they go up to the loft. '.repeat(10)}]};
   const episodes = {answer_use: 'assistant-origin', hits: [
     {locator: 'hermes:tg1:20231', timestamp: iso(70), score: 0.71, text: 'The paddles are on the left rack of the shed, next to the life vests. The kayak itself is in the green shed since the move.'},
     {locator: 'hermes:tg1:19876', timestamp: iso(300), score: 0.64, text: 'You mentioned you prefer calm mornings on the lake; Thursday looks still until ten.'},
@@ -178,7 +189,8 @@
   const refresh = {receipts_state: 'ok', receipts, heartbeat: {state: 'ok', status: 'green', reasons: [], checked_at: iso(0.2),
     fresh_as_of: iso(19), fresh_age_hours: 19, max_fresh_age_hours: 36, max_run_age_hours: 26,
     serving: {frozen_at: iso(19.1), age_hours: 19.1}, last_run: {outcome: 'SWITCH', reasons: [], recorded_at: iso(19), receipt_id: 'r0'}}};
-  const sidecar = {version: '0.14.0', status: 'green', quote_verification: true,
+  const sidecar = {version: '0.20.5', page_version: '0.20.5', status: 'red', quote_verification: true,
+    core_picks: {status: 'green', picked_at: iso(15), age_days: 0.6, behind_days: 0, picked: 28, refused: 3},
     ledger: {status: 'red', reasons: ['pending_queue_large', 'pending_queue_old'], pending: pending.length, accepted_current: 411, oldest_pending_age_days: 19.4},
     evidence: {status: 'ok', snapshot_id: 'snapshot-20261028T020500Z'},
     episodes: {status: 'green', reasons: [], messages: 18234, embedded: 18230, pending: 4, newest: iso(0.5), last_tick_at: iso(0.03)},
@@ -186,19 +198,19 @@
 
   // Empty scenario: a fresh install with nothing yet.
   const emptyState = {
-    '/memory/queue': {pending: 0, oldest_pending_age_days: null, status: 'green', reasons: [], counts: Object.fromEntries(ORDER.map(a => [a, 0])),
+    '/memory/queue': {pending: 0, unreviewed: 0, oldest_pending_age_days: null, status: 'green', reasons: [], counts: Object.fromEntries(ORDER.map(a => [a, 0])),
       groups: Object.fromEntries(ORDER.map(a => [a, []])), truncated: false, topics: [], plan: {cleanup: 0, to_read: 0, unsorted: 0, round_size: 10, rounds: 0},
       buckets: {duplicate: 0, covered: 0, stale: 0, reject: 0}},
-    '/memory/claims': {total: 0, offset: 0, limit: 50, ledger_totals: {}, items: [], filters: claimsView({}).filters},
+    '/memory/claims': {total: 0, offset: 0, limit: 50, ledger_totals: {}, counts: {unreviewed: 0, added_week: 0}, items: [], filters: claimsView({}).filters},
     '/memory/core': {source: 'live', file: null, text: '# Core memory\n', live_differs: null, live: {claim_ids: [], dropped_ids: [], chars: 14, limit: 3200, budget: 4000}, versions: []},
     '/memory/refresh': {receipts_state: 'ok', receipts: [], heartbeat: null},
-    '/memory/sidecar': {...sidecar, ledger: {status: 'green', reasons: [], pending: 0, accepted_current: 0, oldest_pending_age_days: null},
+    '/memory/sidecar': {...sidecar, status: 'green', core_picks: {status: 'green', picked_at: null, age_days: null, behind_days: 0, picked: 0, refused: 0}, ledger: {status: 'green', reasons: [], pending: 0, accepted_current: 0, oldest_pending_age_days: null},
       episodes: {status: 'disabled'}, owner_episodes: {status: 'disabled'}, evidence: {status: 'disabled'}},
-    '/memory/recall': {text: '', claims: [], evidence: [], episodes: [], evidence_status: 'disabled', episodes_status: 'disabled'},
+    '/memory/ask': {notes_error: 'evidence_unconfigured', memories: [], notes: []},
     '/memory/episodes': {answer_use: 'assistant-origin', hits: []},
   };
   const ERRORS = {'/memory/queue': 'ledger_unavailable', '/memory/claims': 'ledger_unavailable', '/memory/core': 'core_unavailable',
-    '/memory/refresh': 'receipts_unconfigured', '/memory/sidecar': 'sidecar_unavailable', '/memory/recall': 'sidecar_unavailable',
+    '/memory/refresh': 'receipts_unconfigured', '/memory/sidecar': 'sidecar_unavailable', '/memory/ask': 'sidecar_unavailable',
     '/memory/episodes': 'episodes_unconfigured'};
 
   const reply = (status, data) => new Response(JSON.stringify(data), {status, headers: {'Content-Type': 'application/json'}});
@@ -207,7 +219,6 @@
     const body = args.body ? JSON.parse(args.body) : {};
     if (scenario === 'slow') await new Promise(resolve => setTimeout(resolve, 60000));
     else await new Promise(resolve => setTimeout(resolve, 40));
-    if (path.startsWith('/lab/') || ['/status', '/freshness', '/quality'].includes(path)) return reply(503, {error: {code: 'lab_unavailable'}});
     if (scenario === 'error') {
       const base = path.replace(/\/\d+$/, '').replace(/\/versions$/, '');
       return reply(503, {error: {code: ERRORS[base] || 'sidecar_unavailable', retryable: true}});
@@ -219,7 +230,7 @@
     if (m) { const d = detail(Number(m[1])); return d ? reply(200, d) : reply(404, {error: {code: 'claim_unknown'}}); }
     if (path === '/memory/core') return reply(200, core);
     if (/^\/memory\/core\/versions\/\d+$/.test(path)) return reply(200, {id: 1, text: coreText.split('\n').slice(0, 12).join('\n')});
-    if (path === '/memory/recall') return reply(200, recall);
+    if (path === '/memory/ask') return reply(200, ask);
     if (path === '/memory/episodes') return reply(200, episodes);
     if (path === '/memory/refresh') return reply(200, refresh);
     if (path === '/memory/sidecar') return reply(200, sidecar);
