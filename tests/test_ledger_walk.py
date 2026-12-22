@@ -136,12 +136,12 @@ class Walk:
         for old in replaced:
             conn.execute("UPDATE claims SET valid_to = ?, superseded_by = ? WHERE id = ?", (accepted, cid, old))
         conn.execute("UPDATE claims SET day_place = NULL")  # 0.19 filed no value of a day,
-        conn.execute("PRAGMA user_version = 0")  # marked no redate as run,
-        self.ends_stored()  # and stored the ends
+        conn.execute("PRAGMA user_version = 0")  # and marked no redate as run
 
-    def ends_stored(self):
-        """The ledger of a release before migration 0007, which reads the ends it stored no more."""
+    def before_0007(self):
+        """Make the ledger one of a release before migration 0007, which stored the ends."""
         self.conn.execute("DELETE FROM ledger_migrations WHERE version = 7")
+        self.conn.execute("ALTER TABLE claims ADD COLUMN superseded_at TEXT")
 
     def reopen(self):
         before = _stored(self.conn)
@@ -151,6 +151,7 @@ class Walk:
 
     def upgrade(self):
         """Open the ledger 0.19 left: the values of each instant are filed in the order they stood, the current one last."""
+        self.before_0007()
         by_id = self.reopen()
         reworded = {old for e, old in self.edit_of.items() if by_id[e]["review_status"] == "accepted"}
         for members in self.subjects(by_id, reworded):
@@ -304,9 +305,9 @@ class Walk:
             if rnd.random() < 0.5:  # left by a release that stored the ends, right or wrong
                 for r in rows:
                     if r["review_status"] == "accepted" and r["superseded_by"] is not None:
-                        conn.execute("UPDATE claims SET valid_to = ?, superseded_by = ?, superseded_at = ? WHERE id = ?",
-                                     (rnd.choice([r["valid_to"], self.now()]), r["superseded_by"], self.now(), r["id"]))
-                self.ends_stored()
+                        conn.execute("UPDATE claims SET valid_to = ?, superseded_by = ? WHERE id = ?",
+                                     (rnd.choice([r["valid_to"], self.now()]), r["superseded_by"], r["id"]))
+                self.before_0007()
             self.reopen()
             assert (_rows(self.conn), _stored(self.conn)) == (rows, stored), "opening the ledger again changed a claim"
 
@@ -322,6 +323,11 @@ class Walk:
         recalled = {h["id"] for h in core.recall(self.conn, "lives brask quendorf ostrava", k=1000)}
         assert not recalled & self.removed, ("recalled what the owner dropped or forgot", recalled & self.removed)
         by_id = {r["id"]: r for r in rows}
+        whole = core.timeline(self.conn)
+        for cid in by_id:  # what a decision on one claim reads is what every reader of the ledger sees
+            linked = core.timeline(self.conn, cid)
+            assert (cid in linked) == (cid in whole) and linked.items() <= whole.items(), \
+                ("one claim's subject reads otherwise than in the whole ledger", cid, linked)
         assert all(by_id[cid]["valid_from"] == said for cid, said in self.said.items()), \
             ("a 0.19 claim is not dated by when it was said", {c: by_id[c]["valid_from"] for c in self.said})
         assert {c: by_id[c]["subject_key"] for c in self.key} == self.key, "a stored subject key is not the one given"

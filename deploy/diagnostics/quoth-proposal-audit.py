@@ -159,7 +159,7 @@ def has_table(conn, name: str) -> bool:
 def load(conn) -> dict:
     claims = {r["id"]: dict(r) for r in conn.execute(
         "SELECT id, text, kind, origin, proposer, subject_key, reason, quote_verified, review_status,"
-        " auto_accepted, supersedes, recorded_at, reviewed_at, review_note, superseded_at,"
+        " auto_accepted, supersedes, recorded_at, reviewed_at, review_note,"
         " superseded_by, valid_to FROM claims ORDER BY id")}
     events = [dict(r) | {"detail": load_json(r["detail"])} for r in conn.execute(
         "SELECT id, claim_id, action, actor, at, detail FROM ledger_events ORDER BY id")]
@@ -219,7 +219,7 @@ def facts(data: dict) -> list[dict]:
             kind_at_decision = c["kind"]
         decided_at = None
         if outcome == "accepted_edited":
-            decided_at = parse_ts(c["superseded_at"])
+            decided_at = parse_ts(edit_claim["recorded_at"])
         elif outcome in ("accepted", "rejected", "duplicate_rejected"):
             decided_at = parse_ts(c["reviewed_at"])
         recorded = parse_ts(c["recorded_at"])
