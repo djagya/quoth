@@ -69,6 +69,15 @@ def test_no_deployment_specific_content():
         assert not re.search(r"\b(he|him|his|she|her)\b", text, re.I), path
 
 
+def test_the_review_sends_permissions_to_skills_not_to_memory():
+    # No session loads an accepted consent claim, so an "ok" must never be the only place a boundary is kept.
+    skill = " ".join((SKILLS / "memory-review" / "SKILL.md").read_text(encoding="utf-8").split())
+    assert "preferences and tastes, corrections;" in skill
+    assert ("never what you may or may not do for the owner (a permission or a boundary, usually kind `consent`): "
+            "no session would load it. Record it in your skills first, then suggest `reject`") in skill
+    assert "not about you, what you may do, a tool or a setup?" in skill  # the second look asks it again
+
+
 def test_install_ships_skills_and_marker(tmp_path):
     out = hermes_install.install(tmp_path)
     skills = Path(out["skills_dir"])

@@ -8,6 +8,7 @@ import json
 import time
 import os
 from pathlib import Path
+import queue
 import shutil
 import sqlite3
 import sys
@@ -1216,28 +1217,37 @@ def test_a_memory_page_search_leaves_the_plugin_version_alone(served, provider):
     assert app.health()["plugin_version"] == quoth.__version__
 
 
+def _log_lines(log, n):
+    """The log's next n lines, and no more, waiting for them: the sidecar writes each just after its reply."""
+    lines = [log.get(timeout=10) for _ in range(n)]
+    assert log.empty() and {line["type"] for line in lines} == {"tool"}
+    return lines
+
+
 def test_each_memory_tool_call_writes_one_outcome_line(served, provider):
     app, _ = served
-    records = []
-    app.prefetch_log = types.SimpleNamespace(write=records.append, close=lambda: None)
+    log = queue.Queue()
+    app.prefetch_log = types.SimpleNamespace(write=log.put, close=lambda: None)
     added = _call(provider, "propose_claim", text="Alex likes sorrel soup.", kind="taste", reason="said so")
+    lines = _log_lines(log, 1)  # read after each call: two late lines could swap
     _call(provider, "review_claims", action="accept", ids=[added["claim"]["id"]], approval_quote="yes")
+    lines += _log_lines(log, 1)
     _call(provider, "review_claims", action="summary")
-    lines = [r for r in records if r["type"] == "tool"]
+    lines += _log_lines(log, 1)
     assert [(r["tool"], r["action"], r["outcome"]) for r in lines] == [
         ("propose_claim", None, "add"), ("review_claims", "accept", "approval_quote_not_found"),
         ("review_claims", "summary", "ok")]
-    assert "sorrel" not in json.dumps(records) and "tg1" not in json.dumps(records)
+    assert "sorrel" not in json.dumps(lines) and "tg1" not in json.dumps(lines)
 
 
 def test_review_card_posts_are_not_logged_as_the_assistants_tool_use(served, provider):
     app, _ = served
-    records = []
-    app.prefetch_log = types.SimpleNamespace(write=records.append, close=lambda: None)
+    log = queue.Queue()
+    app.prefetch_log = types.SimpleNamespace(write=log.put, close=lambda: None)
     card = provider._client.post("/v1/review", {"action": "card", "context": "primary"})  # what a card sends
     assert card["ok"]
     _call(provider, "review_claims", action="summary")
-    assert [(r["tool"], r["action"]) for r in records if r["type"] == "tool"] == [("review_claims", "summary")]
+    assert [(r["tool"], r["action"]) for r in _log_lines(log, 1)] == [("review_claims", "summary")]
 
 
 def test_the_sidecar_reports_a_plugin_that_cannot_refresh_prompts(served, provider, monkeypatch):
@@ -1334,5 +1344,6 @@ def test_guide_keeps_instructions_out_of_memory(monkeypatch):
     assert ("An instruction for how you should do your work (add bookings to the calendar, attach "
             "the tickets, reply in a given format) is not a memory claim: record it in your skills, "
             "not with propose_claim.") in guide
-    assert ("What you may or may not do for the owner (a permission or a boundary) is still a "
-            "consent claim.") in guide
+    assert ("not with propose_claim. The same goes for what you may or may not do for the owner (a "
+            "permission or a boundary).") in guide
+    assert "consent claim" not in guide and "permissions and corrections" not in guide

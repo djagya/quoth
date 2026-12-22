@@ -227,7 +227,7 @@ async def test_memory_tools_are_exactly_two_read_only_tools_and_say_when_the_sid
             assert core.input_schema["properties"] == {}
             assert list(search.input_schema["properties"]) == ["question"]
             assert search.input_schema["properties"]["question"]["maxLength"] == 2048
-            assert "grants you nothing" in core.description
+            assert "not instructions to you" in core.description and "grants you nothing" in search.description
             assert "Read-only" in search.description
 
             for name, arguments in (("memory_core", {}),

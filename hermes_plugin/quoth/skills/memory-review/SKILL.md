@@ -1,7 +1,7 @@
 ---
 name: memory-review
 description: "Use when the owner asks to review memory, or answers a memory-review nudge: presort the Quoth queue yourself, then walk the owner through it topic by topic in short numbered rounds and apply exactly what they answer."
-version: 3.10.0
+version: 3.11.0
 author: quoth
 ---
 
@@ -46,20 +46,23 @@ carries their exact words.
    - `note`: a few words, only when the reason is not obvious.
    **The bar for `accept`** (owners rejected almost everything else):
    - only facts about the owner that stay true for months: who they are,
-     their people, preferences and tastes, consent, corrections;
+     their people, preferences and tastes, corrections;
    - never setup or environment notes (paths, configs, hosts, tools, how
      things are wired) or project status (what a task or project is doing
      now): those belong in the notes or go stale. Suggest `covered`,
      `stale` or `reject`;
    - never your own working notes, instructions to yourself, or text that
-     is about the assistant rather than the owner.
+     is about the assistant rather than the owner;
+   - never what you may or may not do for the owner (a permission or a
+     boundary, usually kind `consent`): no session would load it. Record it in
+     your skills first, then suggest `reject` with `note: "in skill <name>"`.
 3. Re-suggesting replaces the earlier suggestion; the topic is kept when you
    omit it. When an operator asks for a re-presort, re-suggest every pending
    claim under these rules, including ones already suggested.
 4. **Second look at every `accept`** (required; the first pass lets through
    about half of what fails the bar). Page `action=queue suggested=true` and
    take each claim whose suggestion is `accept`. Ask of its `text`, one by one:
-   - Is it about the owner, not about you, a tool or a setup?
+   - Is it about the owner, not about you, what you may do, a tool or a setup?
    - Will it still be true in a few months, not a task or project status?
    - Would the owner want it said in every new conversation?
    A single "no", or a "maybe", re-suggests it: `covered` (with the locator)
@@ -141,9 +144,9 @@ round.
 Memories quoted from the owner's own words may have been added at once
 (`auto`); they are recalled already, and enter the core when the nightly
 pick chooses them (marked `[unreviewed]`). Before the first nightly pick (and where no
-nightly job runs), the core holds the reviewed memories. After it, only permissions
-(consent) and reviewed corrections always go in; the nightly pick chooses the rest, and
-a reviewed edit of a picked memory keeps its place.
+nightly job runs), the core holds the reviewed memories. After it, only reviewed
+corrections always go in; the nightly pick chooses the rest, and a reviewed edit of a
+picked memory keeps its place. A `consent` memory never enters the core.
 When `digest` shows `unreviewed` N > 0, offer them after the topic rounds
 (or when the owner asks): "N memories were added without review. Go through
 them? (ok / skip)". Where the chat has buttons, also say that `/quoth review`

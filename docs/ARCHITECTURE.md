@@ -4,9 +4,9 @@ quoth gives a personal AI assistant two kinds of memory and keeps them apart:
 
 - **evidence**: what the owner's Markdown vault says, served from an immutable snapshot
   with exact provenance (path, heading, line range);
-- **core memory**: facts in a ledger; a short block of them (the owner's permissions and
-  corrections, then the memories a scheduled job picks, each exactly as stored and dated)
-  the assistant loads every session, and a memory search in every `evidence_bundle` query.
+- **core memory**: facts in a ledger; a short block of them (the owner's corrections, then
+  the memories a scheduled job picks, each exactly as stored and dated) the assistant loads
+  every session, and a memory search in every `evidence_bundle` query.
 
 Everything runs locally on CPU. Nothing listens on the network.
 
@@ -72,9 +72,8 @@ flowchart LR
    later in bulk. A subject's current value and its past
    values follow from its accepted claims ordered by that date, whatever order they arrive in.
 7. `quoth ledger compile-core --publish` (and the sidecar, after each change) writes the core
-   block the plugin loads at session start: consent claims, never cut, then reviewed
-   corrections, then the claims the assistant's nightly job picked (`review_claims`
-   `core_pick`, accepted only from a scheduled job), within 4,800 characters. quoth never
+   block the plugin loads at session start: reviewed corrections, then the claims the
+   assistant's nightly job picked (`review_claims` `core_pick`, accepted only from a scheduled job), within 4,800 characters. quoth never
    rewrites a memory: the job only chooses ids. Every `evidence_bundle` query also returns the
    closest accepted memories, ungated.
 

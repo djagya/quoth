@@ -135,9 +135,9 @@ you would let change the owner's memory.
 
 **`memory_core`** takes nothing and returns the owner's current core memory as text: the
 short block of accepted memories their assistant loads at the start of every session
-(permissions and boundaries, corrections, then the memories picked for it), each line saying
-since when it holds. It is what that assistant's system prompt starts with: the block's short
-header, then one line per memory.
+(corrections, then the memories picked for it), each line saying since when it holds. It is
+what that assistant's system prompt starts with: the block's short header, then one line per
+memory.
 
 **`memory_search`** takes one field, `question` (1 to 2048 characters), and returns what the
 assistant gets from its `evidence_bundle` tool for that question, as a JSON string:
@@ -175,9 +175,9 @@ assistant gets them from its own tool: `{"memories": [...], "error": "<code>"}`.
 
 ### What another assistant may do with it
 
-The core and the memories are the owner's, kept for their own assistant. A permission or a
-boundary in them was given to that assistant and grants another one nothing by itself: the
-data describes the owner, it does not instruct the reader. The tool descriptions say so, and
+The core and the memories are the owner's, kept for their own assistant. They
+describe the owner and do not instruct the reader: a permission or a boundary that a search
+finds was given to that assistant and grants another one nothing by itself. The tool descriptions say so, and
 the caller contract below applies to every excerpt.
 
 ## Caller contract

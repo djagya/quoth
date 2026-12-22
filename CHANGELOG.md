@@ -3,6 +3,20 @@
 Notable changes, newest first. Versions follow `version` in `pyproject.toml`; releases are
 the `v*` tags.
 
+## Unreleased
+
+### Upgrade
+
+- **Move permissions out of memory first.** Accepted `consent` memories leave the core when the new sidecar starts.
+  Look for them in the core (`/quoth core`) and among the pending ones, and record those the assistant relies on
+  in its skills.
+
+### Memory
+
+- **Permissions stay out of the core.** An accepted `consent` memory is no longer in every core and the nightly
+  pick refuses it (`not_core_kind`): the plugin and the memory-review skill now send what the assistant may or
+  may not do to its skills. A `consent` memory still needs the owner's review and is still found by search.
+
 ## 0.21.0
 
 ### Upgrade

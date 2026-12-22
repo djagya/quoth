@@ -364,14 +364,17 @@ current claim that replaced them (`ledger.core.history`, `quoth.history`):
 
 The owner's `/quoth item N` still shows any claim's whole trail, past values or not.
 
-`compile-core` renders accepted current claims of the core kinds (episodes never), each
-exactly as stored and dated `(since YYYY-MM-DD)`, `(said on YYYY-MM-DD)` or `(noted on YYYY-MM-DD)` as recall shows it, by section (consent
+`compile-core` renders accepted current claims of the core kinds (episodes and consent never), each
+exactly as stored and dated `(since YYYY-MM-DD)`, `(said on YYYY-MM-DD)` or `(noted on YYYY-MM-DD)` as recall shows it, by section (corrections
 first), up to `budget × (1 − headroom)` characters (default 6000 × 0.8 = 4,800). In order:
 
-1. consent claims (permissions and boundaries), never cut, even past the limit;
-2. reviewed corrections;
-3. the claims a scheduled job picked, in pick order (below); before the first pick, the other
+1. reviewed corrections;
+2. the claims a scheduled job picked, in pick order (below); before the first pick, the other
    reviewed claims by (kind, id) instead.
+
+A permission or boundary for the assistant (`consent`) stays out: it belongs in the
+assistant's skills. A `consent` claim still waits for the owner's review and is still
+found by search.
 
 Picks are added one by one against the limit: a pick that does not fit is skipped
 (`dropped_ids`), and a later, shorter pick may still go in. A picked claim that the owner
@@ -389,7 +392,7 @@ nightly memory job), never by hand and never in a chat; quoth only renders what 
 `review_claims action=core_input` returns the job's input a page at a time (`offset`,
 `limit` up to 200): the accepted current core-kind claims that do not go in by themselves,
 `{id, kind, since, reviewed, text}` by (kind, id), with `total`, `room` (characters left after
-the header, consent and corrections), `stamp` (first page only; when accepted memory last changed: the newest
+the header and corrections), `stamp` (first page only; when accepted memory last changed: the newest
 ledger event other than a proposal, a suggestion, pending expiry or a pick) and the stored
 pick with its `at` and `seen` (a job skips when `stamp` is not after `picked.seen`).
 `action=core_pick` takes `ids` (best first, up to 200; more is `too_many_ids`) and the `stamp` the
