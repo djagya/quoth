@@ -10,6 +10,9 @@ the `v*` tags.
 - **Back up `ledger.db` first: migration 0007 is one way.** It clears the ends and successors stored on accepted
   memories, which are now read from the memory's subject. The current memories stay the same; a past value may show
   another end than before (a value corrected to an earlier one now ends the day it began).
+- **Stop the sidecar before `install-release.sh --activate`**, and run no `quoth ledger` command until the new one is
+  up: the first one upgrades `ledger.db`, and an old sidecar still running on it then fails each time it would replace
+  or end a memory.
 - **Move permissions out of memory first.** Accepted `consent` memories leave the core when the new sidecar starts.
   Look for them in the core (`/quoth core`) and among the pending ones, and record those the assistant relies on
   in its skills.
@@ -40,11 +43,12 @@ the `v*` tags.
 - **An edit is the owner's own text.** `edit` needs their "3: text" or "#12: text" and takes that text only; a
   bare "ok" or a quoted sentence no longer edits.
 - **More plain replies work.** "3: не курю" and "3: no sugar in coffee" are new texts, "да, всё верно" and "yes, all
-  correct" are assents, "да, но удали 2" drops 2, "отмени пожалуйста" undoes, "no, 3: new text" edits 3. A bare "no" or
-  an answer such as "3: не надо" still approves nothing, and refuses the whole reply.
+  correct" are assents, "да, но удали 2" drops 2, "отмени пожалуйста" undoes. An edit takes any words before it
+  ("да, но 3: …", "update 3: …", "no, 3: …") but a refusal or a drop. A bare "no" or an answer such as "3: не надо" or
+  "3: not relevant" still approves nothing, and refuses the whole reply.
 - **An auto-add never replaces a value the owner reviewed**: it waits (`reviewed_value`). One dated before that
   value is still added as its history.
-- **Credentials stay out.** A proposal whose text or quote holds a password, key, IBAN or card number is
+- **Credentials stay out.** A proposal, rewrite or edit whose text or quote holds a password, key, IBAN or card number is
   refused (`credential`), and `quoth ledger seed` leaves such rows out (`refused_credential`). Ordinary words after a
   label ("a password manager"), phone numbers and dates are not credentials.
 - **One source for when a memory held.** The core, recall, the review card, the past values and the memory page read

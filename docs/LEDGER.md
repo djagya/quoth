@@ -55,7 +55,10 @@ the day it was sent, and a date given as a day is that day everywhere. The revie
 no rollback): back up `ledger.db` before each deploy, with SQLite's backup API (`sqlite3 ledger.db
 ".backup ledger-<date>.db"`) or a file copy while quoth is stopped. Migration 7 clears the ends and successors
 earlier releases stored on accepted claims (an end the owner made by forgetting stays): the upgraded ledger has the
-same current values, and its past values show the ends their subject gives them (below). A ledger 0.19 left is also
+same current values, and its past values show the ends their subject gives them (below). It also drops
+`superseded_at`, so a sidecar of an earlier release still running on the file fails when it stores an end: stop it
+before the new release opens the ledger. A read-only reader refuses a ledger not upgraded yet ("ledger is older than
+this code"); `quoth ledger health` upgrades it. A ledger 0.19 left is also
 dated once: its claims by when they were proposed instead of accepted (an edit by its original), and the values of
 each instant filed in the order they stood, the current one last (`day_place`). SQLite's `user_version` marks that
 it ran. Subjects that links join keep one current value, so that can end values 0.19 kept current side by side.
@@ -191,9 +194,9 @@ and stay in the core. Health counts `unreviewed`.
 
 ## Write-time reconcile
 
-`propose` refuses a text or quote that holds a credential (`credential`: `quoth.redact`'s patterns, an IBAN
-included, where the value looks like a secret: a plain word after a label, as in "password manager", passes unless a
-":" or "=" gives it as the value, and digits count only as a card number, by its start, length and check digit), since nothing in the ledger is ever deleted; `seed` leaves
+`propose` refuses a text or quote that holds a credential, and `suggest` and `edit` such a rewrite (`credential`:
+`quoth.redact`'s patterns, an IBAN included, where the value looks like a secret: a plain word after a label, as in
+"password manager" or "the password is long", passes unless a ":" or "=" gives it as the value or it is quoted, and digits count only as a card number, by its start, length and check digit), since nothing in the ledger is ever deleted; `seed` leaves
 such rows out and counts them. Then it decides before inserting:
 
 | Decision | When |
@@ -236,15 +239,15 @@ grammar: "ok", "ok, drop 3 5", "3: new text", "skip", "stop", "undo".
 `forget`, `undo`) needs `approval_quote` from the owner's message that opened
 the current turn: the session's newest user row must be owner-authored (an injected row
 makes it fail), with no completed assistant reply after it. An old message a compaction put back as the
-newest row is not that: a completed reply or another user row stands between its first row and the rows the
-compaction wrote. And a message approves only what was recorded by the second it was sent: a decision on a
+newest row is not that: in some session that holds it, a completed reply or another user row stands between its first row there and the
+rows the compaction wrote. And a message approves only what was recorded by the second it was sent: a decision on a
 claim (or, for `apply`, a suggestion) recorded later is refused whole (`recorded_after_approval`), so the
 assistant cannot propose something and accept it on the same "ok". What that message must say:
 
 | Decision | The message must be |
 |---|---|
-| `apply`, `accept`, `reject` | the whole reply, parsing as the grammar: an assent word ("ok", "yes", "go ahead", "да, всё верно", 👍, …), optionally ", drop N …" ("but drop N" too), then any "N: text" edits. A negation anywhere outside an edit's text ("no", "not", "don't", "stop", "skip", …) approves nothing, except "no, 3: new text", which edits 3. `apply` and `accept` need the assent; `reject` needs "drop N" with no more ids than numbers; a reply of only "N: text" edits approves only edits |
-| `edit` | in the same grammar, with the owner's own "N: text" (item N of the round) or "#N: text" (memory N); the new text must be theirs (case, spacing and outer punctuation aside). "3: не курю" is a text; an answer ("3: no", "3: не надо", "3: ok") is not, and refuses the whole reply |
+| `apply`, `accept`, `reject` | the whole reply, parsing as the grammar: an assent word ("ok", "yes", "go ahead", "да, всё верно", 👍, …), optionally ", drop N …" ("but drop N" too), then any "N: text" edits. A negation anywhere outside an edit's text ("no", "not", "don't", "stop", "skip", …) approves nothing, except "no, 3: new text", which edits 3. An assent before an edit counts when only one or two words of the edit's own follow it ("да, но 3: …", "ok, please change 3: …"; "ok for 1, 3: …" approves the edit alone). `apply` and `accept` need the assent; `reject` needs "drop N" with no more ids than numbers; a reply of only "N: text" edits approves only edits |
+| `edit` | in the same grammar, with the owner's own "N: text" (item N of the round) or "#N: text" (memory N); the new text must be theirs (case, spacing and outer punctuation aside). Any words may stand before it ("update 3: …") but a refusal, or a word that drops, forgets or undoes. "3: не курю" is a text; an answer about the item ("3: no", "3: не надо", "3: not relevant", "3: later", "3: ok") is not, and refuses the whole reply. "8:30" is a time, never item 8 |
 | `undo` | an undo word alone ("undo", "отмени пожалуйста", …) |
 | `forget` | a quote of 8 to 500 characters from the message |
 

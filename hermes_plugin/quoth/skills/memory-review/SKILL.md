@@ -110,10 +110,11 @@ against this grammar: an assent ("ok", "yes", "да", "👍", "yes please",
 "да, всё верно", "go ahead", "ok all"), optionally
 ", drop <numbers>" ("да, но удали 2" too), then any "N: text" edits (one per
 line, or after ";"). A reply with "not", "no", "нет", "не", "отмена" or similar
-outside an edit's text approves nothing (only "no, 3: new text" still edits 3),
+outside an edit's text approves nothing (only "no, 3: new text" still edits 3;
+other words before an edit, "да, но 3: …" or "update 3: …", are fine),
 and each part approves only its own decision: the
 assent applies and accepts, "drop N" rejects those, "N: text" edits one memory to
-exactly that text ("3: не курю" is a new text; "3: no" is not). When a
+exactly that text ("3: не курю" is a new text; "3: no" or "3: not relevant" is not). When a
 call fails with `approval_quote_not_found` or `approval_not_for_action`
 ("ok but not 3", "drop 2" for an apply), apply nothing and ask them to say
 it in the grammar. `recorded_after_approval`: the memory, or its suggestion, was
