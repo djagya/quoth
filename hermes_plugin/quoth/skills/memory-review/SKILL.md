@@ -109,7 +109,7 @@ item number: it is the memory id 12 (section 4c). The sidecar checks the reply
 against this grammar: an assent ("ok", "yes", "да", "👍", "yes please",
 "да, всё верно", "go ahead", "ok all"), optionally
 ", drop <numbers>" ("да, но удали 2" too), then any "N: text" edits (one per
-line, or after ";" or ","). A reply with "not", "no", "нет", "не", "отмена" or similar
+line, or after ";", "," or a full stop). A reply with "not", "no", "нет", "не", "отмена" or similar
 outside an edit's text approves nothing (only "no, 3: new text" still edits 3),
 and each part approves only its own decision: the
 assent applies and accepts, "drop N" rejects those, "N: text" edits one memory to
@@ -120,7 +120,9 @@ The sidecar proves whose words they are and which item they name. **You judge wh
 they mean**: call `edit` only when the words after "N:" are a fact about the owner
 ("3: не курю"). When they are a remark about the item ("3: not relevant",
 "3: не надо", a question, "3: …, the rest is ok"), don't call `edit`: leave the item
-pending and ask.
+pending and ask. With an "ok" beside such a remark, apply the rest without that item;
+when the words also hold back other items ("3: tea, leave 4"), leave those out too.
+"#12: forget this one" is a forget, not an edit.
 
 When a call fails with `approval_quote_not_found` ("ok but not 3", "3: no"), the whole
 reply is refused: apply nothing and ask them to say it in the grammar.

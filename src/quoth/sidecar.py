@@ -61,7 +61,8 @@ import numpy as np
 from . import __version__, paths
 from .ledger import core as ledger
 from .ledger.authored import (StateDbVerifier, approval, find_authored, message_copies,
-                              message_time, owner_message, owner_messages, previous_authored, reply_key)
+                              message_time, owner_message, owner_messages, previous_authored, reply_key,
+                              says_to_drop)
 from .claim_index import ClaimIndex
 from .episodes import MAX_QUERY, _wait_quiet
 from .ledger import compile as core_compile
@@ -1570,15 +1571,15 @@ def _timed(fn, *args, **kwargs):
 def _reply_allows(reply: dict, action: str, ids: list[int], text: str | None) -> bool:
     """Whether the owner's review-grammar reply covers this decision: an assent approves apply and
     accept, "drop N…" rejects at most that many, "N: text" edits one memory to that text ("#N: text"
-    the memory N)."""
+    the memory N). A forget is not said by "drop N" or a new text, but may be said in the words after "N:"."""
     if action in ("apply", "accept"):
         return reply["assent"]
     if action == "reject":
         return bool(reply["drop"]) and len(ids) <= len(reply["drop"])
+    said = [words for n, words in reply["edits"].items() if isinstance(n, int) or n == f"#{ids[0]}"]
     if action == "edit":
-        return any((isinstance(n, int) or n == f"#{ids[0]}") and reply_key(said) == reply_key(text or "")
-                   for n, said in reply["edits"].items())
-    return not (reply["edits"] or reply["drop"])  # forget: not by a review reply
+        return any(reply_key(words) == reply_key(text or "") for words in said)
+    return not reply["drop"] and (not reply["edits"] or any(map(says_to_drop, said)))
 
 
 def _clusters(ids, sims, known: dict, status: dict, min_score: float) -> list[dict]:

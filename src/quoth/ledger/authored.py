@@ -543,11 +543,11 @@ _EDGE_RE = re.compile(r"^[\W_]+|[\W_]+$")
 # "3: text" names item 3 of the round, "#12: text" the memory with id 12; "8:30" is a time.
 _ITEM = r"(\d{1,3}|#\d+)\s*:(?!\d\d)"
 _EDIT_START_RE = re.compile(r"(?:^|[\s,;])" + _ITEM)
-_EDIT_SPLIT_RE = re.compile(r"[,;\n]+\s*(?:" + _AND + r"\s+)?(?=" + _ITEM.replace("(", "(?:", 1) + ")")
+_EDIT_SPLIT_RE = re.compile(r"(?:[,;\n]+|(?<=[.!?])\s)\s*(?:" + _AND + r"\s+)?(?=" + _ITEM.replace("(", "(?:", 1) + ")")
 _EDIT_RE = re.compile(_ITEM + r"\s*(\S.*)", re.S)
 _CLAUSE_RE = re.compile(r"[,;:.!?\n\u2013\u2014]|\s-\s")
 _CORRECTS_RE = re.compile(r"^\W*(?:no|nope|nah|нет)\b")
-_TRAILING_AND_RE = re.compile(r"(?<!\ball\s)" + _AND + r"[\s,]*$")  # "all but 3" leaves 3 out
+_TRAILING_AND_RE = re.compile(r"(?<!\ball\s)(?<!\bвсе\s)(?<!\bвсё\s)" + _AND + r"[\s,]*$")  # "all but 3" leaves 3 out
 _NUMS = r"\d{1,3}(?:\s*(?:,|and|и)?\s*\d{1,3})*"
 _DROP = r"(?:" + _AND + r"\s+)?(?:" + "|".join(DROP_WORDS) + r")\s+"
 _DROP_RE = re.compile(r"(?:^|[\s,;:.!])" + _DROP + "(" + _NUMS + r")[\s.!,;]*$")
@@ -598,7 +598,7 @@ def _negated(text: str) -> bool:
 def parse_review_reply(message: str) -> dict | None:
     """the owner's reply to a review round, or None when it is not the grammar.
 
-    `ok` / `ok, drop 3 5` / `3: new text` / `#12: new text` (edits last, one per line or after `;` or `,`), or a
+    `ok` / `ok, drop 3 5` / `3: new text` / `#12: new text` (edits last, parted by a line, `;`, `,` or a full stop), or a
     combination; `edits` is {3: text, "#12": text}. This proves whose words they are and which item they name; the
     assistant judges what they mean ("3: not relevant" parses as an edit). So the defaults are opposite: assent and
     drop reach items the owner did not type, and any word outside their closed list refuses them; the text of an edit
@@ -644,6 +644,11 @@ def _not_an_edit(text: str) -> bool:
     a clause of them that refuses or drops ("…; drop 4", "…, not 4", "no, leave it")."""
     return (not reply_key(text) or bool(_review_only(text))
             or any(_negation(w) or w in _OFF_WORDS for c in _CLAUSE_RE.split(text) for w in _review_only(c)))
+
+
+def says_to_drop(text: str) -> bool:
+    """Whether an edit's text holds a word that drops, forgets or undoes ("#12: forget this one")."""
+    return not _OFF_WORDS.isdisjoint(_words(text))
 
 
 def _refusal(message: str) -> bool:

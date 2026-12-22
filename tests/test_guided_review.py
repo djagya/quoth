@@ -359,13 +359,15 @@ def test_undo_batch_reverts_accept_reject_and_edit_as_events(ledger):
                    "ok for 1 and 2,", "ok first one,", "ok, change", "ок, только", "да, но, пожалуйста, исправь", "no, ok,",
                    "ok, question about", "да, вопрос по", "ok, except", "да, кроме", "ок, удалить", "давай обсудим",
                    "давай уберём", "ok, hold on", "sure about", "ok only", "ok unless", "ok if", "yes maybe",
-                   "ok, all but", "ok, all  but")),
+                   "ok, all but", "ok, all  but", "да, все но", "ок, всё но")),
     ("Correct #3: Lives in Vienna", {"assent": False, "drop": [], "edits": {"#3": "Lives in Vienna"}}),
     *((f"{lead} 3: Lives in Brask", None) for lead in (
         "forget", "delete", "ok, drop", "undo", "отмени", "wait,", "no, stop,", "no, drop 2,", "ok but not",
         "ok, drop 2, or", "ok drop 2 instead of")),
     *((reply, {"assent": False, "drop": [], "edits": {3: "Lives in Vienna", 4: "Works at Grove"}})
       for reply in ("3: Lives in Vienna, 4: Works at Grove", "3: Lives in Vienna, and 4: Works at Grove")),
+    ("3: Lives in Vienna. 4: Works at Grove. Drives at 8. 8:30 on Mondays",
+     {"assent": False, "drop": [], "edits": {3: "Lives in Vienna.", 4: "Works at Grove. Drives at 8. 8:30 on Mondays"}}),
     # A text may open with a word that is an answer when it stands alone, and may hold a time.
     *((f"{item}: {text}", {"assent": False, "drop": [], "edits": {key: text}}) for item, key in (("3", 3), ("#3", "#3"))
       for text in ("Later this year moves to Vienna", "Stop suggesting trips to Vienna", "Wakes at 7; 8:30 on weekends",
@@ -1035,6 +1037,23 @@ def test_an_edit_takes_only_the_owners_own_text(provider, served, state_db):
     assert edit(a, reply, "Likes coffee.")["error"] == "approval_not_for_action"  # said of memory b
     assert edit(a, reply, "Чай.")["results"][0]["text"] == "Чай."
     assert edit(b, reply, "Likes coffee.")["results"][0]["text"] == "Likes coffee."
+
+
+@pytest.mark.parametrize("reply, allowed", [
+    ("#1: forget this one", True), ("1: forget this one", True), ("#1: удали это воспоминание", True),
+    ("#1: this is wrong, delete it from memory", True), ("Two things. 1: forget that I smoke. 2: Likes tea.", True),
+    ("#9: forget this one", False), ("1: Lives in Vienna", False), ("ok, drop 1", False),
+])
+def test_a_forget_may_be_said_after_the_items_number(provider, served, state_db, reply, allowed):
+    app, _ = served
+    with app.lock:
+        kept = core.propose(app.conn, text="Smokes.", kind="taste", origin="assistant_proposal",
+                            proposer="assistant")["claim"]["id"]
+        core.accept(app.conn, kept)
+    assert kept == 1
+    say(state_db, reply)
+    out = _call(provider, "review_claims", action="forget", id=kept, reason="asked", approval_quote=reply)
+    assert ("results" in out) if allowed else out["error"] == "approval_not_for_action"
 
 
 def test_a_refused_reply_applies_none_of_its_parts(provider, served, state_db):
