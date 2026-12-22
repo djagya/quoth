@@ -62,7 +62,7 @@ carries their exact words.
 4. **Second look at every `accept`** (required; the first pass lets through
    about half of what fails the bar). Page `action=queue suggested=true` and
    take each claim whose suggestion is `accept`. Ask of its `text`, one by one:
-   - Is it about the owner, not about you, a tool or a setup?
+   - Is it about the owner, not about you, what you may do, a tool or a setup?
    - Will it still be true in a few months, not a task or project status?
    - Would the owner want it said in every new conversation?
    A single "no", or a "maybe", re-suggests it: `covered` (with the locator)

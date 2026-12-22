@@ -1218,7 +1218,7 @@ def test_a_memory_page_search_leaves_the_plugin_version_alone(served, provider):
 
 
 def _log_lines(log, n):
-    """The log's only n lines, waiting for them: the sidecar writes each just after its reply."""
+    """The log's next n lines, and no more, waiting for them: the sidecar writes each just after its reply."""
     lines = [log.get(timeout=10) for _ in range(n)]
     assert log.empty() and {line["type"] for line in lines} == {"tool"}
     return lines
@@ -1229,9 +1229,11 @@ def test_each_memory_tool_call_writes_one_outcome_line(served, provider):
     log = queue.Queue()
     app.prefetch_log = types.SimpleNamespace(write=log.put, close=lambda: None)
     added = _call(provider, "propose_claim", text="Alex likes sorrel soup.", kind="taste", reason="said so")
+    lines = _log_lines(log, 1)  # read after each call: two late lines could swap
     _call(provider, "review_claims", action="accept", ids=[added["claim"]["id"]], approval_quote="yes")
+    lines += _log_lines(log, 1)
     _call(provider, "review_claims", action="summary")
-    lines = _log_lines(log, 3)
+    lines += _log_lines(log, 1)
     assert [(r["tool"], r["action"], r["outcome"]) for r in lines] == [
         ("propose_claim", None, "add"), ("review_claims", "accept", "approval_quote_not_found"),
         ("review_claims", "summary", "ok")]
