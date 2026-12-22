@@ -1109,10 +1109,11 @@ class Quoth:
         else:
             locator = self._approval(session_id, _opt_str(body, "approval_quote"), action, ids, text)
         if action == "undo":
-            # Undo what the owner's message right before this "undo" decided, nothing older; a
-            # tap's undo names the earlier tap of the same card.
-            target = target if tap is not None else previous_authored(self.state_db, locator)
+            # Undo what the owner's message right before this "undo" decided, nothing older: one they took back
+            # (Hermes's /undo) counts when it decided something. A tap's undo names the earlier tap of the same card.
+            before = [target] if tap is not None else previous_authored(self.state_db, locator)
             with self.lock:
+                target = next((sent for sent in before if ledger.batch_decisions(self.conn, sent)), None)
                 out = ledger.undo_batch(self.conn, target, via=locator) if target else None
             if out is None:
                 raise SidecarError("nothing_to_undo")

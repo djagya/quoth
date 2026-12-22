@@ -499,8 +499,8 @@ def test_turn_approval_rules(state_db):
     assert turn_approval(state_db, "tg1", "forget that I live in Brindle", "free") == long
     assert turn_approval(state_db, "tg1", "forget that I live in Brindle", "review") is None
     assert turn_approval(state_db, "other", "forget that I live in Brindle", "free") is None
-    assert previous_authored(state_db, say(state_db, "undo")) == long
-    assert previous_authored(state_db.parent / "missing" / "state.db", long) is None  # refuses cleanly
+    assert previous_authored(state_db, say(state_db, "undo")) == [long]
+    assert previous_authored(state_db.parent / "missing" / "state.db", long) == []  # refuses cleanly
 
 
 def test_approval_bypasses_are_refused(provider, served, state_db):
@@ -1324,9 +1324,49 @@ def test_undo_in_a_branch_reaches_the_ok_given_before_it(provider, served, state
                       (time.time() + 90,)).lastrowid
     db.commit()
     db.close()
-    target = previous_authored(state_db, f"hermes:B:{undo}")
+    [target] = previous_authored(state_db, f"hermes:B:{undo}")
     with app.lock:
         assert core.undo_batch(app.conn, target)["results"][0]["id"] == a
+
+
+@pytest.mark.parametrize("compactions", [0, 1, 2])
+def test_an_ok_taken_back_after_compactions_is_not_shown(state_db, compactions):
+    # Hermes's /undo hides the newest copy and what follows, and leaves the summary: here with "ok" inside a word of it.
+    decided = say(state_db, "ok, drop 1")
+    assistant_replies(state_db)
+    taken_back = say(state_db, "ok")
+    for _ in range(compactions):
+        hermes_archive(state_db, "ok")
+        assert _turn_message(state_db, "tg1")[1] == "ok"
+    db = sqlite3.connect(state_db)
+    db.execute("UPDATE messages SET active = 0 WHERE id >= (SELECT max(id) FROM messages WHERE content = 'ok')")
+    db.execute("INSERT INTO messages(session_id, role, content, timestamp, active) VALUES ('tg1', 'user', ?, ?, 1)",
+               ("[CONTEXT COMPACTION — REFERENCE ONLY] We looked at tea.\n" + SUMMARY_END, time.time() + 60))
+    db.commit()
+    db.close()
+    assert _turn_message(state_db, "tg1") is None
+    assert previous_authored(state_db, say(state_db, "undo")) == [taken_back, decided]
+
+
+@pytest.mark.parametrize("taken_back", ["What else do you know?", "undo", "ok, drop 2"])
+def test_undo_passes_over_a_message_the_owner_took_back_unless_it_decided(provider, served, state_db, taken_back):
+    app, _ = served
+    with app.lock:
+        ids = _seed(app.conn, "Claim A.", "Claim B.")
+    say(state_db, "ok, drop 1")
+    assert _call(provider, "review_claims", action="reject", ids=[ids[0]], approval_quote="ok, drop 1")["results"]
+    assistant_replies(state_db)
+    hidden = say(state_db, taken_back).rsplit(":", 1)[1]
+    if taken_back == "ok, drop 2":
+        assert _call(provider, "review_claims", action="reject", ids=[ids[1]], approval_quote=taken_back)["results"]
+    assistant_replies(state_db)
+    db = sqlite3.connect(state_db)
+    db.execute("UPDATE messages SET active = 0 WHERE id >= ?", (hidden,))  # Hermes's /undo hides the exchange
+    db.commit()
+    db.close()
+    say(state_db, "undo")
+    out = _call(provider, "review_claims", action="undo", approval_quote="undo")
+    assert [r["id"] for r in out["results"]] == [ids[taken_back == "ok, drop 2"]]
 
 
 def test_a_photo_with_a_caption_holds_when_the_todo_list_joins_it(state_db):
@@ -1347,6 +1387,8 @@ def test_a_message_the_owner_took_back_approves_nothing(state_db):
     row = say(state_db, "ok").rsplit(":", 1)[1]
     assert _turn_message(state_db, "tg1")
     db = sqlite3.connect(state_db)
+    db.execute("INSERT INTO messages(session_id, role, content, timestamp, active) VALUES ('tg1', 'user', ?, 9e9, 1)",
+               ("[CONTEXT COMPACTION — REFERENCE ONLY] We looked at tea.\n" + SUMMARY_END,))  # "ok" in a word of it
     db.execute("UPDATE messages SET active = 0 WHERE id = ?", (row,))  # Hermes's /undo hides the row
     db.commit()
     db.close()

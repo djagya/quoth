@@ -63,6 +63,8 @@ def redact(text: str) -> tuple[str, int]:
 _LABELLED = re.compile(r"(?i)(?:\b(password|passwd|pwd|парол[ьи])|(?:api|secret|access|auth|private)[-_ ]?"
                        r"(?:key|token|password|pwd|secret))(?:['\u2019]?s)?\b"
                        r"(?:\s+(?:is|was|это|был|[-\u2013\u2014])(?=[\s:=]))?(\s*[:=]\s*|\s+)((?(1)\S{4,}|\S{8,}))")
+# A password in a link, whatever its signs, and a private key's first line.
+_IN_LINK_OR_KEY = re.compile(r"(?i)\b[a-z][a-z0-9+.\-]{1,15}://[^\s/:@]*:[^\s/]+@|-----BEGIN [A-Z ]{0,30}PRIVATE KEY")
 _PLAIN = re.compile(r"[^\w\"'\u201c\u201e\u00ab`]*[^\W\d_]+(?:[-'\u2019/][^\W\d_]+)*\W*")
 _MIXED_CASE = re.compile(r"[a-zа-яё][A-ZА-ЯЁ]")
 _DIGIT_RUN = re.compile(r"[+\d -]+")
@@ -73,7 +75,8 @@ def holds_secret(text: str) -> bool:
     """`text` holds a credential the ledger must refuse. Chat text is masked on any match of the list above
     (`redact`); here a word after a label must look like a value (`_LABELLED`), and a long number is a card only
     when it has a card's start, length and check digit (a phone number or two dates have not)."""
-    if any(m[2].strip() or not _PLAIN.fullmatch(m[3]) or _MIXED_CASE.search(m[3]) for m in _LABELLED.finditer(text)):
+    if _IN_LINK_OR_KEY.search(text) or any(m[2].strip() or not _PLAIN.fullmatch(m[3]) or _MIXED_CASE.search(m[3])
+                                           for m in _LABELLED.finditer(text)):
         return True
     read = 0  # a run of digits is read once, from the first match in it
     for label, pat in _REDACTIONS:

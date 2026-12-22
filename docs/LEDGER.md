@@ -266,7 +266,8 @@ carries the message into a new one, and it can keep copies. For a memory's sourc
 words (`authored.message_copies`, hidden rows included: a copy only names the message, it grants nothing). Every row of a
 message counts as one: a proposal's source (`has_history`, `same_source`) and `cited_by`. Nothing is stored for this, so a
 claim citing any copy keeps its links. A decision is recorded under the approving message's first row, and its cap counts there. `undo` reaches the
-message sent right before it in the chat, also across a Hermes `/branch` or `/new`, by its first copy. The todo list Hermes appends to a message at a
+message sent right before it in the chat, also across a Hermes `/branch` or `/new`, by its first copy. A message
+taken back with Hermes's `/undo` is passed over unless it decided something. The todo list Hermes appends to a message at a
 compaction is cut: it is not the owner's words. `owner_messages` lists a message once, by the lowest id among its visible
 rows.
 

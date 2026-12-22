@@ -94,3 +94,12 @@ def test_a_long_run_of_digit_groups_is_checked_in_linear_work(group):
     ("1 " * 40 + "4111 1111 1111 1111", True), ("1111 4111 1111 1111 1112", False), ("+4111 1111 1111 1111", False)])
 def test_a_card_number_is_found_between_other_digits(text, found):
     assert holds_secret(text) is found
+
+
+@pytest.mark.parametrize("text, found", [
+    ("postgres://user:super!secret@db.example.com/prod", True), ("redis://:p#ss$w0rd@cache:6379", True),
+    ("-----BEGIN OPENSSH PRIVATE KEY-----", True), ("-----BEGIN PUBLIC KEY-----", False),
+    ("Runs http://localhost:8080/ and writes to a@b.example", False), ("Reads https://social.example/@ari:notes", False),
+    ("Joined https://example.com:8443 as @ari", False)])
+def test_a_password_in_a_link_and_a_private_key_are_found(text, found):
+    assert holds_secret(text) is found
