@@ -57,7 +57,7 @@ jobs:
           uv venv --python 3.13 "$RUNNER_TEMP/wheel-env"
           uv pip sync --require-hashes --python "$RUNNER_TEMP/wheel-env/bin/python" dist/*-requirements.txt
           uv pip install --no-deps --python "$RUNNER_TEMP/wheel-env/bin/python" dist/*.whl
-      - name: Exercise installed wheel, portable bundles, MCP and synthetic golden set
+      - name: Exercise installed wheel, CLI, MCP and synthetic golden set
         run: '"$RUNNER_TEMP/wheel-env/bin/python" scripts/ci_smoke.py --require-wheel --output artifacts/smoke.json'
       - name: Bind packages to exact source and checksums
         env:

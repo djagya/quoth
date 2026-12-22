@@ -47,7 +47,7 @@ A release that changes the evidence schema cannot open older snapshots at all, s
    new one, then `quoth eval compare old.json new.json`.
    A fresh snapshot has no version history, so a gold path that names a note renamed before
    the rebuild no longer resolves (`gold_drift.stale` in the new receipt). Update such paths
-   in the gate's and the private runner's sets, or the nightly gate fails with
+   in the suite's sets, or the nightly gate fails with
    `gold_drift_excessive`.
 3. Point the serving pointer at the new snapshot (an atomic symlink replace) and restart the
    sidecar on the new release before the next `refresh-nightly` run. Keep the old snapshot and
@@ -90,7 +90,7 @@ under a built-in exclusion is `invalid`.
 
 **Rollback re-exposes excluded material.** An older snapshot still holds whatever it held
 when it was built. Pointing serving back at it brings back notes you have since excluded;
-delete older snapshots (and bundles made from them) that hold such notes.
+delete older snapshots that hold such notes.
 
 Changing `.quothignore` (adding, editing or removing it) makes the snapshot `stale`
 (`ignore_rules_changed`), even when no indexed note changes; the successor records the new
@@ -118,8 +118,7 @@ match on the path's tail (`[[Note]]`, `[[Sub/Note]]`). Several matches give `amb
 target that is an excluded note gives `excluded`, and its path is never stored (excluded
 notes still take part in matching, so a link to one never resolves to another note of the
 same name). Every current link is resolved again on each build, so links follow notes as
-they are added, renamed or removed. In a scoped bundle, a link to a note outside the scope
-becomes `excluded` too.
+they are added, renamed or removed.
 
 ### Facts for "changed since indexing"
 
@@ -259,9 +258,6 @@ until the pointer is fixed. Requests never validate. See
 quoth refresh-nightly --pointer "$QUOTH_HOME/staging/serving.db" --vault /abs/vault \
   --staging "$QUOTH_HOME/staging" --receipts "$QUOTH_HOME/refresh/receipts" \
   --suite /private/suite.json
-# legacy gate (deprecated runner):
-#   ... --gate-set /private/gate.evalset.jsonl --private-runner /private/runner.py \
-#       [--quality-set /private/quality.evalset.jsonl]
 ```
 
 | Flag | Default | Meaning |
@@ -270,11 +266,8 @@ quoth refresh-nightly --pointer "$QUOTH_HOME/staging/serving.db" --vault /abs/va
 | `--vault DIR` | required | the vault |
 | `--staging DIR` | required | where successors and their checkpoints are built |
 | `--receipts DIR` | required | run receipts (directory 0700, files 0600) |
-| `--suite SUITE` | – | the eval suite the gate scores both snapshots on ([EVAL.md](EVAL.md#the-nightly-suite-gate)); replaces the three legacy flags below and cannot be combined with them |
-| `--suite-fixture NAME` | `private` | the fixture the suite must declare (only with `--suite`) |
-| `--gate-set SET` | legacy, required without `--suite` | eval set the legacy gate scores both snapshots on; write it against your own vault and keep it private |
-| `--private-runner PATH` | legacy, required without `--suite` | the private gate scorer (below); deprecated |
-| `--quality-set SET` | off | legacy: eval set for the daily serving-quality block |
+| `--suite SUITE` | required | the eval suite the gate scores both snapshots on ([EVAL.md](EVAL.md#the-nightly-suite-gate)) |
+| `--suite-fixture NAME` | `private` | the fixture the suite must declare |
 | `--deadline-seconds S` | 3000 | internal wall-clock budget (> 0, ≤ 3000) |
 | `--heartbeat PATH` | `<receipts>/../heartbeat.json` | heartbeat written after every run |
 | `--allow-index-contract-rebase` | off | one operator-run build across a declared rebase |
@@ -298,8 +291,8 @@ A run:
    answered with nothing), never with the error's text;
 7. after a successful check, deletes older frozen `nightly-*` outputs in staging, keeping the
    current, the previous and the last held candidate;
-8. records the day's serving quality (legacy gate), writes the receipt and the heartbeat;
-   with `--suite`, keeps the newest 14 suite-run directories under `<receipts>/suite-runs/`.
+8. writes the receipt and the heartbeat, and keeps the newest 14 suite-run directories under
+   `<receipts>/suite-runs/`.
 
 | Outcome | Meaning | Prints | Exit |
 |---|---|---|---|
@@ -315,46 +308,18 @@ contains questions, note paths or text.
 
 ### The gate
 
-With `--suite`, the gate compares the two snapshots set by set on the suite, with the same
-two modes below (content mode floors each tolerance drop at 0.03 and excuses lost gold the
-same way); see [EVAL.md](EVAL.md#the-nightly-suite-gate) for its roles, reasons and receipt.
-
-The legacy gate compares the successor with the serving snapshot on two datasets:
-`synthetic` (the `--gate-set`) and `private` (the runner's set). It runs in one of two
+The gate compares the successor with the serving snapshot set by set on the suite
+([EVAL.md](EVAL.md#the-nightly-suite-gate): roles, reasons and receipt). It runs in one of two
 modes, recorded as `gate_mode`:
 
 | Mode | When | Rule |
 |---|---|---|
-| `content` | both manifests carry identical index-code digests (or differ only in the rebase files under `--allow-index-contract-rebase`): only vault content changed | private hit@10, private MRR@10 and synthetic recall@10 may each drop by up to 0.03; an item that loses all its gold is excused only when a gold note was changed (`gold_note_changed`) or deleted (`gold_note_removed`) by this refresh |
-| `code` | anything else | no private hit@10 or MRR@10 drop, synthetic recall@10 drop at most 0.01, no item may lose all its gold |
+| `content` | both manifests carry identical index-code digests (or differ only in the rebase files under `--allow-index-contract-rebase`): only vault content changed | every tolerance `max_drop` is at least 0.03 (`CONTENT_TOLERANCE` in `nightly.py`); a row that loses its gold is excused only when a gold note was changed (`gold_note_changed`) or deleted (`gold_note_removed`) by this refresh |
+| `code` | anything else | each tolerance applies as written; no gold is excused |
 
 A pure rename is not a content change: gold drift follows it, so a loss there still blocks.
-Receipts list `lost_gold_ids` and `excused_lost_gold` (`{id, reason}`) per dataset; gold paths
-are used in memory only. The thresholds are `GATE`, `CONTENT_TOLERANCE` and `CONTENT_GATE` in
-`nightly.py`. Scoring details: [EVAL.md](EVAL.md#the-nightly-gate-and-daily-quality).
-
-### The private gate runner
-
-Deprecated: convert its set with `quoth eval convert --from private-v2` and gate with
-`--suite` instead ([EVAL.md](EVAL.md#the-nightly-suite-gate)); the suite gate executes no
-Python file. Runs that still pass it record `deprecated: ["private_runner"]` in the receipt
-and, at a terminal only, print a note on stderr.
-
-`--private-runner PATH` names a Python file that is executed (never imported, so no
-`__pycache__` is written beside it). It must define:
-
-```python
-def validate(rows):            # raise if the private rows are not what you expect
-    ...
-
-def metrics(hits_top5, hits_top10, expected_paths):
-    # hits: evidence hits (dicts with "path"); expected_paths: a set of note paths
-    return {"hit@10": 0 or 1, "mrr@10": float}
-```
-
-Its rows are read from `real-questions-v2.jsonl` in the same directory: JSONL with `id`,
-`question` and `expected_paths` (and optional `kind`). Rows without expected paths, or of
-kind `adversarial`/`unanswerable`, are not scored.
+Receipts list `lost_gold_ids` and `excused_lost_gold` (`{id, reason}`) per set; gold paths are
+used in memory only.
 
 ### Heartbeat: `quoth heartbeat`
 
@@ -380,17 +345,6 @@ Fields: `status` (`green` or `red`), `reasons`, `checked_at`, `fresh_as_of` (the
 
 A monitor should alarm on `status != "green"` and on the heartbeat file itself being old;
 `quoth health` does both (see [the README](../README.md#health)).
-
-### Daily serving quality
-
-The first run per served snapshot per UTC day also scores the served snapshot (the private
-set, the gate set and, with `--quality-set`, the `golden_v3` block: hit@5, hit@10, MRR@10,
-recall@10, the abstain rows' non-empty count, latency p50/p95). Later runs that day reuse the
-result while the code, inputs and vault inventory are unchanged (`cached`). A quality failure
-is recorded as unavailable; it never changes the switch decision. The block lives in the
-nightly receipt under `serving_quality` (`quoth-serving-quality/v1`). With `--suite` there
-is no daily run: the suite's quality sets are reported with the gate on build days, and
-`serving_quality` is `{"status": "not_measured", "reason": "suite_gate"}`.
 
 ### Limits
 

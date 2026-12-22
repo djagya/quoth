@@ -162,7 +162,7 @@ flowchart LR
 | Layer | What it does |
 |---|---|
 | **Evidence engine** | Incremental, idempotent ingest by path and SHA-256. Heading-aware chunks with line locators. Dense top-k with bounded excerpts. |
-| **Snapshots and bundles** | Immutable snapshots with a manifest, freshness checks, and portable full or scoped bundles. A nightly job builds a successor and switches only when it passes a quality gate. |
+| **Snapshots and bundles** | Immutable snapshots with a manifest and freshness checks. A nightly job builds a successor and switches only when it passes a quality gate. |
 | **Core-memory ledger** | Typed claims with origin and authority, quote-verified against chat history, reviewed by the owner, compiled into a short always-loaded core block. |
 | **Sidecar and Hermes plugin** | One local process owns the model and the stores; a stdlib plugin talks to it over a Unix socket for the core block, recall, review tools and episode search. Other assistants read the same memory through two read-only MCP tools on that socket. |
 | **Memory page** | A private, read-only web page over your memory: overview (health and nightly jobs), review, memories, core, and an Ask box that shows what the assistant gets for a question. Runs behind Cloudflare Access, or on loopback for development. |
@@ -225,7 +225,6 @@ status tokens only.
 | [`docs/HERMES.md`](docs/HERMES.md) | Hermes plugin, sidecar HTTP API, episode lanes, the memory page |
 | [`docs/LEDGER.md`](docs/LEDGER.md) | Core-memory ledger: origins, reconcile, guided review, core compile |
 | [`docs/FRESHNESS.md`](docs/FRESHNESS.md) | Snapshots, freshness, successors, the nightly refresh and heartbeat |
-| [`docs/BUNDLES.md`](docs/BUNDLES.md) | Portable full and scoped snapshot bundles |
 | [`docs/EVAL.md`](docs/EVAL.md) | Eval set v1, the prefetch harness, relevance gate, reranker, online measurement |
 | [`docs/CI.md`](docs/CI.md) | Verification and release delivery |
 | [`deploy/README.md`](deploy/README.md) | Installing a release next to Hermes, templates, rollback |
@@ -244,9 +243,8 @@ status tokens only.
 - `src/quoth/mcp_server.py`: the read-only stdio MCP server.
 - `src/quoth/refresh.py`, `freshness.py`, `serving.py`: snapshot build, freshness, pointer
   admission.
-- `src/quoth/bundle.py`: portable full and scoped bundles.
-- `src/quoth/nightly.py`, `quality.py`, `heartbeat.py`, `gold_drift.py`: the nightly
-  refresh, its gate, daily quality and heartbeat.
+- `src/quoth/nightly.py`, `heartbeat.py`, `gold_drift.py`: the nightly refresh, its gate and
+  heartbeat.
 - `src/quoth/ledger/`: the core-memory ledger, its review rules and migrations.
 - `src/quoth/episodes.py`: the assistant and owner episode lanes.
 - `src/quoth/sidecar.py`, `recall_defaults.py`, `relevance.py`, `rerank.py`, `claim_index.py`,
