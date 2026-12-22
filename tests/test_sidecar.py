@@ -1204,13 +1204,15 @@ def test_a_plugin_that_sends_no_version_is_recorded_as_unknown(served, provider)
 
 
 def test_a_memory_page_search_leaves_the_plugin_version_alone(served, provider):
-    """The page and evals post to /v1/prefetch too, under their own names: an owner's search
-    must not make health tell the owner to reinstall the plugin."""
+    """The page and evals name themselves on every call: an owner's search must not make
+    health tell the owner to reinstall the plugin."""
     from quoth.control.memory import MemoryViews
 
     app, _ = served
     provider.system_prompt_block()
-    MemoryViews(sidecar_socket=provider._client.socket_path).recall({"text": "tea"})
+    # The page's one connector, on a route where a nameless caller counts as an old plugin.
+    MemoryViews(sidecar_socket=provider._client.socket_path)._sidecar(
+        "POST", "/v1/prefetch", {"query": "tea", "dry_run": True})
     assert app.health()["plugin_version"] == quoth.__version__
 
 

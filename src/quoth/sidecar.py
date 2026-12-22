@@ -1352,9 +1352,41 @@ class Quoth:
         if self.ledger_path is None:
             raise SidecarError("ledger_unavailable", 503)
         try:
-            return {"view": views.ledger_view(body)}
+            view = views.ledger_view(body)
         except MemoryViewError as exc:
             raise SidecarError(exc.code, exc.status) from None
+        if body.get("view") == "claim" and self.prefetch_log is not None:
+            lookup = self._last_lookup(view["claim"]["id"])
+            if lookup is not None:
+                view["lookup"] = lookup
+        return {"view": view}
+
+    def _last_lookup(self, claim_id: int) -> dict | None:
+        """When a memory search last returned this memory, from the prefetch log's `tool` records: `at` is
+        None when none of the days the log keeps has one. None when the log cannot be read."""
+        from .prefetch_log import file_day
+        days = self.prefetch_log.days
+        since = datetime.now(timezone.utc).date() - timedelta(days=days)
+        try:
+            files = sorted((day, path) for path in self.prefetch_log.dir.iterdir()
+                           if (day := file_day(path.name)) is not None and day >= since)
+            for _, path in reversed(files):  # newest day first; lines are in time order
+                at = None
+                with path.open("rb") as lines:
+                    for line in lines:
+                        if b'"memories"' not in line:
+                            continue
+                        try:
+                            record = json.loads(line)
+                        except ValueError:
+                            continue  # a line cut off mid-write
+                        if record.get("type") == "tool" and claim_id in record.get("memories", []):
+                            at = record.get("ts")
+                if at:
+                    return {"at": at, "days": days}
+        except OSError:
+            return None
+        return {"at": None, "days": days}
 
     def close(self) -> None:
         if self.prefetch_log is not None:

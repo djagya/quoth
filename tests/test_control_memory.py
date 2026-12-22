@@ -1,6 +1,7 @@
 """Read-only memory views of the control sidecar: synthetic ledger, receipts and sidecar only."""
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 import hashlib
 import io
 import json
@@ -15,12 +16,13 @@ import time
 import pytest
 
 from conftest import AccessTeam
-from quoth import sidecar
+from quoth import __version__, sidecar
 from quoth.control.api import PREFIX, ControlApp
 from quoth.control.memory import MemoryViews, connect_ro
 from quoth.episodes import Episodes
 from quoth.ledger import core as ledger
 from quoth.ledger.compile import publish_core
+from quoth.prefetch_log import PrefetchLog
 
 SENTINEL = "PRIVATE_SENTINEL_NOTE_TEXT"
 
@@ -98,15 +100,13 @@ def control(tmp_path, ledger_db):
     receipts = tmp_path / "nightly" / "receipts"
     receipts.mkdir(parents=True)
     memory = MemoryViews(ledger_path=path, core_dir=core_dir, nightly_receipts=receipts)
-    # The lab snapshot is missing on purpose: memory views must not depend on it.
-    app = ControlApp(tmp_path / "missing.db", "missing", "0" * 64, access=AccessTeam.verifier(), memory=memory)
-    assert not app.ready
+    app = ControlApp(access=AccessTeam.verifier(), memory=memory)
     return app, ids, receipts
 
 
 ROUTES = [("POST", "/memory/claims", {}), ("GET", "/memory/claims/1", None), ("GET", "/memory/queue", None),
           ("GET", "/memory/core", None), ("GET", "/memory/core/versions/1", None),
-          ("POST", "/memory/recall", {"text": "kayak"}), ("POST", "/memory/episodes", {"query": "kayak"}),
+          ("POST", "/memory/ask", {"text": "kayak"}), ("POST", "/memory/episodes", {"query": "kayak"}),
           ("GET", "/memory/sidecar", None), ("GET", "/memory/refresh", None), ("GET", "/memory/sources", None)]
 
 
@@ -120,7 +120,7 @@ def test_every_memory_route_requires_access(control):
             assert headers["status"] == status, route
             assert headers["Cache-Control"] == "no-store" and "kayak" not in json.dumps(out)
             assert out["error"]["code"].startswith("access_")
-    down = ControlApp(None, None, None, access=AccessTeam.verifier(lambda url, timeout: b"down"), memory=app.memory)
+    down = ControlApp(access=AccessTeam.verifier(lambda url, timeout: b"down"), memory=app.memory)
     for method, route, body in ROUTES:
         headers, out = call(down, PREFIX + route, method, body)
         assert headers["status"] == 503 and out["error"]["code"] == "access_keys_unavailable", route
@@ -183,6 +183,49 @@ def test_claim_detail_has_chain_suggestion_and_full_history(control):
     assert call(app, PREFIX + "/memory/claims/999")[0]["status"] == 404
 
 
+def _unreviewed(conn, text, now="2020-01-01T00:00:00.000Z"):
+    """Added from the owner's verified words, not reviewed: accepted at once."""
+    return ledger.propose(conn, text=text, kind="taste", origin="owner_statement", proposer="job",
+                          evidence_quote="my own words", evidence_locator="hermes:tg1:1",
+                          verifier=lambda loc, q: True, auto=True, now=now)["claim"]["id"]
+
+
+def test_claims_open_on_added_this_week_with_an_unreviewed_filter(control, ledger_db):
+    app, ids, _ = control
+    _, conn, _ = ledger_db
+    old = _unreviewed(conn, "Likes rye bread from the corner bakery.")  # recorded in 2020
+    fresh = _unreviewed(conn, "Likes oat milk in coffee.", now=ledger._now())
+    rows = lambda **f: call(app, PREFIX + "/memory/claims", "POST", f)[1]  # noqa: E731
+    week = rows(added="week")
+    assert fresh in {c["id"] for c in week["items"]} and old not in {c["id"] for c in week["items"]}
+    assert ids["tea"] in {c["id"] for c in week["items"]}  # the fixture's own claims were recorded just now
+    assert week["counts"] == {"unreviewed": 2, "added_week": week["total"]}
+    assert [c["id"] for c in rows(review="unreviewed")["items"]] == [fresh, old]
+    assert [c["id"] for c in rows(review="unreviewed", added="week")["items"]] == [fresh]
+    flags = {c["id"]: c["unreviewed"] for c in rows()["items"]}
+    assert flags[fresh] and flags[old] and not flags[ids["second"]] and not flags[ids["tea"]]
+    for bad in ({"added": "today"}, {"review": "reviewed"}, {"added": 7}):
+        assert call(app, PREFIX + "/memory/claims", "POST", bad)[0]["status"] == 400, bad
+
+
+def test_queue_counts_what_was_added_without_review(control, ledger_db):
+    app, _, _ = control
+    _, conn, _ = ledger_db
+    assert call(app, PREFIX + "/memory/queue")[1]["unreviewed"] == 0
+    _unreviewed(conn, "Likes rye bread from the corner bakery.")
+    assert call(app, PREFIX + "/memory/queue")[1]["unreviewed"] == 1
+
+
+def test_claim_detail_carries_the_quote_and_where_from(control, ledger_db):
+    app, ids, _ = control
+    _, conn, _ = ledger_db
+    claim_id = _unreviewed(conn, "Likes rye bread from the corner bakery.")
+    c = call(app, PREFIX + f"/memory/claims/{claim_id}")[1]["claim"]
+    assert c["evidence_quote"] == "my own words" and c["evidence_locator"] == "hermes:tg1:1"
+    assert c["auto_accepted"] == 1 and c["reviewed_at"] is None and c["quote_verified"] == 1
+    assert c["valid_from"] and c["recorded_at"]
+
+
 def test_queue_grouped_by_presort_with_counts(control):
     app, ids, _ = control
     _, out = call(app, PREFIX + "/memory/queue")
@@ -220,6 +263,7 @@ def test_core_published_live_and_versions(control, ledger_db):
     assert out["source"] == "published" and out["file"].startswith("core-")
     assert "green shed" in out["text"] and out["live_differs"] is False
     assert len(out["versions"]) == 1 and out["versions"][0]["claims"] == 1
+    assert out["claim_ids"] == [ids["second"]]  # the claims behind the published lines, in line order
     version = call(app, PREFIX + f"/memory/core/versions/{out['versions'][0]['id']}")[1]
     assert version["text"] == out["text"]
     assert call(app, PREFIX + "/memory/core/versions/99")[0]["status"] == 404
@@ -231,6 +275,7 @@ def test_core_published_live_and_versions(control, ledger_db):
     app.memory.core_dir = None
     live = call(app, PREFIX + "/memory/core")[1]
     assert live["source"] == "live" and "mint tea" in live["text"]
+    assert sorted(live["claim_ids"]) == sorted([ids["second"], ids["tea"]])
 
 
 def test_ledger_is_opened_read_only_and_never_blocks_the_writer(control, ledger_db):
@@ -270,9 +315,9 @@ def test_ledger_is_opened_read_only_and_never_blocks_the_writer(control, ledger_
 
 
 def test_unconfigured_sources_say_so(tmp_path):
-    app = ControlApp(tmp_path / "missing.db", "missing", "0" * 64)
+    app = ControlApp()
     expected = {"/memory/claims": "ledger_unconfigured", "/memory/queue": "ledger_unconfigured",
-                "/memory/core": "core_unconfigured", "/memory/recall": "sidecar_unconfigured",
+                "/memory/core": "core_unconfigured", "/memory/ask": "sidecar_unconfigured",
                 "/memory/episodes": "sidecar_unconfigured", "/memory/refresh": "receipts_unconfigured"}
     for method, route, body in ROUTES:
         if route in expected:
@@ -285,7 +330,7 @@ def test_unconfigured_sources_say_so(tmp_path):
     assert call(app, PREFIX + "/memory/queue")[1]["error"]["code"] == "ledger_unavailable"
     assert not (tmp_path / "absent.db").exists()  # mode=ro never creates a file
     app.memory.sidecar_socket = tmp_path / "absent.sock"
-    assert call(app, PREFIX + "/memory/recall", "POST", {"text": "kayak"})[1]["error"]["code"] == "sidecar_unavailable"
+    assert call(app, PREFIX + "/memory/ask", "POST", {"text": "kayak"})[1]["error"]["code"] == "sidecar_unavailable"
 
 
 @pytest.fixture
@@ -307,47 +352,65 @@ def quoth_socket(tmp_path, ledger_db, state_db):
     shutil.rmtree(short, ignore_errors=True)
 
 
-def test_recall_is_the_sidecars_own_dry_run(control, quoth_socket, ledger_db):
+def test_ask_is_the_sidecars_evidence_dry_run(control, quoth_socket, monkeypatch):
     app, ids, _ = control
     mn, socket_path = quoth_socket
-    _, conn, _ = ledger_db
     app.memory.sidecar_socket = socket_path
-    headers, out = call(app, PREFIX + "/memory/recall", "POST", {"text": "where is the kayak shed"})
+    logged = []
+    monkeypatch.setattr(mn, "_log_tool", lambda *args: logged.append(args))
+    headers, out = call(app, PREFIX + "/memory/ask", "POST", {"text": "where is the kayak shed"})
     assert headers["status"] == 200
-    assert [c["id"] for c in out["claims"]] == [ids["second"]]  # accepted + current only
-    assert out["claims"][0]["match"] == "words" and out["claims"][0]["cosine"] is None
-    assert out["evidence_status"] == "disabled" and out["evidence"] == []
-    assert out["episodes_status"] == "ok" and out["episodes"][0]["locator"] == "hermes:tg1:2"
-    assert "score" in out["episodes"][0]
-    # Exactly the text the assistant's prefetch would inject for the same turn.
-    direct = mn.prefetch({"query": "where is the kayak shed", "dry_run": True})
-    assert out["text"] == direct["text"] and "#%d" % ids["second"] in out["text"]
-    assert call(app, PREFIX + "/memory/recall", "POST", {"text": ""})[0]["status"] == 400
-    assert call(app, PREFIX + "/memory/recall", "POST", {"text": "x" * 2049})[0]["status"] == 400
+    assert [c["id"] for c in out["memories"]] == [ids["second"]]  # accepted + current only
+    assert out["memories"][0]["reviewed"] is True and out["memories"][0]["since"]
+    # This sidecar has no vault: the notes are empty and say why, the memories still show.
+    assert out["notes"] == [] and out["notes_error"] == "evidence_unconfigured"
+    assert logged == [], "the page's question was logged as the assistant's tool use"
+    assert call(app, PREFIX + "/memory/ask", "POST", {"text": ""})[0]["status"] == 400
+    assert call(app, PREFIX + "/memory/ask", "POST", {"text": "x" * 2049})[0]["status"] == 400
+    assert call(app, PREFIX + "/memory/ask", "POST", {"text": "kayak", "dry_run": False})[0]["status"] == 400
     _, found = call(app, PREFIX + "/memory/episodes", "POST", {"query": "kayak paddles", "k": 3})
     assert found["hits"][0]["locator"] == "hermes:tg1:2" and "left rack" in found["hits"][0]["text"]
     assert "Not the owner's" in found["answer_use"]
     assert call(app, PREFIX + "/memory/episodes", "POST", {"query": "kayak", "k": 21})[0]["status"] == 400
     health = call(app, PREFIX + "/memory/sidecar")[1]
     assert health["ledger"]["pending"] == 3 and health["episodes"]["messages"] == 1
+    assert health["page_version"] == __version__ and health["core_picks"]["status"] == "green"
 
 
-def test_recall_marks_cosine_matches(control, quoth_socket):
+def test_ask_projects_the_notes_the_assistant_would_get(control, quoth_socket):
     app, ids, _ = control
     mn, socket_path = quoth_socket
     app.memory.sidecar_socket = socket_path
 
-    def fake_prefetch(body):
+    def fake_evidence(body):
         assert body == {"query": "kayak", "dry_run": True}
-        return {"text": "<quoth-recall>…</quoth-recall>", "claims": 1, "evidence": 1,
-                "evidence_status": "ok", "detail": {
-                    "claims": [{"id": 7, "kind": "environment", "authority": "assistant", "text": "t", "cosine": 0.71}],
-                    "evidence": [{"locator": "PROJECTS/Garden.md:1-3", "note_date": "2026-01-02"}]}}
-    mn.prefetch = fake_prefetch
-    out = call(app, PREFIX + "/memory/recall", "POST", {"text": "kayak"})[1]
-    assert out["claims"][0]["match"] == "cosine" and out["claims"][0]["cosine"] == 0.71
-    assert out["evidence"] == [{"locator": "PROJECTS/Garden.md:1-3", "note_date": "2026-01-02"}]
-    assert out["episodes"] == [] and out["episodes_status"] == "disabled"
+        return {"memories": [{"id": 7, "kind": "environment", "authority": "assistant", "text": "t", "since": "2026-01-02",
+                              "reviewed": False, "secret_field": "x"}],
+                "hits": [{"locator": "PROJECTS/Garden.md:1-3", "note_date": "2026-01-02", "text": "n" * 1800, "path": "PROJECTS/Garden.md"}],
+                "provenance": {"snapshot_id": "s"}}
+    mn.evidence_bundle = fake_evidence
+    out = call(app, PREFIX + "/memory/ask", "POST", {"text": "kayak"})[1]
+    assert out["notes_error"] is None
+    assert out["memories"] == [{"id": 7, "kind": "environment", "authority": "assistant", "text": "t", "since": "2026-01-02",
+                                "reviewed": False, "label": None}]
+    assert out["notes"] == [{"locator": "PROJECTS/Garden.md:1-3", "note_date": "2026-01-02", "text": "n" * 1800}]
+
+
+def test_the_pages_version_shows_without_the_sidecar(control, tmp_path):
+    app, _, _ = control
+
+    def health():
+        headers, out = call(app, PREFIX + "/memory/sidecar")
+        assert headers["status"] == 200
+        return out
+    assert health() == {"page_version": __version__, "error": "sidecar_unconfigured"}
+    app.memory.sidecar_socket = tmp_path / "absent.sock"
+    assert health() == {"page_version": __version__, "error": "sidecar_unavailable"}
+    assert app.memory.sidecar_slot.acquire(blocking=False)
+    try:
+        assert health() == {"page_version": __version__, "error": "busy"}
+    finally:
+        app.memory.sidecar_slot.release()
 
 
 def test_sidecar_calls_are_single_flight(control, quoth_socket):
@@ -356,7 +419,7 @@ def test_sidecar_calls_are_single_flight(control, quoth_socket):
     app.memory.sidecar_socket = socket_path
     assert app.memory.sidecar_slot.acquire(blocking=False)
     try:
-        headers, out = call(app, PREFIX + "/memory/recall", "POST", {"text": "kayak"})
+        headers, out = call(app, PREFIX + "/memory/ask", "POST", {"text": "kayak"})
         assert headers["status"] == 429 and out["error"] == {"code": "busy", "retryable": True}
     finally:
         app.memory.sidecar_slot.release()
@@ -418,7 +481,7 @@ def socket_mode(tmp_path, control, ledger_db, state_db):
     short = Path(tempfile.mkdtemp(prefix="mn"))
     server = sidecar.SidecarServer(short / "s.sock", mn)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    remote = ControlApp(None, None, None, memory=MemoryViews(
+    remote = ControlApp(memory=MemoryViews(
         sidecar_socket=server.socket_path, nightly_receipts=receipts))
     yield app, remote, ids
     server.shutdown()
@@ -429,7 +492,7 @@ def socket_mode(tmp_path, control, ledger_db, state_db):
 
 def test_socket_mode_matches_direct_reads(socket_mode):
     direct, remote, ids = socket_mode
-    assert remote.memory_only and remote.memory._remote()
+    assert remote.memory._remote()
     sources = call(remote, PREFIX + "/memory/sources")[1]
     assert sources["ledger"] is True and sources["ledger_via"] == "sidecar"
     for method, route, body in [("POST", "/memory/claims", {}),
@@ -469,16 +532,62 @@ def test_sidecar_ledger_view_route_refuses_anything_else(socket_mode):
         assert err.value.status == 400
 
 
-def test_memory_only_control_is_healthy_and_lab_is_off():
-    app = ControlApp(None, None, None, memory=MemoryViews())
+def test_health_is_open_and_the_lab_is_gone():
+    app = ControlApp(memory=MemoryViews())
     headers, out = call(app, "/health")
-    assert headers["status"] == 200 and out == {"status": "ready", "lab": "disabled"}
-    for route in ("/status", "/lab/operators", "/lab/pipelines/production"):
-        headers, out = call(app, PREFIX + route)
-        assert headers["status"] == 503 and out["error"]["code"] == "snapshot_unavailable"
+    assert headers["status"] == 200 and out == {"status": "ready"}
+    for route in ("/status", "/lab/operators", "/lab/pipelines/production", "/memory/recall"):
+        assert call(app, PREFIX + route)[0]["status"] == 404, route
 
 
-def test_control_cli_lab_flags_go_together(tmp_path):
+def test_control_cli_has_no_lab_flags(tmp_path):
     from quoth.control.__main__ import main
     with pytest.raises(SystemExit):
         main(["--snapshot", str(tmp_path / "x.db")])
+
+
+def test_a_memorys_last_lookup_comes_from_the_prefetch_log(tmp_path, quoth_socket, ledger_db):
+    """The newest `tool` record that returned the memory, within the log's retention; no row with the log off."""
+    mn, socket_path = quoth_socket
+    ids = ledger_db[2]
+    page = ControlApp(memory=MemoryViews(sidecar_socket=socket_path))
+    claim = lambda ident: call(page, PREFIX + "/memory/claims/%d" % ident)[1]
+    assert "lookup" not in claim(ids["second"])  # the log is off
+
+    mn.prefetch_log = PrefetchLog(tmp_path / "log", days=30)
+    mn.prefetch_log.flush()
+    assert claim(ids["second"])["lookup"] == {"at": None, "days": 30}
+
+    def day_file(ago, *records):
+        day = datetime.now(timezone.utc).date() - timedelta(days=ago)
+        with (tmp_path / "log" / f"prefetch-{day.isoformat()}.jsonl").open("a") as out:
+            out.writelines(json.dumps(r, separators=(",", ":")) + "\n" for r in records)
+
+    def tool(ts, *memories):
+        return {"type": "tool", "ts": ts, "tool": "evidence_bundle", "memories": list(memories)}
+
+    day_file(40, tool("2000-01-01T00:00:00.000+00:00", ids["second"]))  # older than the log keeps
+    assert claim(ids["second"])["lookup"]["at"] is None
+    day_file(9, tool("2001-02-03T00:00:00.000+00:00", ids["second"]))
+    day_file(3, tool("2001-02-04T00:00:00.000+00:00", ids["second"], ids["tea"]),
+             tool("2001-02-05T00:00:00.000+00:00", ids["second"]),
+             {"type": "prefetch", "ts": "2001-02-06T00:00:00.000+00:00", "memories": [ids["second"]]})
+    day_file(1, tool("2001-02-07T00:00:00.000+00:00", ids["tea"]))
+    with (tmp_path / "log" / f"prefetch-{(datetime.now(timezone.utc).date()).isoformat()}.jsonl").open("a") as out:
+        out.write('{"type":"tool","memories":[\n')  # a line cut off mid-write
+    assert claim(ids["second"])["lookup"] == {"at": "2001-02-05T00:00:00.000+00:00", "days": 30}
+
+    # The page's own question is a dry run; the assistant's search is what counts, as the sidecar logs it.
+    assert call(page, PREFIX + "/memory/ask", "POST", {"text": "where is the kayak shed"})[0]["status"] == 200
+    mn.prefetch_log.flush()
+    assert claim(ids["second"])["lookup"]["at"] == "2001-02-05T00:00:00.000+00:00"
+    with pytest.raises(sidecar.SidecarError):  # no vault here; the memories are still returned and logged
+        mn.evidence_bundle({"query": "where is the kayak shed", "session_id": "s"})
+    mn.prefetch_log.flush()
+    at = claim(ids["second"])["lookup"]["at"]
+    assert datetime.fromisoformat(at).date() == datetime.now(timezone.utc).date()
+
+
+def test_the_page_waits_as_long_as_the_assistants_own_search():
+    from quoth import mcp_server
+    assert MemoryViews().sidecar_timeout == mcp_server.SIDECAR_TIMEOUT

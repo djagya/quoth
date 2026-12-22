@@ -22,7 +22,7 @@ Everything runs locally on CPU. Nothing listens on the network.
 | Episode lanes | `episodes.py` | Two searchable records of earlier chats: what the assistant said, and what the owner wrote |
 | Sidecar | `sidecar.py`, `recall_defaults.py`, `relevance.py`, `rerank.py`, `claim_index.py`, `prefetch_log.py` | The long-running process: loads the model once and serves core, recall, evidence, review and lanes over a Unix socket |
 | Hermes plugin | `hermes_plugin/quoth/` | A stdlib-only memory provider for the Hermes agent that talks to the sidecar |
-| Memory page | `control/`, `web/memory-page/` | A private read-only page: overview, ledger, review queue, core, recall playground, episodes, refresh history. Every request but `/health` needs a valid Cloudflare Access token; without Access it binds loopback only |
+| Memory page | `control/`, `web/memory-page/` | A private read-only page: overview (health, nightly jobs), review, memories, core, ask (what the assistant gets, and what it said). Every request but `/health` needs a valid Cloudflare Access token; without Access it binds loopback only |
 | MCP server | `mcp_server.py` | `quoth mcp`, over stdio and read-only: `evidence_bundle` from a snapshot (`--db`), and `memory_core` and `memory_search` from the sidecar (`--socket`); `--self-check` calls each served tool once in the checking process |
 | Evals | `evals/` | Eval set v1, a harness that scores the real prefetch path, receipts, compare, threshold sweeps, online log readout |
 
@@ -42,7 +42,7 @@ flowchart LR
   M --> A
   SC -->|core, evidence dry run| M2["quoth mcp --socket<br/>memory_core · memory_search"]
   M2 --> O["other assistants<br/>(Claude Desktop, Cursor)"]
-  SC -->|ledger-view, prefetch dry run| W["memory page"]
+  SC -->|ledger-view, evidence dry run| W["memory page"]
 ```
 
 1. `quoth ingest` and `quoth embed` index the vault into a development database. The

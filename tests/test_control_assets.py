@@ -8,9 +8,11 @@ ROOT = Path(__file__).resolve().parents[1] / "web/memory-page"
 def test_standalone_page_and_inert_rendering():
     script = (ROOT / "boot.js").read_text()
     style = (ROOT / "control.css").read_text()
-    assert script.count("'Pipeline'") >= 1
-    for name in ("Snapshots & freshness", "Playground", "Quality"):
-        assert name in script
+    # Five views, no retrieval lab (its routes are gone from the server, so the page must not call them).
+    assert "const NAV = [['Overview', 'home'], ['Review', 'quill'], ['Memories', 'book'], ['Core', 'candle'], ['Ask', 'search']];" in script
+    for gone in ("Pipeline", "Playground", "/lab/", "Snapshots & freshness", "Refresh history"):
+        assert gone not in script and gone not in style, gone
+    assert "Sera" not in script + style  # the public page says "the assistant"
     assert "textContent" in script and "innerHTML" not in script
     assert "localStorage" not in script and "sessionStorage" not in script
     assert "const P = '/api/memory/v1';" in script
