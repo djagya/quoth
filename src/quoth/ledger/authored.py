@@ -643,9 +643,11 @@ def _review_only(text: str) -> list[str]:
 
 def _not_an_edit(text: str) -> bool:
     """Edit text that is a reply by its form: no word at all ("3: 👍"), review words alone ("3: no", "3: удали это"), or
-    a clause of them that refuses or drops ("…; drop 4", "…, not 4", "no, leave it")."""
+    a clause of them that refuses or drops ("…; drop 4", "…, not 4", "no, leave it"). A "not" before a number too long
+    for an item is the owner's fact ("…in 2019, not 2018")."""
     return (not reply_key(text) or bool(_review_only(text))
-            or any(_negation(w) or w in _OFF_WORDS for c in _CLAUSE_RE.split(text) for w in _review_only(c)))
+            or any(w in _OFF_WORDS or _negation(w) and not re.search(r"(?<![#\d])\d{4}", c)
+                   for c in _CLAUSE_RE.split(text) for w in _review_only(c)))
 
 
 def may_forget(message: str, reply: dict | None, claim_id: int) -> bool:

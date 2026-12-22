@@ -383,6 +383,10 @@ def test_undo_batch_reverts_accept_reject_and_edit_as_events(ledger):
                    "не надо", "не трогай это", "don't change it", "подожди с этим", "wait until I decide",
                    "skip this one for now", "not relevant", "it's not relevant", "not very important", "не актуально",
                    "неактуально", "это уже не важно", "never mind", "where is this from?")),
+    # A year is no item: "not 2018" corrects the fact.
+    ("ok, 3: Moved to Vienna in 2019, not 2018",
+     {"assent": True, "drop": [], "edits": {3: "Moved to Vienna in 2019, not 2018"}}),
+    ("3: Родился в 1990, не 1991", {"assent": False, "drop": [], "edits": {3: "Родился в 1990, не 1991"}}),
     ("ok, drop 2, 3: не надо", {"assent": True, "drop": [2], "edits": {3: "не надо"}}),
     ("ok\n1: Likes tea.\n3: не трогай", {"assent": True, "drop": [], "edits": {1: "Likes tea.", 3: "не трогай"}}),
 ])
@@ -397,6 +401,8 @@ def test_review_reply_grammar(reply, parsed):
     "ok\n3: new text, but drop 4", "3: нет, оставь", "3: no, leave it", "3: not sure",
     "3: later", "3: stop", "3: потом", "3: later, busy now", "3: верно", "3: remove it", "3: удали это",
     "3: Lives in Brask, forget it", "ok\n3: new text; please drop 4", "ok, 3: new text, not 4", "ok\n3: new text\nstop",
+    "3: new text, not #2247", "3: new text, drop 2247", "3: new text, не удали 2247", "3: not 2018",
+    "3: Moved in 2019, not 2018; drop 4",
     "ok, 3: new text, drop 4: outdated", "3: 👍", "3: ?", "👍 no",
 ])
 def test_replies_that_are_not_edits_parse_as_nothing(reply):
