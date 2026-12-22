@@ -253,20 +253,33 @@ def test_a_message_the_owner_dropped_a_memory_of_adds_nothing_else_unreviewed(le
     assert again["claim"]["review_status"] == "pending"
 
 
-def test_undo_auto_accept_restores_superseded(ledger, state_db):
-    verify = StateDbVerifier(state_db)
-    old = core.propose(ledger, text="Ari lives in Berlin.", kind="identity", origin="assistant_proposal",
-                       proposer="fg", subject_key="owner.city", valid_from="2026-01-01")["claim"]
-    core.accept(ledger, old["id"])  # an earlier day than the owner's message: a value on the same day would be a tie
-    new = _owner(ledger, verify, subject_key="owner.city", auto=True)
-    assert new["decision"] == "supersede_proposed" and new["auto_accepted"]
-    assert core.get(ledger, old["id"])["valid_to"] is not None
-    undone = core.undo_auto_accept(ledger, new["claim"]["id"])
-    assert undone["review_status"] == "pending"
-    restored = core.get(ledger, old["id"])
-    assert restored["current"] and restored["review_status"] == "accepted"
-    with pytest.raises(core.LedgerRejected, match="not_auto_accepted"):
-        core.undo_auto_accept(ledger, old["id"])
+@pytest.mark.parametrize("named", [False, True], ids=["same key", "supersedes"])
+def test_an_auto_add_never_replaces_a_value_the_owner_reviewed(ledger, state_db, named):
+    berlin = core.propose(ledger, text="Ari lives in Berlin.", kind="identity", origin="assistant_proposal",
+                          proposer="fg", subject_key="owner.city", valid_from="2026-02-01")["claim"]["id"]
+    core.accept(ledger, berlin)
+    link = {"supersedes": berlin} if named else {"subject_key": "owner.city"}
+    new = _owner(ledger, StateDbVerifier(state_db), auto=True, valid_from="2026-03-01", **link)
+    assert new["auto_refused"] == "reviewed_value" and new["claim"]["review_status"] == "pending"
+    assert core.get(ledger, berlin)["current"]
+    older = core.propose(ledger, text="Ari lives in Brask.", kind="identity", origin="owner_statement", proposer="fg",
+                         evidence_quote="a flat in Brask", evidence_locator="hermes:tg1:9", verifier=lambda *_: True,
+                         subject_key="owner.city", valid_from="2026-01-01", auto=True)
+    assert older["auto_accepted"] and not older["claim"]["current"]  # history under it: it replaces nothing
+    core.accept(ledger, new["claim"]["id"])
+    assert not core.get(ledger, berlin)["current"]  # the owner's review does
+
+
+@pytest.mark.parametrize("text, quote", [
+    ("The router password: hunter2xyz", None), ("Ari's key is AKIAIOSFODNN7EXAMPLE.", None),
+    ("Ari has a card.", "my card is 4111 1111 1111 1111")], ids=["password", "key id", "card in the quote"])
+def test_a_proposal_with_a_credential_is_refused(ledger, text, quote):
+    with pytest.raises(core.LedgerRejected, match="credential"):
+        core.propose(ledger, text=text, kind="environment", origin="owner_statement" if quote else "assistant_proposal",
+                     proposer="fg", evidence_quote=quote, evidence_locator="hermes:tg1:1" if quote else None,
+                     verifier=lambda *_: True)
+    assert ledger.execute("SELECT count(*) FROM claims").fetchone()[0] == 0
+    assert core.seed(ledger, [{"text": text}, {"text": "Likes jazz."}])["refused_credential"] == (quote is None)
 
 
 # ------------------------------------------------------------------ reconcile
@@ -282,7 +295,9 @@ def test_duplicate_is_noop_and_counted(ledger):
 
 @pytest.mark.parametrize("a, b, overlap", [
     ("I moved to Quendorf last spring", "we moved to Quendorf last spring with Ari", True),  # 5 words in a row
-    ("Quendorf last spring", "I moved to Quendorf last spring.", True),  # the shorter is inside the longer
+    ("to Quendorf last spring", "I moved to Quendorf last spring.", True),  # the shorter is inside the longer
+    ("Quendorf last spring", "I moved to Quendorf last spring.", False),  # but under 4 words it is in many
+    ("in Quendorf", "In Quendorf!", True),  # equal quotes are one, however short
     ("MOVED to quendorf", "moved TO Quendorf", True),  # case and punctuation do not count
     ("I moved to Quendorf last year", "we moved to Quendorf last spring", False),  # only 4 words in a row
     ("moved to Quendorf", "Quendorf last spring", False),
@@ -368,7 +383,7 @@ def test_reject_edit_forget_and_health(ledger):
 def test_seed_latest_wins_and_requires_kind_on_review(ledger):
     report = core.seed(ledger, [{"text": "User likes jazz."}, {"text": "user likes jazz"},
                                 {"text": "User lives in Quendorf.", "kind": "identity"}])
-    assert report == {"input_unique": 2, "added": 2, "skipped_current_duplicates": 0}
+    assert report == {"input_unique": 2, "added": 2, "skipped_current_duplicates": 0, "refused_credential": 0}
     queue = core.review_queue(ledger)
     assert {q["origin"] for q in queue} == {"imported"}
     jazz = next(q for q in queue if "jazz" in q["text"])

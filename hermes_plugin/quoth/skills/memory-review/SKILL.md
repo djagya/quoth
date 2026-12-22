@@ -1,7 +1,7 @@
 ---
 name: memory-review
 description: "Use when the owner asks to review memory, or answers a memory-review nudge: presort the Quoth queue yourself, then walk the owner through it topic by topic in short numbered rounds and apply exactly what they answer."
-version: 3.11.0
+version: 3.12.0
 author: quoth
 ---
 
@@ -107,23 +107,28 @@ The owner's reply grammar, applied exactly. Their bare numbers are item numbers 
 map each to its `id` from the same digest. A number with a `#` (`#12`) is never an
 item number: it is the memory id 12 (section 4c). The sidecar checks the reply
 against this grammar: an assent ("ok", "yes", "да", "👍", "yes please",
-"да, давай", "go ahead", "ok all"), optionally
-", drop <numbers>", then any "N: text" edits (one per line, or after ";").
-A reply with "not", "no", "нет", "не", "отмена" or similar outside an edit's
-text approves nothing, and each part approves only its own decision: the
-assent applies and accepts, "drop N" rejects those, "N: text" edits. When a
+"да, всё верно", "go ahead", "ok all"), optionally
+", drop <numbers>" ("да, но удали 2" too), then any "N: text" edits (one per
+line, or after ";"). A reply with "not", "no", "нет", "не", "отмена" or similar
+outside an edit's text approves nothing (only "no, 3: new text" still edits 3),
+and each part approves only its own decision: the
+assent applies and accepts, "drop N" rejects those, "N: text" edits one memory to
+exactly that text ("3: не курю" is a new text; "3: no" is not). When a
 call fails with `approval_quote_not_found` or `approval_not_for_action`
 ("ok but not 3", "drop 2" for an apply), apply nothing and ask them to say
-it in the grammar.
+it in the grammar. `recorded_after_approval`: the memory, or its suggestion, was
+recorded after their message, so they have not seen it: nothing was applied; show
+it and wait for a new reply. Never propose or re-suggest something and decide it on
+the same message.
 
 | The owner says | You do (`approval_quote` = their whole reply, verbatim) |
 |---|---|
 | "ok" | `action=apply ids=[ids of every item shown except "your call"]` |
 | "ok, drop 3 5" | first `action=apply` for the rest, then `action=reject ids=[ids of 3 and 5]` (apply first, so a copy of 3 or 5 is confirmed and drops with it) |
-| "3: new text" | `action=edit id=<id of 3> text=<new text> kind=<item kind>`; combine with ok/drop as said |
+| "3: new text" | `action=edit id=<id of 3> text=<new text, as they wrote it> kind=<item kind>`; combine with ok/drop as said (never apply item 3 too) |
 | "skip" | nothing; from now on pass `action=digest topic=<next topic in topics you have not skipped>` |
 | "stop" | nothing; say what remains |
-| "undo" (or "отмени", "верни") | `action=undo`: reverts what their message right before it decided |
+| "undo" (or "отмени", "верни", with or without "please") | `action=undo`: reverts what their message right before it decided |
 
 Several calls for one reply share that reply as `approval_quote`, so one
 "undo" reverts them all. Items with "your call" stay pending under "ok";
@@ -201,9 +206,9 @@ result, nothing is published and the core is compiled live.
 - `approval_quote` is the owner's reply in this turn, copied verbatim and
   whole: never paraphrased, never an older message, never your words. It
   must be their newest message, with nothing after it but your tool calls. Apply,
-  accept and reject need the whole reply in the grammar above; undo needs
-  an undo word alone. Edit text and `forget` may quote the owner's own words
-  (8 or more characters); `forget` never takes a bare "ok".
+  accept and reject need the whole reply in the grammar above; edit needs the
+  owner's own "3: text" or "#12: text"; undo needs an undo word alone. `forget`
+  may quote the owner's own words (8 or more characters), never a bare "ok".
 - Accepted claims are short, third-person facts about the owner that will
   still be true next month. One-off events, task status and what their
   notes already say are not memory.

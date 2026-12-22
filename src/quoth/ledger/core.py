@@ -244,8 +244,8 @@ def propose(conn: sqlite3.Connection, *, text: str, kind: str, origin: str, prop
     its subject's current value is `consent` ("consent_needs_review"), or as `_identity` finds
     ("has_history", "same_quote", "same_source"), when its subject's current value has the same date and time
     ("same_date": a tie is never settled by which arrived first; a date-only value ties its whole day), or when it names in `supersedes`
-    a claim dated after it ("dated_before_named": the owner confirms such a correction), or when the owner
-    reviewed its subject's current value ("reviewed_value").
+    a claim dated after it ("dated_before_named": the owner confirms such a correction), or when it would
+    replace a value the owner reviewed ("reviewed_value"; one dated before that value is added as its history).
     The `proposed` event records `auto` (added at once) or `auto_refused` (why it waits).
 
     Returns {decision, claim, closest, auto_accepted}. decision is one of
@@ -317,8 +317,8 @@ def propose(conn: sqlite3.Connection, *, text: str, kind: str, origin: str, prop
         elif refused is None and supersedes is not None and (
                 (valid_from or now) < (target["valid_from"] or target["recorded_at"])):
             refused = "dated_before_named"  # it replaces a value dated after it: the owner confirms the correction
-        elif refused is None and any(r["reviewed_at"] for r in standing):
-            refused = "reviewed_value"  # the owner reviewed the subject's current value: the next one is theirs too
+        elif refused is None and any(r["reviewed_at"] and (valid_from or now) >= r["valid_from"] for r in standing):
+            refused = "reviewed_value"  # it would replace a value the owner reviewed (an earlier one is only history)
         refused, auto = (refused, refused is None) if auto else (None, False)
         _event(conn, claim_id, "proposed", proposer, now, origin=origin, kind=kind, decision=decision,
                **({"auto": True} if auto else {"auto_refused": refused} if refused else {}))

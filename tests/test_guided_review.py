@@ -14,7 +14,7 @@ import pytest
 from quoth.claim_index import ClaimIndex
 from quoth.episodes import TICK_LOCK
 from quoth.ledger import core
-from quoth.ledger.authored import is_assent, parse_review_reply, previous_authored, turn_approval
+from quoth.ledger.authored import approval, is_assent, parse_review_reply, previous_authored
 from conftest import SUMMARY_END, hermes_compact
 from test_sidecar import REPO, _call, _load_plugin, provider, served, snapshot_db  # noqa: F401 (fixtures)
 
@@ -41,11 +41,12 @@ def state_db(tmp_path):
     return path
 
 
-def say(state_db, text, role="user", tool_calls=None, display_kind=None):
+def say(state_db, text, role="user", tool_calls=None, display_kind=None, at=None):
+    """`at`: when it was sent; by default a minute ahead, after everything the test recorded before it."""
     db = sqlite3.connect(state_db)
     n = db.execute("SELECT max(id) FROM messages").fetchone()[0] + 1
     db.execute("INSERT INTO messages(id, session_id, role, active, timestamp, content, tool_calls, display_kind)"
-               " VALUES (?,?,?,?,?,?,?,?)", (n, "tg1", role, 1, float(n), text, tool_calls, display_kind))
+               " VALUES (?,?,?,?,?,?,?,?)", (n, "tg1", role, 1, at or time.time() + 60 + n, text, tool_calls, display_kind))
     db.commit()
     db.close()
     return f"hermes:tg1:{n}"
@@ -300,7 +301,7 @@ def test_undo_batch_reverts_accept_reject_and_edit_as_events(ledger):
     core.accept(ledger, d, batch="hermes:tg1:7")
     core.forget(ledger, d, reason="moved on", batch="hermes:tg1:8")
     assert core.undo_batch(ledger, "hermes:tg1:7")["errors"] == [{"id": d, "error": "changed_since"}]
-    # A forget (or undo_auto) cannot be undone this way: refuse rather than revert something else.
+    # A forget cannot be undone this way: refuse rather than revert something else.
     with pytest.raises(core.LedgerRejected, match="not_undoable"):
         core.undo_batch(ledger, "hermes:tg1:8")
 
@@ -336,6 +337,20 @@ def test_undo_batch_reverts_accept_reject_and_edit_as_events(ledger):
     ("ок, всё", {"assent": True, "drop": [], "edits": {}}),
     ("👎", None), ("ok 🙄", None), ("please", None), ("all", None), ("go, no", None),
     ("не применяй", None), ("yes please, don't drop 2", None), ("👍 not now", None), ("да, нет", None),
+    # A fact may start with a negation, an assent may say what it agrees to, a drop may start with "but".
+    ("3: не курю", {"assent": False, "drop": [], "edits": {3: "не курю"}}),
+    ("3: No sugar in coffee.", {"assent": False, "drop": [], "edits": {3: "No sugar in coffee."}}),
+    ("да, всё верно", {"assent": True, "drop": [], "edits": {}}),
+    ("yes, all correct", {"assent": True, "drop": [], "edits": {}}),
+    ("да, но удали 2", {"assent": True, "drop": [2], "edits": {}}),
+    ("ok but drop 2 and 4", {"assent": True, "drop": [2, 4], "edits": {}}),
+    ("всё верно", None), ("да, но", None), ("да, но не 2", None), ("не надо", None), ("нет, всё верно", None),
+    # The memory page's phrase names a memory by id; a "no" or a verb before an edit corrects that item only.
+    ("#12: Lives in Brask.", {"assent": False, "drop": [], "edits": {"#12": "Lives in Brask."}}),
+    ("нет, 3: Живу в Браске.", {"assent": False, "drop": [], "edits": {3: "Живу в Браске."}}),
+    ("Поменяй, пожалуйста, #12: Живу в Браске.", {"assent": False, "drop": [], "edits": {"#12": "Живу в Браске."}}),
+    ("ok, change 3: Lives in Brask.", {"assent": True, "drop": [], "edits": {3: "Lives in Brask."}}),
+    ("not now, 3: Lives in Brask.", None), ("ok, no, 3: Lives in Brask.", None),
 ])
 def test_review_reply_grammar(reply, parsed):
     assert parse_review_reply(reply) == parsed
@@ -345,6 +360,8 @@ def test_review_reply_grammar(reply, parsed):
     "10:30 no, stop everything",  # a time, not an edit of item 10
     "1: wait, don't do anything", "3: no", "2: no, 3: yes", "3: нет", "3: ok", "4: drop",
     "ok\n3: new text; drop 4",  # a drop hidden in an edit's text
+    "ok\n3: new text, but drop 4", "3: не надо", "3: не трогай это", "3: нет, оставь", "3: no, leave it",
+    "3: don't change it", "3: not sure", "3: подожди с этим",
 ])
 def test_replies_that_are_not_edits_parse_as_nothing(reply):
     assert parse_review_reply(reply) is None
@@ -401,17 +418,22 @@ def test_a_replaced_original_brings_its_duplicates_back(ledger):
     assert core.claim_events(ledger, copy, detail=True)[-1]["detail"] == {"target_dropped": old}
 
 
-def test_short_assent_for_edits():
+def test_plain_assents():
     assert all(is_assent(r) for r in ("ok", "👍", "yes please", "да, давай", "ok all"))
     assert not any(is_assent(r) for r in ("ok, drop 2", "3: text", "no", "👍 no", "please"))
+
+
+def turn_approval(*args):
+    """The locator of the approving message, or None."""
+    return (approval(*args) or (None,))[0]
 
 
 def test_turn_approval_rules(state_db):
     ok = say(state_db, "ok")
     assert turn_approval(state_db, "tg1", "ok", "review") == ok
     assert turn_approval(state_db, "tg1", "ok", "undo") is None
-    assert turn_approval(state_db, "tg1", "ok", "free") is None  # short free quotes only from a list
-    assert turn_approval(state_db, "tg1", "ok", "free", is_assent) == ok
+    assert turn_approval(state_db, "tg1", "ok", "free") is None  # too short for a free quote
+    assert turn_approval(state_db, "tg1", "ok", "edit") is None  # an edit needs the owner's own "N: text"
     assistant_works(state_db)
     assert turn_approval(state_db, "tg1", "ok", "review") == ok  # the turn is still running
     assistant_replies(state_db)
@@ -434,7 +456,7 @@ def test_turn_approval_rules(state_db):
         say(state_db, reply)
         assert turn_approval(state_db, "tg1", reply, "review") is None, reply
         assert turn_approval(state_db, "tg1", reply, "undo") is None, reply
-    for word in ("undo", "Отмени!", "верни"):
+    for word in ("undo", "Отмени!", "верни", "undo please", "отмени пожалуйста", "Отмени, пожалуйста."):
         assistant_replies(state_db)
         undo = say(state_db, word)
         assert turn_approval(state_db, "tg1", word, "undo") == undo
@@ -915,3 +937,148 @@ def test_review_skill_is_the_guided_flow():
                    '"ok"', '"skip"', '"stop"', '"undo"', "evidence_locator"):
         assert phrase in skill, phrase
     assert "version: 3." in skill
+
+
+# ------------------------------------------------------------------ a message approves what it answered
+
+def _decide(provider, action, cid, quote, **kw):
+    return _call(provider, "review_claims", action=action, approval_quote=quote, **{"ids": [cid], **kw})
+
+
+@pytest.mark.parametrize("action, reply", [
+    ("accept", "ok"), ("apply", "ok"), ("reject", "drop 1"), ("edit", "1: Likes black tea."),
+    ("forget", "forget the tea memory")])
+def test_a_decision_on_a_memory_recorded_after_the_message_is_refused(provider, served, state_db, action, reply):
+    app, _ = served
+    with app.lock:
+        seen = _seed(app.conn, "Claim A.")[0]
+        core.suggest(app.conn, seen, action="reject", by="assistant", now=T0)
+    say(state_db, reply, at=time.time() - 5)  # sent, and then the assistant proposes in the same turn
+    new = _call(provider, "propose_claim", text="Likes green tea.", kind="taste", reason="r")["claim"]["id"]
+    _call(provider, "review_claims", action="suggest", id=new, suggestion="accept")
+    if action == "forget":
+        with app.lock:
+            core.accept(app.conn, new)
+    ids = [new] if action in ("edit", "forget") else [seen, new] if action != "reject" else [new]
+    out = _decide(provider, action, new, reply, ids=ids, text="Likes black tea." if action == "edit" else None)
+    assert out.get("error") == "recorded_after_approval", out
+    with app.lock:  # refused whole: the memory the owner did see is not decided either
+        assert core.get(app.conn, seen)["review_status"] == "pending"
+        assert core.get(app.conn, new)["review_status"] == ("accepted" if action == "forget" else "pending")
+        assert core.get(app.conn, new)["forget_reason"] is None
+
+
+def test_an_ok_does_not_apply_a_suggestion_recorded_after_it(provider, served, state_db):
+    # The assistant rewords the memory after the owner's "ok": they never saw that wording.
+    app, _ = served
+    with app.lock:
+        cid = _seed(app.conn, "Likes tea.")[0]
+        core.suggest(app.conn, cid, action="accept", by="assistant", suggested_kind="taste", now=T0)
+    say(state_db, "ok", at=time.time() - 5)
+    _call(provider, "review_claims", action="suggest", id=cid, suggestion="accept", kind="taste", text="Hates tea.")
+    assert _decide(provider, "apply", cid, "ok")["error"] == "recorded_after_approval"
+    with app.lock:
+        assert core.get(app.conn, cid)["review_status"] == "pending"
+
+
+def test_an_ok_sent_in_the_second_the_memory_was_recorded_holds(provider, served, state_db):
+    # Telegram's send time has no fraction of a second, the ledger's has.
+    app, _ = served
+    with app.lock:
+        cid = core.propose(app.conn, text="Likes tea.", kind="taste", origin="assistant_proposal", proposer="assistant",
+                           now="2026-10-01T09:00:00.900Z")["claim"]["id"]
+    say(state_db, "ok", at=1790845200.0)  # 2026-10-01T09:00:00Z
+    assert _decide(provider, "accept", cid, "ok")["results"][0]["review_status"] == "accepted"
+
+
+def test_an_edit_takes_only_the_owners_own_text(provider, served, state_db):
+    app, _ = served
+    with app.lock:
+        a, b = _seed(app.conn, "Claim A.", "Claim B.")
+
+    def edit(cid, quote, text, **kw):
+        return _decide(provider, "edit", cid, quote, text=text, kind="taste", **kw)
+
+    say(state_db, "ok")
+    assert edit(a, "ok", "Likes tea.")["error"] == "approval_quote_not_found"  # an assent names no text
+    assistant_replies(state_db)
+    say(state_db, "please say that I like tea in claim A")
+    assert edit(a, "please say that I like tea in claim A", "Likes tea.")["error"] == "approval_quote_not_found"
+    assistant_replies(state_db)
+    reply = f"1: чай\n#{b}: Likes coffee."  # one edit per line, a short one too
+    say(state_db, reply)
+    assert edit(a, reply, "Hates tea.")["error"] == "approval_not_for_action"
+    assert edit(a, reply, None)["error"] == "approval_not_for_action"
+    assert edit(a, reply, "Likes coffee.")["error"] == "approval_not_for_action"  # said of memory b
+    assert edit(a, reply, "Чай.")["results"][0]["text"] == "Чай."
+    assert edit(b, reply, "Likes coffee.")["results"][0]["text"] == "Likes coffee."
+
+
+def test_a_refused_reply_applies_none_of_its_parts(provider, served, state_db):
+    app, _ = served
+    with app.lock:
+        a, b, c = _seed(app.conn, "Claim A.", "Claim B.", "Claim C.")
+        for cid in (a, b, c):
+            core.suggest(app.conn, cid, action="reject", by="assistant", now=T0)
+    for reply in ("ok, drop 2, 3: не надо", "ok\n1: Likes tea.\n3: не трогай", "да, но не 2, 1: Likes tea."):
+        say(state_db, reply)
+        for action, cid in (("apply", a), ("accept", a), ("reject", b), ("edit", c)):
+            out = _decide(provider, action, cid, reply, text="Likes tea.")
+            assert out.get("error") == "approval_quote_not_found", (reply, action, out)
+        assistant_replies(state_db)
+    with app.lock:
+        assert {core.get(app.conn, i)["review_status"] for i in (a, b, c)} == {"pending"}
+
+
+def hermes_archive(state_db, *tail):
+    """An in-place compaction (hermes_state_messages.py `archive_and_compact`): every row leaves the active set, and
+    the summary and then `tail` (role, content, timestamp) are inserted as the new active rows. A user row keeps its
+    time; an assistant row the gateway replayed has none, so it is dated anew."""
+    db = sqlite3.connect(state_db)
+    db.execute("UPDATE messages SET active = 0, compacted = 1 WHERE active = 1")
+    n = db.execute("SELECT max(id) FROM messages").fetchone()[0] + 1
+    rows = [("user", "[CONTEXT COMPACTION — REFERENCE ONLY] Earlier.\n" + SUMMARY_END, time.time() + 90), *tail]
+    db.executemany("INSERT INTO messages(id, session_id, role, active, compacted, timestamp, content)"
+                   " VALUES (?, 'tg1', ?, 1, 0, ?, ?)", [(n + i, r, ts, text) for i, (r, text, ts) in enumerate(rows)])
+    db.commit()
+    db.close()
+
+
+@pytest.mark.parametrize("answered", [True, False], ids=["answered", "unanswered"])
+def test_an_old_ok_a_compaction_puts_back_approves_nothing(provider, served, state_db, answered):
+    # A background notice opens a turn; a compaction in it drops the notice and puts the owner's last message back as
+    # the newest user row, with its own old time (`_ensure_compressed_has_user_turn`). Every claim is older than it.
+    app, _ = served
+    with app.lock:
+        a, b = _seed(app.conn, "Claim A.", "Claim B.")
+    sent = time.time() + 60
+    say(state_db, "ok", at=sent)
+    assert _decide(provider, "accept", a, "ok")["errors"] == [{"id": a, "error": "kind_required"}]  # it is live
+    if answered:
+        assistant_replies(state_db)
+    say(state_db, "[IMPORTANT: Background process p1 exited with code 0]")
+    hermes_archive(state_db, ("user", "ok", sent))
+    with app.lock:
+        core.suggest(app.conn, b, action="reject", by="assistant", now=T0)
+    assert _decide(provider, "apply", b, "ok").get("error") == "approval_quote_not_found"
+    hermes_archive(state_db, ("user", "ok", sent))  # and after one more compaction
+    assert _decide(provider, "apply", b, "ok").get("error") == "approval_quote_not_found"
+    with app.lock:
+        assert core.get(app.conn, b)["review_status"] == "pending"
+
+
+def test_a_quick_ok_holds_through_a_compaction_in_its_turn(provider, served, state_db):
+    # Sent while the assistant was still writing: its row comes after a reply dated later. The compaction keeps that
+    # reply and dates it anew.
+    app, _ = served
+    with app.lock:
+        a, b = _seed(app.conn, "Claim A.", "Claim B.")
+        for cid in (a, b):
+            core.suggest(app.conn, cid, action="reject", by="assistant", now=T0)
+    sent = time.time() + 60
+    assistant_replies(state_db, "Clear these two?")
+    say(state_db, "ok", at=sent)
+    assert _decide(provider, "apply", a, "ok")["results"]
+    assistant_works(state_db)
+    hermes_archive(state_db, ("assistant", "Clear these two?", time.time() + 95), ("user", "ok", sent))
+    assert _decide(provider, "apply", b, "ok")["results"]

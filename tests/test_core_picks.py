@@ -100,7 +100,7 @@ def test_the_budget_cuts_picks_from_the_end(ledger):
     assert out["claim_ids"] == [fix] + picked[:2] and out["dropped_ids"] == picked[2:]
 
 
-@pytest.mark.parametrize("change", ["forget", "undo_auto", "reject_auto"])
+@pytest.mark.parametrize("change", ["forget", "reject_auto"])
 def test_a_picked_claim_leaves_the_core_once_it_is_no_longer_current(ledger, change):
     kept = _reviewed(ledger, "Likes green tea.")
     gone = _auto(ledger, "Lives in Quendorf.", "identity", key="city")
@@ -108,8 +108,6 @@ def test_a_picked_claim_leaves_the_core_once_it_is_no_longer_current(ledger, cha
     assert gone in compile_core(ledger)["claim_ids"]
     if change == "forget":
         core.forget(ledger, gone, "no longer true")
-    elif change == "undo_auto":
-        core.undo_auto_accept(ledger, gone)
     else:
         core.reject(ledger, gone)
     assert compile_core(ledger)["claim_ids"] == [kept]

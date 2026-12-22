@@ -103,16 +103,12 @@ def test_without_a_core_dir_nothing_is_published(provider, served, state_db):
 def test_auto_added_memory_enters_the_core_after_the_owners_review(provider, served, state_db, tmp_path):
     app, _ = served
     app.core_dir = tmp_path / "core"
-    with app.lock:
-        old = core.propose(app.conn, text="Alex lives in Brask.", kind="identity", origin="assistant_proposal",
-                           proposer="assistant", subject_key="city", now=T0)["claim"]["id"]
-        core.accept(app.conn, old, now=T0)
     say(state_db, "I moved to Quendorf last spring")
     stated = _call(provider, "propose_claim", text="Alex lives in Quendorf.", kind="identity", subject_key="city",
                    reason="the owner said so", quote="moved to Quendorf", auto=True, valid_from="2026-11-01")
     assert stated["auto_accepted"] is True and stated["claim"]["reviewed_at"] is None
-    # It replaced a core memory: the core is republished without either until the owner reviews it.
-    assert stated["core"]["claims"] == 0 and "Brask" not in _published(app) and "Quendorf" not in _published(app)
+    # The core is republished without it until the owner reviews it.
+    assert stated["core"]["claims"] == 0 and "Quendorf" not in _published(app)
     assert "Quendorf" in provider.prefetch("Where does Alex live, Quendorf?", session_id="tg1")
     _turn(state_db, "ok")
     out = _call(provider, "review_claims", action="accept", ids=[stated["claim"]["id"]], approval_quote="ok")

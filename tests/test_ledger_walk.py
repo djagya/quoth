@@ -34,7 +34,7 @@ LOCS = ["hermes:tg1:1", "hermes:tg1:2", "hermes:tg1:3", "hermes:tg1:4"]
 DAYS = ["2026-12-0%d" % d for d in range(1, 6)] + [None]  # None: undated, true since proposed
 KEYS = ["city", "city", "home", None]
 OPS = ["prop"] * 5 + ["propsup", "propsup", "tie", "again", "again", "rerun", "accept", "reject", "edit",
-                      "forget", "undo", "undo_auto", "reopen"]
+                      "forget", "undo", "reopen"]
 QUOTES = ["w%d" % n for n in range(12)]  # the words a verified proposal quotes: equal ones overlap
 # Who says it: (origin, verified). Only the owner's verified words restate a date.
 ORIGINS = [("owner_statement", True), ("owner_note", True), ("owner_note", False), ("assistant_proposal", False),
@@ -272,10 +272,6 @@ class Walk:
         elif op == "undo" and self.batches:
             out = core.undo_batch(conn, rnd.choice(self.batches), now=self.now())
             self.removed -= {r["id"] for r in out["results"] if r.get("undone") == "rejected"}
-        elif op == "undo_auto":
-            ids = [r["id"] for r in rows if r["auto_accepted"]]
-            if ids:
-                core.undo_auto_accept(conn, rnd.choice(ids), now=self.now())
         elif op == "reopen":
             assert self.reopen() == _rows(self.conn), "opening the ledger again changed a claim"
 

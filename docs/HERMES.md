@@ -146,15 +146,14 @@ available there, and the guide tells the model to use them only when the owner a
 chat, or in the message `locator` or note `note_path` names), `locator`
 (`hermes:<session>:<message>` of an owner's message in another chat, from `owner_messages`),
 `note_path` (a vault note holding `quote` in its indexed text, across passages too: the claim is
-`owner_note`), `agreement_quote` (the owner's words agreeing to the assistant's
-recommendation; recorded as the assistant's proposal and always reviewed), `valid_from`
+`owner_note`), `valid_from`
 (when the fact became true, `YYYY-MM-DD` or an ISO time; default: when the cited message was
 sent, or the cited note's validated writing date), `auto` (add at once, unreviewed: only with
 the owner's verified words, refused for inferences with `auto_needs_owner_words`; the claim
 stays pending and the result says `auto_refused` for consent (`consent_needs_review`), words or a quote
 shared with a claim that is not a live value (dropped, expired, forgotten or corrected: `has_history`), a quote that
 overlaps a live claim's (a compaction copy, a message sent again: `same_quote`), another value the same source gave the
-same subject at the same instant (compared by day) without `supersedes` (`same_source`), another value of the subject dated at the same instant as its current one, or on the same day when either is only a date (a date is its midnight), without `supersedes` (`same_date`), a `supersedes` naming a claim dated after it (`dated_before_named`) or a note of the explicit recall tier
+same subject at the same instant (compared by day) without `supersedes` (`same_source`), another value of the subject dated at the same instant as its current one, or on the same day when either is only a date (a date is its midnight), without `supersedes` (`same_date`), a `supersedes` naming a claim dated after it (`dated_before_named`), a value that would replace one the owner reviewed (`reviewed_value`) or a note of the explicit recall tier
 (`private_note`); a note without a checked date needs `valid_from`, `valid_from_required`),
 `subject_key` (a stable slot such as `home_city`), `supersedes` (claim id), `confidence`
 (0–1). Returns the reconcile `decision` (`add`, `noop_duplicate`, `replace_pending`,
@@ -162,7 +161,7 @@ same subject at the same instant (compared by day) without `supersedes` (`same_s
 than the memory that holds now) and up
 to 3 `closest` claims. Kinds: `identity`, `preference`,
 `consent`, `correction`, `environment`, `person`, `taste`, `project_state`, `episode`,
-`pointer`. See [LEDGER.md](LEDGER.md).
+`pointer`. A `text` or `quote` holding a credential is refused (`credential`). See [LEDGER.md](LEDGER.md).
 
 **`review_claims`**: `action` is one of:
 
@@ -176,9 +175,8 @@ to 3 `closest` claims. Kinds: `identity`, `preference`,
 | `suggest` | no | `id`, `suggestion` (`accept`, `reject`, `duplicate`, `stale`, `keep`, `covered`), `kind`, `topic` (≤ 40), `text` (rewrite), `duplicate_of`, `evidence_locator` (≤ 300), `note` |
 | `apply` | yes | `ids` (≤ 200), or `bucket` (`duplicate`, `covered`, `stale`, `reject`) with `bucket_stamp` |
 | `accept`, `reject` | yes | `ids` (≤ 50); on an unreviewed auto-added memory, accept marks it reviewed and reject drops it |
-| `edit` | yes | one `id`, `text` and/or `kind` |
+| `edit` | yes | one `id`, `text` (the owner's own, from their "N: text"), `kind` |
 | `forget` | yes | one accepted `id`, `reason` |
-| `undo_auto` | yes | one `id` |
 | `undo` | yes | – (reverts what the owner's previous message decided) |
 
 Decisions carry `approval_quote`, the owner's whole reply in this turn, verbatim. The
@@ -544,7 +542,7 @@ query string.
 | GET | `/v1/health` | – | status of the sidecar, snapshot, ledger queue, lanes, gate, reranker |
 | GET | `/v1/core` | – | `{source, file, text}`: the published core, or `source: "live"` |
 | POST | `/v1/prefetch` | `{query, session_id}` | `{text, claims, evidence, evidence_status, ...}` |
-| POST | `/v1/propose` | `{text, kind, reason, quote?, locator?, note_path?, agreement_quote?, valid_from?, auto?, subject_key?, supersedes?, confidence?, session_id, proposer?}` | `{decision, auto_accepted, claim, closest}` |
+| POST | `/v1/propose` | `{text, kind, reason, quote?, locator?, note_path?, valid_from?, auto?, subject_key?, supersedes?, confidence?, session_id, proposer?}` | `{decision, auto_accepted, claim, closest}` |
 | POST | `/v1/review` | `{action, context, session_id, approval_quote?, ...}` | per action |
 | POST | `/v1/evidence` | `{query, k?, session_id?}` | the evidence bundle |
 | POST | `/v1/mirror` | `{action, target, content}` | `{decision, claim_id}` or `{decision: "ignored"}` |
@@ -559,7 +557,7 @@ a stable code that never contains paths or content.
 | Status | When | Example codes |
 |---|---|---|
 | 200 | success | – |
-| 400 | refused request | `invalid_length` (non-integer or negative `Content-Length`), `invalid_json`, `invalid_<field>` (wrong type), `context_required`, `review_requires_primary_session`, `approval_quote_required`, `approval_quote_not_found`, `approval_not_for_action`, `unknown_action`, `invalid_evidence_request`, `invalid_episodes_request`, ledger refusals |
+| 400 | refused request | `invalid_length` (non-integer or negative `Content-Length`), `invalid_json`, `invalid_<field>` (wrong type), `context_required`, `review_requires_primary_session`, `approval_quote_required`, `approval_quote_not_found`, `approval_not_for_action`, `recorded_after_approval`, `unknown_action`, `invalid_evidence_request`, `invalid_episodes_request`, ledger refusals |
 | 404 | unknown path | `not_found` |
 | 405 | known path, wrong method (any method, including `PUT`, `DELETE`, `PATCH`, `HEAD`, `OPTIONS`); carries an `Allow` header | `method_not_allowed` |
 | 409 | another review assist is running | `assist_busy` |
@@ -710,9 +708,6 @@ becomes a claim by itself.
   than three intervals.
 - A lane DB records its role and refuses to be opened as the other one. It can be deleted and
   rebuilt from `state.db` at any time.
-
-To keep something the owner agreed to, the assistant proposes it with `agreement_quote`;
-it is recorded as the assistant's proposal with the verified locator and waits for review.
 
 ```sh
 quoth episodes ingest                              # assistant lane, $QUOTH_HOME/episodes.db

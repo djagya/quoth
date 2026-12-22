@@ -132,7 +132,7 @@ folded; any source), whatever their status:
   to start, when that is before its stored end. This is read each time and never stored, so a value
   that arrives later between a restated date and the value's start just moves the shown "since" to
   the first restated date after it.
-- **A quote that overlaps a live claim's quote**, in other words (a message Hermes copied when it
+- **A quote that overlaps a live claim's quote** (equal, held whole when it has at least 4 words, or a long shared run), in other words (a message Hermes copied when it
   compacted the chat, a message sent again, a note and a message saying it alike): stored, pending
   (`same_quote`); it expires no pending proposal. The owner tells whether it is the same fact.
 - **Words, a quote or a source with any other history** (a claim with the same words, an
@@ -170,7 +170,8 @@ even without `auto` when the caller can check notes (the sidecar; the CLI record
 `auto_refused`, when it is a `consent` claim or its subject's current value is one
 (`consent_needs_review`: a consent memory grants permission to act), for `has_history`,
 `same_quote`, `same_source` and `same_date` (see "The same fact again"), for `dated_before_named` (it names
-in `supersedes` a claim dated after it: the owner confirms the correction), or, in the sidecar, when the
+in `supersedes` a claim dated after it: the owner confirms the correction), for `reviewed_value` (it would
+replace a value the owner reviewed; one dated before that value is added as its history), or, in the sidecar, when the
 note is of the explicit recall tier (`private_note`). The sidecar refuses `auto` for a cited
 note without a checked date unless `valid_from` is given (`valid_from_required`). Duplicates
 go through the reconcile below first. When `auto` was asked for, the claim's `proposed` event records the outcome:
@@ -183,13 +184,14 @@ it, marked `[unreviewed]` (see Compile), or once the owner reviews it before the
 The owner's `accept` marks it reviewed (event `reviewed`; `undo` makes it unreviewed again);
 the owner's `reject` drops it (`rejected` with `was_auto`; `undo` puts it back, unreviewed),
 and its subject is settled again; an `edit` rewords it in the owner's words, reviewed (`undo`
-of the edit brings back the original, still unreviewed). `undo-auto` still returns it to
-pending. Recall marks an unreviewed memory `[unreviewed]`. Claims auto-accepted by earlier releases carry `reviewed_at`
+of the edit brings back the original, still unreviewed). Recall marks an unreviewed memory `[unreviewed]`. Claims auto-accepted by earlier releases carry `reviewed_at`
 and stay in the core. Health counts `unreviewed`.
 
 ## Write-time reconcile
 
-`propose` decides before inserting:
+`propose` refuses a text or quote that holds a credential (`credential`: `quoth.redact`'s patterns, which
+also match an IBAN and any run of 13 to 19 digits), since nothing in the ledger is ever deleted; `seed` leaves
+such rows out and counts them. Then it decides before inserting:
 
 | Decision | When |
 |---|---|
@@ -228,15 +230,20 @@ The `memory-review` skill has the assistant do the sorting and the owner answer 
 grammar: "ok", "ok, drop 3 5", "3: new text", "skip", "stop", "undo".
 
 **Approvals are bound to the turn.** Every decision (`apply`, `accept`, `reject`, `edit`,
-`forget`, `undo_auto`, `undo`) needs `approval_quote` from the owner's message that opened
+`forget`, `undo`) needs `approval_quote` from the owner's message that opened
 the current turn: the session's newest user row must be owner-authored (an injected row
-makes it fail), with no completed assistant reply after it. What that message must say:
+makes it fail), with no completed assistant reply after it. An old message a compaction put back as the
+newest row is not that: a completed reply or another user row stands between its first row and the rows the
+compaction wrote. And a message approves only what was recorded by the second it was sent: a decision on a
+claim (or, for `apply`, a suggestion) recorded later is refused whole (`recorded_after_approval`), so the
+assistant cannot propose something and accept it on the same "ok". What that message must say:
 
 | Decision | The message must be |
 |---|---|
-| `apply`, `accept`, `reject` | the whole reply, parsing as the grammar: an assent word ("ok", "yes", "go ahead", 👍, …), optionally ", drop N …", then any "N: text" edits. A negation anywhere outside an edit's text ("no", "not", "don't", "stop", "skip", …) approves nothing. `apply` and `accept` need the assent; `reject` needs "drop N" with no more ids than numbers; a reply of only "N: text" edits approves only edits |
-| `undo` | an undo word alone ("undo", …) |
-| `edit`, `forget`, `undo_auto` | a quote of 8 to 500 characters from the message, or a short whole reply (an assent for edit, an undo word for undo_auto) |
+| `apply`, `accept`, `reject` | the whole reply, parsing as the grammar: an assent word ("ok", "yes", "go ahead", "да, всё верно", 👍, …), optionally ", drop N …" ("but drop N" too), then any "N: text" edits. A negation anywhere outside an edit's text ("no", "not", "don't", "stop", "skip", …) approves nothing, except "no, 3: new text", which edits 3. `apply` and `accept` need the assent; `reject` needs "drop N" with no more ids than numbers; a reply of only "N: text" edits approves only edits |
+| `edit` | in the same grammar, with the owner's own "N: text" (item N of the round) or "#N: text" (memory N); the new text must be theirs (case, spacing and outer punctuation aside). "3: не курю" is a text; an answer ("3: no", "3: не надо", "3: ok") is not, and refuses the whole reply |
+| `undo` | an undo word alone ("undo", "отмени пожалуйста", …) |
+| `forget` | a quote of 8 to 500 characters from the message |
 
 Assent, drop, negation and undo words are listed in `ledger/authored.py` (English and
 Russian). An assistant text row written in the middle of a turn makes later decisions in that turn
@@ -301,13 +308,13 @@ message (or a review-card tap, `tap:<card>:<n>`). `action=undo` reverts only the
 claims return to pending (pending claims an accept expired come back; a dropped auto-added
 claim returns to memory, unreviewed); a claim an edit created is rejected and the claim it
 reworded stands again. Each time the subject is settled again by date. A batch holding a
-`forget` or `undo_auto` is refused (`not_undoable`); a claim the owner forgot or edited since
+`forget` is refused (`not_undoable`); a claim the owner forgot or edited since
 is left alone (`changed_since`); a second undo finds `nothing_to_undo`; an undone message
 cannot approve again (`approval_spent`). When accepts, edits, reviews or dropped auto-added
 claims were reverted the reply says `core_stale: true`.
 
 **The sidecar republishes the core.** With `--core-dir`, every review decision that changes
-accepted memory (`accept`, `edit`, `forget`, `undo_auto`, an `apply` that accepts, an `undo`
+accepted memory (`accept`, `edit`, `forget`, an `apply` that accepts, an `undo`
 with `core_stale`) ends with `publish_core` under the sidecar's ledger lock, at the budget
 `/v1/core` serves. The reply carries `core: {"published": <sha256>, "claims": <n>}`, or
 `core: {"error": "publish_failed", "reason": <exception class>}` when publishing failed; the
@@ -487,7 +494,6 @@ Claim records and reports print as JSON.
 | `accept ID [--note N]`, `reject ID [--note N]` | decide one claim |
 | `edit ID [--text T] [--kind K] [--note N]` | replace a claim with new wording (accepted) |
 | `forget ID --reason R` | end an accepted claim's validity |
-| `undo-auto ID` | undo an auto-accept |
 | `health [--max-pending 40] [--max-age-days 14] [--core-dir DIR] [--core-budget N]` | queue size, age and churn; with `--core-dir`, whether the published core is stale |
 | `seed --file FILE` | import JSONL `{"text", "kind"?, "reason"?}` as pending `imported` claims |
 | `nudge` | print one review reminder when claims wait, nothing otherwise (read-only) |

@@ -135,7 +135,7 @@ def test_every_memory_route_requires_access(control):
 
 def test_no_write_routes_exist(control):
     app, ids, _ = control
-    for action in ("accept", "reject", "edit", "forget", "apply", "suggest", "undo_auto", "review"):
+    for action in ("accept", "reject", "edit", "forget", "apply", "suggest", "undo", "review"):
         for method in ("POST", "DELETE", "PUT"):
             for route in (f"/memory/{action}", f"/memory/claims/{ids['tea']}/{action}"):
                 assert call(app, PREFIX + route, method, {})[0]["status"] == 404
