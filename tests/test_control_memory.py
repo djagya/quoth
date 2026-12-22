@@ -320,8 +320,9 @@ def test_a_ledger_not_upgraded_yet_is_unavailable(ledger_db):
     conn.commit()
     app = ControlApp()
     app.memory.ledger_path = path
-    headers, out = call(app, PREFIX + "/memory/claims")
-    assert headers["status"] == 503 and out["error"]["code"] == "ledger_unavailable"
+    for method, route, body in ROUTES[:3]:  # the views read from the file
+        headers, out = call(app, PREFIX + route, method, body)
+        assert headers["status"] == 503 and out["error"]["code"] == "ledger_unavailable", route
 
 
 def test_unconfigured_sources_say_so(tmp_path):

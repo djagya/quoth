@@ -543,7 +543,7 @@ _EDGE_RE = re.compile(r"^[\W_]+|[\W_]+$")
 # "3: text" names item 3 of the round, "#12: text" the memory with id 12; "8:30" is a time.
 _ITEM = r"(\d{1,3}|#\d+)\s*:(?!\d\d)"
 _EDIT_START_RE = re.compile(r"(?:^|[\s,;])" + _ITEM)
-_EDIT_SPLIT_RE = re.compile(r"(?:[,;\n]+|(?<=[.!?])\s)\s*(?:" + _AND + r"\s+)?(?=" + _ITEM.replace("(", "(?:", 1) + ")")
+_EDIT_SPLIT_RE = re.compile(r"(?:[,;\n]+|(?<=[.!?])\s)\s*(?:" + _AND + r"\s+)?(?=" + _ITEM.replace("(", "(?:", 1) + ")", re.I)
 _EDIT_RE = re.compile(_ITEM + r"\s*(\S.*)", re.S)
 _CLAUSE_RE = re.compile(r"[,;:.!?\n\u2013\u2014]|\s-\s")
 _CORRECTS_RE = re.compile(r"^\W*(?:no|nope|nah|нет)\b")

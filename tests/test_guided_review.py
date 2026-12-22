@@ -366,6 +366,8 @@ def test_undo_batch_reverts_accept_reject_and_edit_as_events(ledger):
         "ok, drop 2, or", "ok drop 2 instead of")),
     *((reply, {"assent": False, "drop": [], "edits": {3: "Lives in Vienna", 4: "Works at Grove"}})
       for reply in ("3: Lives in Vienna, 4: Works at Grove", "3: Lives in Vienna, and 4: Works at Grove")),
+    ("3: Lives in Vienna. And 4: Works at Grove",
+     {"assent": False, "drop": [], "edits": {3: "Lives in Vienna.", 4: "Works at Grove"}}),
     ("3: Lives in Vienna. 4: Works at Grove. Drives at 8. 8:30 on Mondays",
      {"assent": False, "drop": [], "edits": {3: "Lives in Vienna.", 4: "Works at Grove. Drives at 8. 8:30 on Mondays"}}),
     # A text may open with a word that is an answer when it stands alone, and may hold a time.
