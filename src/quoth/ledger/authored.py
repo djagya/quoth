@@ -628,12 +628,12 @@ def _completed_reply_sql(db: sqlite3.Connection) -> str:
             " AND (active = 1 OR compacted = 1) AND trim(coalesce(content, '')) != ''" + tools + " LIMIT 1")
 
 
-def _turn_message(state_db: str | Path, session_id: str) -> tuple[str, str] | None:
-    """(locator, owner-authored text) of the message that opened the session's current turn.
+def _turn_message(state_db: str | Path, session_id: str) -> tuple[str, str, bool] | None:
+    """(locator, owner-authored text, todo) of the message that opened the session's current turn.
 
     The newest user row (injected rows count) must be owner-authored, and no completed
-    assistant reply may follow it (the turn's own tool-call rows may). A row holding Hermes's todo list opens no
-    turn: a compaction can re-insert an old answer that way, at a new time.
+    assistant reply may follow it (the turn's own tool-call rows may). `todo`: a compaction appended
+    Hermes's todo list to the row.
     """
     try:
         db = sqlite3.connect(f"file:{Path(state_db).resolve()}?mode=ro", uri=True)
@@ -641,8 +641,7 @@ def _turn_message(state_db: str | Path, session_id: str) -> tuple[str, str] | No
             newest = db.execute("SELECT id, content FROM messages WHERE session_id = ? AND role = 'user'"
                                 " AND (active = 1 OR compacted = 1) ORDER BY id DESC LIMIT 1",
                                 (session_id,)).fetchone()
-            if (newest is None or _TODO_HEADER.strip() in str(newest[1])
-                    or db.execute(_completed_reply_sql(db), (session_id, newest[0])).fetchone()):
+            if newest is None or db.execute(_completed_reply_sql(db), (session_id, newest[0])).fetchone():
                 return None
         finally:
             db.close()
@@ -652,7 +651,7 @@ def _turn_message(state_db: str | Path, session_id: str) -> tuple[str, str] | No
     locator = f"hermes:{session_id}:{newest[0]}"
     if authored is None or LOCATOR_RE.fullmatch(locator) is None:
         return None  # an injected turn (kanban wake, cron delivery) is not the owner's answer
-    return locator, authored
+    return locator, authored, _TODO_HEADER.strip() in str(newest[1])
 
 
 def turn_approval(state_db: str | Path, session_id: str, quote: str, mode: str = "free",
@@ -677,7 +676,8 @@ def approval(state_db: str | Path, session_id: str, quote: str, mode: str = "fre
       MAX_QUOTE_CHARS), or, when shorter, the whole message and accepted by `short_reply`
       (`is_assent`, `is_undo`; None: no short reply); a message made only of refusals
       ("no, stop") approves nothing.
-    The claim-quote rules (`StateDbVerifier`, `find_authored`) are separate and unchanged.
+    A whole-message answer never counts on a row with Hermes's todo list: a compaction can re-insert an old "ok" that
+    way, at a new time. The claim-quote rules (`StateDbVerifier`, `find_authored`) are separate and unchanged.
     """
     normalized = _normalize_quote(quote or "")
     if not session_id or not normalized or len(normalized) > MAX_QUOTE_CHARS:
@@ -685,19 +685,20 @@ def approval(state_db: str | Path, session_id: str, quote: str, mode: str = "fre
     turn = _turn_message(state_db, session_id)
     if turn is None:
         return None
-    locator, authored = turn
+    locator, authored, todo = turn
     message = _normalize_quote(authored)
+    whole = normalized == message and not todo
     reply = parse_review_reply(message)
     if mode == "review":
-        ok = normalized == message and reply is not None
+        ok = whole and reply is not None
     elif mode == "undo":
-        ok = normalized == message and is_undo(message)
+        ok = whole and is_undo(message)
     elif _refusal(message):
         ok = False
     elif len(normalized) >= MIN_QUOTE_CHARS:
         ok = normalized in message
     else:
-        ok = normalized == message and short_reply is not None and short_reply(message)
+        ok = whole and short_reply is not None and short_reply(message)
     return (locator, reply) if ok else None
 
 

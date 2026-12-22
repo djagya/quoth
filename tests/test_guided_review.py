@@ -720,6 +720,21 @@ def test_an_old_ok_reinserted_with_hermes_todo_list_approves_nothing(provider, s
         assert core.get(app.conn, b)["review_status"] == "pending"
 
 
+@pytest.mark.parametrize("action, message, extra", [
+    ("forget", "forget #1", {"reason": "sold"}), ("edit", "#1: Sold the kayak in May.", {"text": "Sold the kayak in May."})])
+def test_a_forget_or_edit_naming_its_memory_holds_with_hermes_todo_list_appended(provider, served, state_db, action,
+                                                                                 message, extra):
+    # A compaction at the start of a turn appends the todo list to the owner's new message.
+    app, _ = served
+    with app.lock:
+        a = core.propose(app.conn, text="Sold the kayak.", kind="taste", origin="assistant_proposal",
+                         proposer="assistant")["claim"]["id"]
+        core.accept(app.conn, a)
+    say(state_db, message + "\n\n[Your active task list was preserved across context compression]\n- [>] 1. Book trains.")
+    out = _call(provider, "review_claims", action=action, id=a, approval_quote=message, **extra)
+    assert out.get("ok") and not out.get("error"), out
+
+
 @pytest.mark.parametrize("layout", ["carrier", "row"])
 def test_a_restated_task_does_not_restart_the_approvals_cap(provider, served, state_db, layout):
     app, _ = served

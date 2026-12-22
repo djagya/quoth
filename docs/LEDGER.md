@@ -251,7 +251,8 @@ words or another time). Nothing is stored for this, so a claim citing any copy k
 A task Hermes restates after a compaction (behind its "[STILL IN PROGRESS" header) is not a
 copy: it holds no owner words, and the original row, archived, still carries the
 approval and the quotes. The todo list Hermes appends to a message at a compaction is not the owner's words either: it
-is cut, and a message carrying it approves nothing (the compaction may have re-inserted an old answer). `owner_messages` lists a message once, by the lowest id among its visible rows.
+is cut, and a whole-message answer ("ok", "undo") carrying it approves nothing (the compaction may have re-inserted
+an old one). `owner_messages` lists a message once, by the lowest id among its visible rows.
 
 **Presort assist** (`action=assist`, read-only): near-duplicate clusters among pending and
 accepted claims (BGE-M3 cosine ≥ 0.85) and, per claim, its top vault hit (locator, score,
