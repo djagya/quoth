@@ -425,7 +425,8 @@ def test_compile_core_budget_order_and_labels(ledger):
     "Uses a password manager.", "Invests in bearer instruments.", "Prefers access token rotation.",
     "Менеджер паролей: пароль менеджер", "Phone +49 151 23456789 0", "Call 0049 151 2345 6789",
     "On leave 2026-12-01 2026-12-05.", "Order number 1234567890123456.", "The password is long.", "Пароль это слово.",
-    "Hates password rules (too many).", "The API key expires in May."])
+    "Hates password rules (too many).", "The API key expires in May.",
+    "The password was changed.", "Password's length matters.", "Keeps passwords safe."])
 def test_a_proposal_of_ordinary_words_and_numbers_is_no_credential(ledger, text):
     assert core.propose(ledger, text=text, kind="preference", origin="assistant_proposal", proposer="t")["claim"]
     assert core.seed(ledger, [{"text": text + " (imported)"}])["refused_credential"] == 0
@@ -437,7 +438,9 @@ def test_a_proposal_of_ordinary_words_and_numbers_is_no_credential(ledger, text)
     "sk-abcdefghij12345", "ghp_abcdefghijklmnopqrst1", "Uses a password manager; password hunter2x",
     "DE89 3704 0044 0532 0130 00", "postgres://u:pw@h/db", "Router password: Xk29!mmQ", "My password is Tr0ub4dor&3",
     "пароль это hunter2x", "пароль — hunter2x", 'password "correcthorse"', "The password is «correcthorse»",
-    "secret key XkQpLmZtRwYv", "the api key is abcdefgh1"])
+    "secret key XkQpLmZtRwYv", "the api key is abcdefgh1",
+    "password was hunter2x", "My password's hunter2x", "My password\u2019s hunter2x", "passwords: hunter2x",
+    "пароль был hunter2x"])
 def test_a_real_secret_enters_the_ledger_by_no_way(ledger, text):
     with pytest.raises(core.LedgerRejected, match="credential"):
         core.propose(ledger, text=text, kind="preference", origin="assistant_proposal", proposer="t")

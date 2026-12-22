@@ -14,7 +14,7 @@ import pytest
 from quoth.claim_index import ClaimIndex
 from quoth.episodes import TICK_LOCK
 from quoth.ledger import core
-from quoth.ledger.authored import approval, is_assent, parse_review_reply, previous_authored
+from quoth.ledger.authored import approval, parse_review_reply, previous_authored
 from conftest import SUMMARY_END, hermes_compact
 from test_sidecar import REPO, _call, _load_plugin, provider, served, snapshot_db  # noqa: F401 (fixtures)
 
@@ -346,26 +346,37 @@ def test_undo_batch_reverts_accept_reject_and_edit_as_events(ledger):
     ("#12: Lives in Brask.", {"assent": False, "drop": [], "edits": {"#12": "Lives in Brask."}}),
     ("нет, 3: Живу в Браске.", {"assent": False, "drop": [], "edits": {3: "Живу в Браске."}}),
     ("Поменяй, пожалуйста, #12: Живу в Браске.", {"assent": False, "drop": [], "edits": {"#12": "Живу в Браске."}}),
-    ("ok, change 3: Lives in Brask.", {"assent": True, "drop": [], "edits": {3: "Lives in Brask."}}),
     ("not now, 3: Lives in Brask.", None), ("ok, no, 3: Lives in Brask.", None),
-    # Words before an edit approve nothing and stop nothing: the shape "N: text" is the edit.
+    # An assent before an edit counts when the grammar is all there is, but for a last "but".
     ("да, но 3: живу в Вене", {"assent": True, "drop": [], "edits": {3: "живу в Вене"}}),
     ("ok, but 3: Lives in Vienna", {"assent": True, "drop": [], "edits": {3: "Lives in Vienna"}}),
     ("ok — 3: Lives in Vienna", {"assent": True, "drop": [], "edits": {3: "Lives in Vienna"}}),
-    ("ок, только 3: живу в Вене", {"assent": True, "drop": [], "edits": {3: "живу в Вене"}}),
-    ("да, но, пожалуйста, исправь 3: живу в Вене", {"assent": True, "drop": [], "edits": {3: "живу в Вене"}}),
+    ("ok, all, but 3: Lives in Vienna", {"assent": True, "drop": [], "edits": {3: "Lives in Vienna"}}),
     ("ok, drop 2, but 3: Lives in Vienna", {"assent": True, "drop": [2], "edits": {3: "Lives in Vienna"}}),
+    # Any other words there approve nothing, and the edit stands.
     *((f"{lead} 3: Lives in Vienna", {"assent": False, "drop": [], "edits": {3: "Lives in Vienna"}})
       for lead in ("and", "update", "замени", "no, change", "nope,", "please can you change", "3 is wrong,",
-                   "ok for 1 and 2,", "ok first one,")),  # an assent to some items is no assent to all
+                   "ok for 1 and 2,", "ok first one,", "ok, change", "ок, только", "да, но, пожалуйста, исправь", "no, ok,",
+                   "ok, question about", "да, вопрос по", "ok, except", "да, кроме", "ок, удалить", "давай обсудим",
+                   "давай уберём", "ok, hold on", "sure about", "ok only", "ok unless", "ok if", "yes maybe",
+                   "ok, all but", "ok, all  but")),
     ("Correct #3: Lives in Vienna", {"assent": False, "drop": [], "edits": {"#3": "Lives in Vienna"}}),
     *((f"{lead} 3: Lives in Brask", None) for lead in (
-        "forget", "delete", "ok, drop", "undo", "отмени", "wait,", "no, stop,", "no, ok,", "no, drop 2,", "ok but not")),
+        "forget", "delete", "ok, drop", "undo", "отмени", "wait,", "no, stop,", "no, drop 2,", "ok but not",
+        "ok, drop 2, or", "ok drop 2 instead of")),
+    *((reply, {"assent": False, "drop": [], "edits": {3: "Lives in Vienna", 4: "Works at Grove"}})
+      for reply in ("3: Lives in Vienna, 4: Works at Grove", "3: Lives in Vienna, and 4: Works at Grove")),
     # A text may open with a word that is an answer when it stands alone, and may hold a time.
     *((f"{item}: {text}", {"assent": False, "drop": [], "edits": {key: text}}) for item, key in (("3", 3), ("#3", "#3"))
       for text in ("Later this year moves to Vienna", "Stop suggesting trips to Vienna", "Wakes at 7; 8:30 on weekends",
                    "Wakes at 7\n8:30 on weekends", "больше не курю", "never smokes", "no coffee", "I'm not married",
-                   "not a vegetarian", "не женат", "чай")),
+                   "not a vegetarian", "не женат", "чай", "Not religious", "not vegan", "Is not vegan", "Stop smoking",
+                   # Remarks: the owner's words on that item all the same; the skill has the assistant ask.
+                   "не надо", "не трогай это", "don't change it", "подожди с этим", "wait until I decide",
+                   "skip this one for now", "not relevant", "it's not relevant", "not very important", "не актуально",
+                   "неактуально", "это уже не важно", "never mind", "where is this from?")),
+    ("ok, drop 2, 3: не надо", {"assent": True, "drop": [2], "edits": {3: "не надо"}}),
+    ("ok\n1: Likes tea.\n3: не трогай", {"assent": True, "drop": [], "edits": {1: "Likes tea.", 3: "не трогай"}}),
 ])
 def test_review_reply_grammar(reply, parsed):
     assert parse_review_reply(reply) == parsed
@@ -375,12 +386,10 @@ def test_review_reply_grammar(reply, parsed):
     "10:30 no, stop everything",  # a time, not an edit of item 10
     "1: wait, don't do anything", "3: no", "2: no, 3: yes", "3: нет", "3: ok", "4: drop",
     "ok\n3: new text; drop 4",  # a drop hidden in an edit's text
-    "ok\n3: new text, but drop 4", "3: не надо", "3: не трогай это", "3: нет, оставь", "3: no, leave it",
-    "3: don't change it", "3: not sure", "3: подожди с этим",
-    "3: later", "3: stop", "3: потом", "3: later, busy now", "3: wait until I decide", "3: skip this one for now",
-    "3: not relevant", "3: it's not relevant", "3: not very important", "3: не актуально", "3: неактуально",
-    "3: это уже не важно", "#3: не актуально", "3: never mind", "3: верно", "3: remove it", "3: удали это",
-    "3: Lives in Brask, forget it", "ok\n3: new text; please drop 4",
+    "ok\n3: new text, but drop 4", "3: нет, оставь", "3: no, leave it", "3: not sure",
+    "3: later", "3: stop", "3: потом", "3: later, busy now", "3: верно", "3: remove it", "3: удали это",
+    "3: Lives in Brask, forget it", "ok\n3: new text; please drop 4", "ok, 3: new text, not 4", "ok\n3: new text\nstop",
+    "ok, 3: new text, drop 4: outdated", "3: 👍", "3: ?", "👍 no",
 ])
 def test_replies_that_are_not_edits_parse_as_nothing(reply):
     assert parse_review_reply(reply) is None
@@ -435,11 +444,6 @@ def test_a_replaced_original_brings_its_duplicates_back(ledger):
     assert core.get(ledger, old)["review_status"] == "expired"
     assert core.get(ledger, copy)["review_status"] == "pending"
     assert core.claim_events(ledger, copy, detail=True)[-1]["detail"] == {"target_dropped": old}
-
-
-def test_plain_assents():
-    assert all(is_assent(r) for r in ("ok", "👍", "yes please", "да, давай", "ok all"))
-    assert not any(is_assent(r) for r in ("ok, drop 2", "3: text", "no", "👍 no", "please"))
 
 
 def turn_approval(*args):
@@ -1039,7 +1043,7 @@ def test_a_refused_reply_applies_none_of_its_parts(provider, served, state_db):
         a, b, c = _seed(app.conn, "Claim A.", "Claim B.", "Claim C.")
         for cid in (a, b, c):
             core.suggest(app.conn, cid, action="reject", by="assistant", now=T0)
-    for reply in ("ok, drop 2, 3: не надо", "ok\n1: Likes tea.\n3: не трогай", "да, но не 2, 1: Likes tea."):
+    for reply in ("ok, drop 2, 3: нет", "ok\n1: Likes tea.\n3: удали это", "да, но не 2, 1: Likes tea."):
         say(state_db, reply)
         for action, cid in (("apply", a), ("accept", a), ("reject", b), ("edit", c)):
             out = _decide(provider, action, cid, reply, text="Likes tea.")

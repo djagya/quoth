@@ -43,9 +43,10 @@ the `v*` tags.
 - **An edit is the owner's own text.** `edit` needs their "3: text" or "#12: text" and takes that text only; a
   bare "ok" or a quoted sentence no longer edits.
 - **More plain replies work.** "3: не курю" and "3: no sugar in coffee" are new texts, "да, всё верно" and "yes, all
-  correct" are assents, "да, но удали 2" drops 2, "отмени пожалуйста" undoes. An edit takes any words before it
-  ("да, но 3: …", "update 3: …", "no, 3: …") but a refusal or a drop. A bare "no" or an answer such as "3: не надо" or
-  "3: not relevant" still approves nothing, and refuses the whole reply.
+  correct" are assents, "да, но удали 2" drops 2, "отмени пожалуйста" undoes. "ok, but 3: …" approves the round and
+  edits 3; other words before an edit ("update 3: …", "ok, except 3: …") approve the edit alone. A bare "no" or "3: no"
+  still approves nothing, and refuses the whole reply. Whether "3: not relevant" is a fact or a remark is the
+  assistant's to judge: the review skill has it leave the item and ask.
 - **An auto-add never replaces a value the owner reviewed**: it waits (`reviewed_value`). One dated before that
   value is still added as its history.
 - **Credentials stay out.** A proposal, rewrite or edit whose text or quote holds a password, key, IBAN or card number is

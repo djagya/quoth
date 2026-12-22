@@ -16,7 +16,6 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from ..redact import redact
-from ..relevance import terms
 
 ALLOWED_SOURCES = {"telegram"}
 SYNTHETIC_PREFIXES = (
@@ -534,27 +533,23 @@ NEGATION_WORDS = frozenset((
     "no", "not", "nope", "nah", "never", "don't", "dont", "stop", "skip", "wait", "cancel", "later",
     "нет", "не", "ни", "никогда", "отмена", "стоп", "хватит", "подожди", "погоди", "потом", "пропусти",
     "пропустить"))
-# Words that ask to drop, forget or undo what they name: never an edit of it ("forget 3: Lives in Brask").
+# Words that drop, forget or undo what they name.
 _OFF_WORDS = frozenset((*DROP_WORDS, *(r.split()[0] for r in UNDO_REPLIES), "delete", "remove", "forget", "забудь"))
-# A text of item N made of nothing but these and negations is an answer about the item ("3: don't change it").
-_ANSWER_WORDS = ASSENT_WORDS | ASSENT_FILLERS | _OFF_WORDS | frozenset((
-    "it", "it's", "this", "that", "that's", "is", "do", "change", "touch", "edit", "keep", "remember", "save", "add",
-    "need", "mind", "matter", "now", "yet", "very", "thanks",
-    "это", "этого", "так", "уже", "больше", "очень", "стоит", "меняй", "менять", "трогай", "трогать", "запоминай", "сохраняй",
-    "добавляй", "удаляй", "удалять", "убирай", "правда", "знаю", "уверен", "сейчас", "спасибо"))
+# The review's own words: a text of nothing else says nothing of the owner.
+_REVIEW_WORDS = ASSENT_WORDS | ASSENT_FILLERS | NEGATION_WORDS | _OFF_WORDS | {
+    "it", "this", "that", "это", "but", "and", "но", "и", "а"}
+_AND = r"\b(?:but|and|но|и|а)"
 _EDGE_RE = re.compile(r"^[\W_]+|[\W_]+$")
 # "3: text" names item 3 of the round, "#12: text" the memory with id 12; "8:30" is a time.
 _ITEM = r"(\d{1,3}|#\d+)\s*:(?!\d\d)"
 _EDIT_START_RE = re.compile(r"(?:^|[\s,;])" + _ITEM)
-_EDIT_SPLIT_RE = re.compile(r"[;\n]+\s*(?=" + _ITEM.replace("(", "(?:", 1) + ")")
+_EDIT_SPLIT_RE = re.compile(r"[,;\n]+\s*(?:" + _AND + r"\s+)?(?=" + _ITEM.replace("(", "(?:", 1) + ")")
 _EDIT_RE = re.compile(_ITEM + r"\s*(\S.*)", re.S)
-# Before an edit: a "no" that corrects the item, a "please", and the last word when nothing parts it from the number.
-_CORRECTS_RE = re.compile(r"^\s*(?:no|nope|nah|нет)\b[\s,.!]*")
-_PLEASE_RE = re.compile(r"[\s,]*\b(?:please|пожалуйста)\b[\s,]*")
-_LEAD_RE = re.compile(r"(?:^|(?<=[\s,;:.!]))([^\W\d][\w']*)\s+$")
+_CLAUSE_RE = re.compile(r"[,;:.!?\n\u2013\u2014]|\s-\s")
+_CORRECTS_RE = re.compile(r"^\W*(?:no|nope|nah|нет)\b")
+_TRAILING_AND_RE = re.compile(r"(?<!\ball\s)" + _AND + r"[\s,]*$")  # "all but 3" leaves 3 out
 _NUMS = r"\d{1,3}(?:\s*(?:,|and|и)?\s*\d{1,3})*"
-_AND = r"(?:(?:but|and|но|и|а)\s+)?"
-_DROP = _AND + r"(?:" + "|".join(DROP_WORDS) + r")\s+"
+_DROP = r"(?:" + _AND + r"\s+)?(?:" + "|".join(DROP_WORDS) + r")\s+"
 _DROP_RE = re.compile(r"(?:^|[\s,;:.!])" + _DROP + "(" + _NUMS + r")[\s.!,;]*$")
 
 
@@ -583,12 +578,6 @@ def _assent_head(head: str) -> tuple[bool, list[int]] | None:
     return assent, [int(n) for n in re.findall(r"\d+", drop[1])] if drop else []
 
 
-def is_assent(message: str) -> bool:
-    """The whole message is a plain assent ("ok", "yes please", "👍")."""
-    head = _assent_head(message)
-    return head is not None and head[0] and not head[1] and not _negated(message)
-
-
 def is_undo(message: str) -> bool:
     words = [w for w in re.findall(r"[\w']+", reply_key(message)) if w not in ("please", "пожалуйста")]
     return " ".join(words) in UNDO_REPLIES
@@ -609,9 +598,11 @@ def _negated(text: str) -> bool:
 def parse_review_reply(message: str) -> dict | None:
     """the owner's reply to a review round, or None when it is not the grammar.
 
-    `ok` / `ok, drop 3 5` / `3: new text` / `#12: new text` (edits last, one per line or after `;`), or
-    a combination; `edits` is {3: text, "#12": text}. A negation or refusal word anywhere outside an
-    edit's text refuses it whole, but for the "no" of a correction ("no, 3: new text").
+    `ok` / `ok, drop 3 5` / `3: new text` / `#12: new text` (edits last, one per line or after `;` or `,`), or a
+    combination; `edits` is {3: text, "#12": text}. This proves whose words they are and which item they name; the
+    assistant judges what they mean ("3: not relevant" parses as an edit). So the defaults are opposite: assent and
+    drop reach items the owner did not type, and any word outside their closed list refuses them; the text of an edit
+    is one item in the owner's own words, and is taken as written but for what `_not_an_edit` names.
     """
     text = unicodedata.normalize("NFC", message or "").strip()
     start = _EDIT_START_RE.search(text)
@@ -629,47 +620,30 @@ def parse_review_reply(message: str) -> dict | None:
 
 
 def _edit_head(head: str) -> tuple[bool, list[int]] | None:
-    """`_assent_head` of what stands before a reply's edits. An edit needs no known word before it ("update 3: …"):
-    it approves only the text the owner wrote. An assent or a drop there counts when the grammar is all there is but for
-    the edit's own one or two words, next to its number ("ok, but change 3: …", not "ok for 1, 3: …"). A negation, or
-    a word that drops, forgets or undoes and names no number of its own, refuses the reply."""
-    head = _PLEASE_RE.sub(" ", unicodedata.normalize("NFC", head).casefold().replace("\u2019", "'"))
+    """`_assent_head` of what stands before a reply's edits, less a last "but" ("ok, but 3: …"). Outside that
+    grammar ("update 3: …", "ok, except 3: …"), or after a "no" that corrects the item ("no, 3: …"), the words approve
+    nothing and the edits stand; a negation, or a word that drops, forgets or undoes, refuses the reply (None)."""
+    head = " ".join(unicodedata.normalize("NFC", head).casefold().replace("\u2019", "'").split())
     head, corrects = _CORRECTS_RE.subn("", head)
     if _negated(head):
         return None
-    parsed = _assent_head(head)
-    for _ in range(2):
-        if parsed is None and (lead := _LEAD_RE.search(head)) and lead[1] not in _OFF_WORDS:
-            head = head[:lead.start()]
-            parsed = _assent_head(head)
-    if parsed is None and not _OFF_WORDS.intersection(_words(head)):
-        parsed = False, []
-    return None if corrects and parsed != (False, []) else parsed
+    parsed = _assent_head(_TRAILING_AND_RE.sub("", head))
+    if parsed is not None and not corrects:
+        return parsed
+    return None if _OFF_WORDS.intersection(_words(head)) else (False, [])
 
 
-# "x, but drop 4", "x; forget it": a decision written into an edit's text.
-_OFF_CLAUSE_RE = re.compile(r"(?:^|[,;.\n])\s*" + _AND + r"(?:please\s+|пожалуйста\s+)?(?:" + "|".join(sorted(_OFF_WORDS))
-                            + r")(?:\s+(?:\d|(?:it|this|that|это|его|её)\b)|\W*$)")
-_NO_CLAUSE_RE = re.compile(r"^(?:" + "|".join(sorted(NEGATION_WORDS)) + r")\s*(?:[,.!;:\u2013\u2014]|-\s|$)")  # "no, leave it"
-_HOLD_WORDS = NEGATION_WORDS - {"no", "not", "never", "don't", "dont", "нет", "не", "ни", "никогда"}
+def _review_only(text: str) -> list[str]:
+    """The words of `text`, numbers aside, when all are the review's own; else none."""
+    words = [w for w in _words(text) if not w.isdigit()]
+    return words if all(w in _REVIEW_WORDS or _negation(w) for w in words) else []
 
 
 def _not_an_edit(text: str) -> bool:
-    """Edit text that is really an answer about the item, by its shape. A text says something of its own:
-    - it is not made of the review's own words alone ("3: ok", "3: не надо", "3: don't change it");
-    - it is no bare predicate of the item, "not" and one word or "не" and one word in -о ("3: not relevant",
-      "3: не актуально"); "3: не курю" and "3: no sugar" name a fact;
-    - it opens with no refusal that stands alone ("3: no, leave it"), and after a word that puts the item off it still
-      has two content words ("3: stop suggesting trips to Vienna", not "3: подожди с этим");
-    - it holds no decision on an item ("x; drop 4")."""
-    folded = unicodedata.normalize("NFC", text).casefold().replace("\u2019", "'").strip()
-    words = _words(folded)
-    said = [w for w in words if w not in _ANSWER_WORDS and not _negation(w)]
-    if not said or is_assent(text) or _NO_CLAUSE_RE.match(folded) or _OFF_CLAUSE_RE.search(folded):
-        return True
-    bare = " ".join(w for w in words if w not in _ANSWER_WORDS)
-    return (re.fullmatch(r"(?:not|isn't) [\w']+|не ?\w+о", bare) is not None
-            or words[0] in _HOLD_WORDS and len(terms(" ".join(said))) < 2)
+    """Edit text that is a reply by its form: no word at all ("3: 👍"), review words alone ("3: no", "3: удали это"), or
+    a clause of them that refuses or drops ("…; drop 4", "…, not 4", "no, leave it")."""
+    return (not reply_key(text) or bool(_review_only(text))
+            or any(_negation(w) or w in _OFF_WORDS for c in _CLAUSE_RE.split(text) for w in _review_only(c)))
 
 
 def _refusal(message: str) -> bool:

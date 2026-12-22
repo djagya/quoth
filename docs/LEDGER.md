@@ -242,12 +242,16 @@ makes it fail), with no completed assistant reply after it. An old message a com
 newest row is not that: in some session that holds it, a completed reply or another user row stands between its first row there and the
 rows the compaction wrote. And a message approves only what was recorded by the second it was sent: a decision on a
 claim (or, for `apply`, a suggestion) recorded later is refused whole (`recorded_after_approval`), so the
-assistant cannot propose something and accept it on the same "ok". What that message must say:
+assistant cannot propose something and accept it on the same "ok".
+
+The guard proves whose words they are and which item they name; the assistant judges what they mean ("3: not relevant" is a
+remark, and the skill has it ask). So an assent or a drop, which reaches items the owner did not type, is refused on
+any word it does not know, and the text of an edit is taken as written. What the message must say:
 
 | Decision | The message must be |
 |---|---|
-| `apply`, `accept`, `reject` | the whole reply, parsing as the grammar: an assent word ("ok", "yes", "go ahead", "да, всё верно", 👍, …), optionally ", drop N …" ("but drop N" too), then any "N: text" edits. A negation anywhere outside an edit's text ("no", "not", "don't", "stop", "skip", …) approves nothing, except "no, 3: new text", which edits 3. An assent before an edit counts when only one or two words of the edit's own follow it ("да, но 3: …", "ok, please change 3: …"; "ok for 1, 3: …" approves the edit alone). `apply` and `accept` need the assent; `reject` needs "drop N" with no more ids than numbers; a reply of only "N: text" edits approves only edits |
-| `edit` | in the same grammar, with the owner's own "N: text" (item N of the round) or "#N: text" (memory N); the new text must be theirs (case, spacing and outer punctuation aside). Any words may stand before it ("update 3: …") but a refusal, or a word that drops, forgets or undoes. "3: не курю" is a text; an answer about the item ("3: no", "3: не надо", "3: not relevant", "3: later", "3: ok") is not, and refuses the whole reply. "8:30" is a time, never item 8 |
+| `apply`, `accept`, `reject` | the whole reply, parsing as the grammar: an assent word ("ok", "yes", "go ahead", "да, всё верно", 👍, …), optionally ", drop N …" ("but drop N" too), then any "N: text" edits. A negation anywhere outside an edit's text ("no", "not", "don't", "stop", "skip", …) approves nothing, except "no, 3: new text", which edits 3. Before an edit, an assent or a drop counts when at most a "but" or an "and" follows it ("да, но 3: …"); with any other words ("ok, except 3: …", "ok, change 3: …", "ok, all but 3: …") the reply approves the edit alone. `apply` and `accept` need the assent; `reject` needs "drop N" with no more ids than numbers; a reply of only "N: text" edits approves only edits |
+| `edit` | in the same grammar, with the owner's own "N: text" (item N of the round) or "#N: text" (memory N); the new text must be theirs (case, spacing and outer punctuation aside). Any words may stand before it ("update 3: …") but a refusal, or a word that drops, forgets or undoes. Edits stand one per line, or after ";" or ",". A text of review words alone ("3: no", "3: ok", "3: удали это"), or with a clause of them that refuses or drops ("3: tea, not 4", "3: tea; drop 4"), refuses the whole reply. "8:30" is a time, never item 8 |
 | `undo` | an undo word alone ("undo", "отмени пожалуйста", …) |
 | `forget` | a quote of 8 to 500 characters from the message |
 

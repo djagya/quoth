@@ -57,11 +57,12 @@ def redact(text: str) -> tuple[str, int]:
     return text, hits
 
 
-# What stands after a label, which an "is" or a dash may part from it: a value when a ":" or "=" gives it, it is quoted, or it is
-# no plain word ("hunter2x", "XkQpLm"); prose otherwise ("password manager", "the password is long").
-_LABELLED = re.compile(r"(?i)(?:\b(password|passwd|pwd|пароль)|(?:api|secret|access|auth|private)[-_ ]?"
-                       r"(?:key|token|password|pwd|secret))\b(?:\s+(?:is|это|[-\u2013\u2014])(?=[\s:=]))?(\s*[:=]\s*|\s+)"
-                       r"((?(1)\S{4,}|\S{8,}))")
+# What stands after a label ("password", "passwords", "password's"), which an "is", a "was" or a dash may part from it: a value
+# when a ":" or "=" gives it, it is quoted, or it is no plain word ("hunter2x", "XkQpLm"); prose otherwise ("password
+# manager", "the password is long").
+_LABELLED = re.compile(r"(?i)(?:\b(password|passwd|pwd|парол[ьи])|(?:api|secret|access|auth|private)[-_ ]?"
+                       r"(?:key|token|password|pwd|secret))(?:['\u2019]?s)?\b"
+                       r"(?:\s+(?:is|was|это|был|[-\u2013\u2014])(?=[\s:=]))?(\s*[:=]\s*|\s+)((?(1)\S{4,}|\S{8,}))")
 _PLAIN = re.compile(r"[^\w\"'\u201c\u201e\u00ab`]*[^\W\d_]+(?:[-'\u2019/][^\W\d_]+)*\W*")
 _MIXED_CASE = re.compile(r"[a-zа-яё][A-ZА-ЯЁ]")
 _CARD_START = re.compile(r"4|5[1-5]|2[2-7]|3[04-9]|6")  # what card networks issue: no year, no phone's 0

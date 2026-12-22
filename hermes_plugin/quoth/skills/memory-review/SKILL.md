@@ -1,7 +1,7 @@
 ---
 name: memory-review
 description: "Use when the owner asks to review memory, or answers a memory-review nudge: presort the Quoth queue yourself, then walk the owner through it topic by topic in short numbered rounds and apply exactly what they answer."
-version: 3.12.0
+version: 3.13.0
 author: quoth
 ---
 
@@ -109,15 +109,24 @@ item number: it is the memory id 12 (section 4c). The sidecar checks the reply
 against this grammar: an assent ("ok", "yes", "да", "👍", "yes please",
 "да, всё верно", "go ahead", "ok all"), optionally
 ", drop <numbers>" ("да, но удали 2" too), then any "N: text" edits (one per
-line, or after ";"). A reply with "not", "no", "нет", "не", "отмена" or similar
-outside an edit's text approves nothing (only "no, 3: new text" still edits 3;
-other words before an edit, "да, но 3: …" or "update 3: …", are fine),
+line, or after ";" or ","). A reply with "not", "no", "нет", "не", "отмена" or similar
+outside an edit's text approves nothing (only "no, 3: new text" still edits 3),
 and each part approves only its own decision: the
 assent applies and accepts, "drop N" rejects those, "N: text" edits one memory to
-exactly that text ("3: не курю" is a new text; "3: no" or "3: not relevant" is not). When a
-call fails with `approval_quote_not_found` or `approval_not_for_action`
-("ok but not 3", "drop 2" for an apply), apply nothing and ask them to say
-it in the grammar. `recorded_after_approval`: the memory, or its suggestion, was
+exactly that text. "ok, but 3: …" is an assent and an edit; with any other words
+before it ("update 3: …", "ok, except 3: …") only the edit stands.
+
+The sidecar proves whose words they are and which item they name. **You judge what
+they mean**: call `edit` only when the words after "N:" are a fact about the owner
+("3: не курю"). When they are a remark about the item ("3: not relevant",
+"3: не надо", a question, "3: …, the rest is ok"), don't call `edit`: leave the item
+pending and ask.
+
+When a call fails with `approval_quote_not_found` ("ok but not 3", "3: no"), the whole
+reply is refused: apply nothing and ask them to say it in the grammar.
+`approval_not_for_action` ("drop 2" for an apply) refuses that decision only: when
+the assent is refused beside a readable edit ("ok, except 3: Lives in Vienna"), make
+the edit and ask about the rest. `recorded_after_approval`: the memory, or its suggestion, was
 recorded after their message, so they have not seen it: nothing was applied; show
 it and wait for a new reply. Never propose or re-suggest something and decide it on
 the same message.
@@ -139,7 +148,8 @@ items than one message continues with `action=digest topic=<same>` until it
 is empty.
 
 After each reply, report one line: "Done: 7 remembered, 2 dropped, 1
-edited. 41 left (about 5 rounds)." List refused ids with their error.
+edited. 41 left (about 5 rounds)." Repeat each edited line as it now reads (from
+the result). List refused ids with their error.
 A dropped memory takes its confirmed copies with it: each reject result
 carries `family` (`ids` = its confirmed copies). When `family.ids` is not
 empty, say so: "Dropped #X and its N confirmed copies." Then send the next
