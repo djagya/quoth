@@ -1,4 +1,4 @@
-"""The core: consent first, reviewed corrections, then a scheduled job's picks (or, before any
+"""The core: reviewed corrections, then a scheduled job's picks (or, before any
 pick, the other reviewed claims); the pick's input pages and its health. Invented claims only."""
 from __future__ import annotations
 
@@ -42,18 +42,18 @@ def _lines(text):
 
 # ------------------------------------------------------------------ compile
 
-def test_without_picks_the_core_is_every_reviewed_claim_consent_first(ledger):
+def test_without_picks_the_core_is_every_reviewed_claim_but_consent(ledger):
     taste = _reviewed(ledger, "Likes green tea.")
-    consent = _reviewed(ledger, "May book trains without asking.", "consent")
+    _reviewed(ledger, "May book trains without asking.", "consent")  # belongs in a skill
     ident = _reviewed(ledger, "Lives in Quendorf.", "identity")
     fix = _reviewed(ledger, "Is not a vegetarian.", "correction")
     _auto(ledger, "Plays the cello.")  # unreviewed: waits for the owner, or for a pick
     _reviewed(ledger, "Ran 5 km on Sunday.", "episode")  # episodes stay in recall
     out = compile_core(ledger)
-    assert out["claim_ids"] == [consent, fix, ident, taste]  # (kind order, consent first; id)
+    assert out["claim_ids"] == [fix, ident, taste]  # (kind order; id)
     assert out["text"].startswith(HEADER) and out["limit"] == 4800  # the owner's 4,800 characters
-    assert out["text"].index("## Consent and boundaries") < out["text"].index("## Corrections")
-    assert _lines(out["text"])[0] == f"- May book trains without asking. (noted on {DAY}) [inferred]"
+    assert _lines(out["text"])[0] == f"- Is not a vegetarian. (noted on {DAY}) [inferred]"
+    assert "trains" not in out["text"] and "Consent" not in out["text"]
     assert "cello" not in out["text"] and "5 km" not in out["text"]
 
 
@@ -75,8 +75,7 @@ def test_the_header_says_plainly_what_each_marker_means(ledger):
     assert "stated in the owner's own words" not in HEADER
 
 
-def test_picks_follow_consent_and_corrections_in_pick_order_as_stored(ledger):
-    consent = _reviewed(ledger, "May book trains without asking.", "consent")
+def test_picks_follow_corrections_in_pick_order_as_stored(ledger):
     fix = _reviewed(ledger, "Is not a vegetarian.", "correction")
     unpicked = _reviewed(ledger, "Likes green tea.")
     cello = _auto(ledger, "Plays the cello.")
@@ -85,21 +84,20 @@ def test_picks_follow_consent_and_corrections_in_pick_order_as_stored(ledger):
     _pick(ledger, [walk, cello, city])
     out = compile_core(ledger)
     # Ids in block order (grouped by kind); within a kind, the pick's order.
-    assert out["claim_ids"] == [consent, fix, city, walk, cello] and unpicked not in out["claim_ids"]
+    assert out["claim_ids"] == [fix, city, walk, cello] and unpicked not in out["claim_ids"]
     assert "- Plays the cello. (since 2026-09-01) [unreviewed]" in _lines(out["text"])
-    assert compile_core(ledger, picked=[cello, walk])["claim_ids"] == [consent, fix, walk, cello]
+    assert compile_core(ledger, picked=[cello, walk])["claim_ids"] == [fix, walk, cello]
 
 
-def test_the_budget_cuts_picks_from_the_end_and_never_cuts_consent(ledger):
-    consent = [_reviewed(ledger, f"May do task {i} without asking, " + "x" * 60, "consent") for i in range(3)]
+def test_the_budget_cuts_picks_from_the_end(ledger):
+    fix = _reviewed(ledger, "Is not a vegetarian.", "correction")
     picked = [_reviewed(ledger, f"Fact number {i} about the owner.") for i in range(4)]
-    room = len(HEADER) + len("\n## Consent and boundaries\n## Taste")
-    small = compile_core(ledger, budget_chars=int(room / 0.8), picked=picked)  # room for the titles only
-    assert small["claim_ids"] == consent and small["chars"] > small["limit"]  # consent over the limit
-    assert small["dropped_ids"] == picked
+    small = compile_core(ledger, budget_chars=math.ceil(len(HEADER) / 0.8), picked=picked)  # the header only
+    assert small["claim_ids"] == [] and small["chars"] <= small["limit"] + 1  # (+1: the final newline)
+    assert small["dropped_ids"] == [fix] + picked  # no kind passes the limit
     two = compile_core(ledger, picked=picked[:2])["chars"]
     out = compile_core(ledger, budget_chars=math.ceil((two + 2) / 0.8), picked=picked)  # room for two
-    assert out["claim_ids"] == consent + picked[:2] and out["dropped_ids"] == picked[2:]
+    assert out["claim_ids"] == [fix] + picked[:2] and out["dropped_ids"] == picked[2:]
 
 
 @pytest.mark.parametrize("change", ["forget", "undo_auto", "reject_auto"])
@@ -162,7 +160,7 @@ def test_pick_refuses_bad_ids_one_by_one_and_stores_the_rest(ledger):
     unreviewed_fix = _auto(ledger, "Does not drink coffee.", "correction")  # not in by itself: pickable
     out = _pick(ledger, [good, 999, consent, fix, episode, pending, good, unreviewed_fix])
     assert out["picked"] == [good, unreviewed_fix]
-    assert out["refused"] == [{"id": 999, "error": "not_found"}, {"id": consent, "error": "always_in"},
+    assert out["refused"] == [{"id": 999, "error": "not_found"}, {"id": consent, "error": "not_core_kind"},
                               {"id": fix, "error": "always_in"}, {"id": episode, "error": "not_core_kind"},
                               {"id": pending, "error": "not_current"}]
     assert picks(ledger) | {"at": None} == {"at": None, "ids": [good, unreviewed_fix], "seen": memory_stamp(ledger),
@@ -175,15 +173,24 @@ def test_pick_refuses_bad_ids_one_by_one_and_stores_the_rest(ledger):
         assert err.value.code == code
 
 
-def test_pick_never_takes_a_permission(ledger):
+def test_a_permission_never_enters_the_core(ledger):
     # D-2410 a: permissions are never auto-picked, reviewed or not (propose keeps an unreviewed one pending, so
     # the state is made by hand here).
     unreviewed = _reviewed(ledger, "May order groceries without asking.", "consent")
     ledger.execute("UPDATE claims SET auto_accepted = 1, reviewed_at = NULL WHERE id = ?", (unreviewed,))
     reviewed = _reviewed(ledger, "May book trains without asking.", "consent")
     out = _pick(ledger, [unreviewed, reviewed])
-    assert out["picked"] == [] and [r["id"] for r in out["refused"]] == [unreviewed, reviewed]
+    assert out["picked"] == [] and out["refused"] == [{"id": unreviewed, "error": "not_core_kind"},
+                                                      {"id": reviewed, "error": "not_core_kind"}]
     assert picks(ledger) is None
+    assert core_input(ledger)["total"] == 0  # not offered to the job
+    # Not as the reviewed successor of a pick either: the picked value leaves and nothing takes its place.
+    old = _auto(ledger, "Likes trains booked early.", key="trains")
+    _pick(ledger, [old])
+    new = core.propose(ledger, text="May book trains early.", kind="consent", origin="assistant_proposal",
+                       proposer="t", subject_key="trains", valid_from="2026-09-15", now=T0)["claim"]["id"]
+    core.accept(ledger, new, now=T0)
+    assert compile_core(ledger)["claim_ids"] == compile_core(ledger, picked=[new])["claim_ids"] == []
 
 
 def test_core_input_pages_the_pickable_claims_with_a_total_and_the_stamp(ledger):

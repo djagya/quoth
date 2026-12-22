@@ -3,9 +3,10 @@
 The output is an immutable file `core-<sha12>.md` plus `core-<sha12>.json`, published
 by atomically replacing the `core.md`/`core.json` symlinks. Hermes reads `core.md`.
 
-What goes in, in this order: the consent claims (permissions and boundaries, never cut), the
-reviewed corrections, then the claims a scheduled job picked (`pick`, newest pick wins), each
-line exactly as stored and dated. Before any pick, the other reviewed claims fill the rest.
+What goes in, in this order: the reviewed corrections, then the claims a scheduled job picked
+(`pick`, newest pick wins), each line exactly as stored and dated. Before any pick, the other
+reviewed claims fill the rest. Consent claims never go in: what the assistant may or may not do
+belongs in its skills, loaded with the task.
 """
 from __future__ import annotations
 
@@ -18,10 +19,10 @@ import uuid
 
 from .core import AUTHORITY, _CURRENT, LedgerRejected, _event, _fmt, _now, _parse, _tx, dated, parse_time, spans
 
-# Section order of the core block, consent first; episodes stay in recall, never in the core.
-CORE_KINDS = ("consent", "correction", "identity", "preference", "environment", "person",
-              "taste", "project_state", "pointer")
-TITLES = {"identity": "Identity", "consent": "Consent and boundaries", "correction": "Corrections",
+# Section order of the core block. Episodes stay in recall, never in the core; so do consent claims.
+CORE_KINDS = ("correction", "identity", "preference", "environment", "person", "taste",
+              "project_state", "pointer")
+TITLES = {"identity": "Identity", "correction": "Corrections",
           "preference": "Preferences", "environment": "Environment", "person": "People",
           "taste": "Taste", "project_state": "Projects", "pointer": "Where things are"}
 HEADER = ("Core memory; each line says since when it holds, or the day it was said. Unmarked lines were reviewed by"
@@ -37,8 +38,8 @@ _NOT_MEMORY = ("proposed", "re_proposed", "suggested", "expired_latest_wins", "e
 
 
 def _always(row) -> bool:
-    """In every core, ahead of any pick: consent claims and reviewed corrections."""
-    return row["kind"] == "consent" or (row["kind"] == "correction" and _reviewed(row))
+    """In every core, ahead of any pick: reviewed corrections."""
+    return row["kind"] == "correction" and _reviewed(row)
 
 
 def _reviewed(row) -> bool:
@@ -66,11 +67,10 @@ def compile_core(conn, budget_chars: int = CORE_BUDGET, headroom: float = 0.2, *
                  picked: list[int] | None = None) -> dict:
     """Return {text, claim_ids, dropped_ids, chars, limit, budget}; fills to budget*(1-headroom).
 
-    `picked` defaults to the stored picks (`picks`). Consent claims always go in, past the limit
-    if they must; then reviewed corrections, then the picked claims in pick order (only those
-    still accepted and current; an edited or replaced pick goes in as its successor when the
-    owner reviewed that), or without picks the other reviewed claims by (kind, id). A
-    claim that does not fit is dropped (`dropped_ids`). Lines are grouped by kind.
+    `picked` defaults to the stored picks (`picks`). Reviewed corrections go in first, then the
+    picked claims in pick order (only those still accepted and current; an edited or replaced pick
+    goes in as its successor when the owner reviewed that), or without picks the other reviewed
+    claims by (kind, id). A claim that does not fit is dropped (`dropped_ids`). Lines are grouped by kind.
     """
     if budget_chars <= 0 or not 0 <= headroom < 1:
         raise ValueError("invalid core budget")
@@ -106,7 +106,7 @@ def compile_core(conn, budget_chars: int = CORE_BUDGET, headroom: float = 0.2, *
         if not _reviewed(row):
             line += " [unreviewed]"
         cost = len(line) + 1 + (0 if row["kind"] in chosen else len(TITLES[row["kind"]]) + 5)
-        if length + cost > limit and row["kind"] != "consent":
+        if length + cost > limit:
             dropped.append(row["id"])
             continue
         chosen.setdefault(row["kind"], []).append((row["id"], line))
@@ -129,9 +129,9 @@ def core_input(conn, *, offset: int = 0, limit: int = 100, budget_chars: int = C
     """What a scheduled job picks the core from, one page at a time.
 
     `items`: the accepted current claims of the core kinds that do not go in by themselves
-    (consent and reviewed corrections do), by (kind, id), each {id, kind, since, reviewed, text};
-    `total` counts them all. `room`: characters left for picks after the header, consent and
-    corrections. `stamp` (first page only, None on later pages): when accepted memory last changed
+    (reviewed corrections do), by (kind, id), each {id, kind, since, reviewed, text};
+    `total` counts them all. `room`: characters left for picks after the header and corrections.
+    `stamp` (first page only, None on later pages): when accepted memory last changed
     (`memory_stamp`), to send back with the pick, so a change made while the job reads stays newer
     than it; a job whose `stamp` is not after `picked.seen` has nothing new to pick. `picked`:
     the stored pick ({at, ids, seen, refused}), or None.
@@ -148,7 +148,7 @@ def core_input(conn, *, offset: int = 0, limit: int = 100, budget_chars: int = C
 
 
 def pick(conn, claim_ids: list[int], stamp: str | None, *, actor: str, now: str | None = None) -> dict:
-    """Store which claims fill the core after consent and corrections, best first.
+    """Store which claims fill the core after the corrections, best first.
 
     `stamp` is the `core_input` stamp the picker read before it chose: the pick covers the memory
     as of then, and a change made while the job ran counts as new. It is stored as `seen`, never

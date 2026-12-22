@@ -135,9 +135,9 @@ you would let change the owner's memory.
 
 **`memory_core`** takes nothing and returns the owner's current core memory as text: the
 short block of accepted memories their assistant loads at the start of every session
-(permissions and boundaries, corrections, then the memories picked for it), each line saying
-since when it holds. It is what that assistant's system prompt starts with: the block's short
-header, then one line per memory.
+(corrections, then the memories picked for it), each line saying since when it holds. It is
+what that assistant's system prompt starts with: the block's short header, then one line per
+memory.
 
 **`memory_search`** takes one field, `question` (1 to 2048 characters), and returns what the
 assistant gets from its `evidence_bundle` tool for that question, as a JSON string:

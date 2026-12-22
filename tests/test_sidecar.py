@@ -1334,5 +1334,7 @@ def test_guide_keeps_instructions_out_of_memory(monkeypatch):
     assert ("An instruction for how you should do your work (add bookings to the calendar, attach "
             "the tickets, reply in a given format) is not a memory claim: record it in your skills, "
             "not with propose_claim.") in guide
-    assert ("What you may or may not do for the owner (a permission or a boundary) is still a "
-            "consent claim.") in guide
+    assert ("So is what you may or may not do for the owner (a permission or a boundary): it goes to "
+            "the skill of the task it is about, or to your standing instructions when it is about no "
+            "single task.") in guide
+    assert "consent claim" not in guide and "permissions and corrections" not in guide

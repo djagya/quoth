@@ -72,9 +72,8 @@ flowchart LR
    later in bulk. A subject's current value and its past
    values follow from its accepted claims ordered by that date, whatever order they arrive in.
 7. `quoth ledger compile-core --publish` (and the sidecar, after each change) writes the core
-   block the plugin loads at session start: consent claims, never cut, then reviewed
-   corrections, then the claims the assistant's nightly job picked (`review_claims`
-   `core_pick`, accepted only from a scheduled job), within 4,800 characters. quoth never
+   block the plugin loads at session start: reviewed corrections, then the claims the
+   assistant's nightly job picked (`review_claims` `core_pick`, accepted only from a scheduled job), within 4,800 characters. quoth never
    rewrites a memory: the job only chooses ids. Every `evidence_bundle` query also returns the
    closest accepted memories, ungated.
 

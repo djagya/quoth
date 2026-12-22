@@ -3,6 +3,16 @@
 Notable changes, newest first. Versions follow `version` in `pyproject.toml`; releases are
 the `v*` tags.
 
+## Unreleased
+
+### Memory
+
+- **Permissions stay out of the core.** An accepted `consent` memory is no longer in every core and the nightly
+  pick refuses it (`not_core_kind`): the plugin now tells the assistant to record what it may or may not do in
+  the skill of that task, or in its standing instructions. A `consent` memory still needs the owner's review and
+  is still found by search. Before you upgrade, move any permission the assistant relies on from the core to its
+  skills.
+
 ## 0.21.0
 
 ### Upgrade
