@@ -389,8 +389,8 @@ class Walk:
         it. Until: where the first of the values that sort after it is shown to start, never before its own since;
         only the current value has no end. Exact where the model fixes the order (no value placed beside a replacer
         dated before it, and every value of its instant filed against it); elsewhere one of those dates. A value
-        replaced by one dated before it never held: it keeps its own date and ends there. The spans of the values
-        that held never overlap. It reads "since" a stated day; when none was stated or restated, "said on" for the
+        whose one replacer is dated before it never held: it keeps its own date and ends there. The spans of the
+        values that held never overlap. It reads "since" a stated day; when none was stated or restated, "said on" for the
         owner's chat words and "noted on" for the rest (a note, the assistant's words, an import). A forgotten value
         is shown nowhere and may sit in two subjects: its own span is not checked."""
         replacers = {v: self.replacers(values, v) for v in values}
@@ -417,7 +417,7 @@ class Walk:
             else:
                 assert shown in restated[v] | {start}, ("shown since is no date the value was given", v, restated[v], shown)
                 assert until is None or until >= shown, ("a past value ends before it began", v, shown, until)
-            if any(self.date[r] < start for r in replacers[v]):
+            if len(replacers[v]) == 1 and self.date[replacers[v][0]] < start:  # two replacers: not judged (`anchor`)
                 assert (shown, until) == (start, start), ("a value corrected to an earlier one still held", v, shown, until)
             if until != shown:
                 spans.append((shown, until))
