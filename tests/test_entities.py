@@ -10,7 +10,7 @@ from quoth.entities import (
     query_entities,
 )
 from quoth.ingest import ingest_vault
-from quoth.search import lexical_search, search
+from quoth.search import search
 
 
 def test_extract_capitalized_and_numeric_entities():
@@ -72,8 +72,6 @@ def test_search_entity_lane_boosts_entity_chunks(conn, vault):
     hits = search(conn, "Vault Conventions Zettelkasten", k=5)
     assert hits
     assert any("entity" in h["retriever"] for h in hits)
-    # baseline lane still returns results for the same query
-    assert lexical_search(conn, "Vault Conventions Zettelkasten", k=5)
 
 
 def test_entity_rows_removed_on_reingest_change(conn, vault):

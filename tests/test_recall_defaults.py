@@ -128,8 +128,7 @@ def test_flags_default_to_recall_defaults(monkeypatch):
 def test_modules_read_their_numbers_from_recall_defaults():
     from quoth import claim_index, episodes, prefetch_log, relevance, rerank, sidecar
     from quoth.evals import sweep
-    assert (sidecar.PREFETCH_CLAIMS, sidecar.PREFETCH_EVIDENCE, sidecar.PREFETCH_SNIPPET) == (
-        D.PREFETCH_CLAIMS, D.PREFETCH_EVIDENCE, D.VAULT_SNIPPET)
+    assert (sidecar.PREFETCH_CLAIMS, sidecar.PREFETCH_EVIDENCE) == (D.PREFETCH_CLAIMS, D.PREFETCH_EVIDENCE)
     assert (sidecar.EVIDENCE_BUDGET, sidecar.EPISODES_INTERVAL, sidecar.QUERY_MAX_CHARS) == (
         D.EVIDENCE_BUDGET, D.EPISODES_INTERVAL, D.QUERY_MAX_CHARS)
     assert (sidecar.PREFETCH_EPISODES, sidecar.EPISODE_SNIPPET, sidecar.MAX_CANDIDATES) == (

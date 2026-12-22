@@ -411,8 +411,7 @@ questions are labelled and the two are measured again.
 
 ### Recall tiers
 
-`quoth.scopes.recall_tier(scope)` puts each scope in the `auto` or the `explicit` tier.
-Prefetch never injects a note of an explicit scope (`explicit_scopes()`), and
+Each scope is in the `auto` or the `explicit` tier (`scopes.toml`). Prefetch never injects a note of an explicit scope (`explicit_scopes()`), and
 `evidence_bundle` leaves them out unless `include_explicit: true`. Both filter before
 ranking.
 

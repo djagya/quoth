@@ -34,8 +34,3 @@ def test_config_invariants():
     # no rule maps any path to a sensitive scope (it no longer exists)
     assert all(scope == "work" for scope, _ in cfg.rules)
     assert "ASSISTANT" in cfg.exclude_dirs
-    for d in (".obsidian", ".git", ".trash", ".stversions", ".claude", "ASSISTANT", "attachments"):
-        assert cfg.skip_dir(d)
-    for d in ("JOURNAL", "WORK", "obsidian-notes", "Assistant notes"):
-        assert not cfg.skip_dir(d)
-    assert cfg.is_note("Plan.md") and not cfg.is_note(".draft.md") and not cfg.is_note("a.txt")

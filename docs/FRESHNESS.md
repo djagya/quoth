@@ -132,8 +132,7 @@ with the live file to say a note changed after the snapshot was built.
 
 Each scope declared in `scopes.toml` has `recall = "auto"` (the default) or `"explicit"`.
 Both are indexed the same way; the tier only tells the serving side whether the scope's notes
-may appear in automatic recall (`quoth.scopes.recall_tier(scope)`,
-`quoth.scopes.explicit_scopes()`). The package ships `general` and `work` as `auto` and
+may appear in automatic recall (`quoth.scopes.explicit_scopes()`). The package ships `general` and `work` as `auto` and
 `private` as `explicit`; a `[[rule]]` maps folders to a scope.
 
 ## Building a snapshot: `quoth refresh`

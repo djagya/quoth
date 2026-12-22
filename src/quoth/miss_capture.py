@@ -50,7 +50,6 @@ log = logging.getLogger(__name__)
 SCHEMA = "quoth-miss-queue/1"
 QUEUE_FILE = "misses.jsonl"
 LOCK_FILE = "misses.lock"
-SIGNALS = ("searched_after_empty", "gate_rejected_pool", "searched_despite_injection")
 DEFAULT_WINDOW = MISS_CAPTURE_WINDOW
 DEFAULT_DAYS = MISS_CAPTURE_DAYS
 DEFAULT_MAX = MISS_CAPTURE_MAX

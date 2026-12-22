@@ -78,7 +78,6 @@ MAX_BODY = 64 * 1024
 # Recall budgets, counts and floors live in `recall_defaults`; these names are the sidecar's view.
 PREFETCH_CLAIMS = D.PREFETCH_CLAIMS
 PREFETCH_EVIDENCE = D.PREFETCH_EVIDENCE
-PREFETCH_SNIPPET = D.VAULT_SNIPPET
 EVIDENCE_BUDGET = D.EVIDENCE_BUDGET
 VAULT_POOL = D.VAULT_POOL
 CLAIM_POOL = D.CLAIM_POOL
@@ -1929,10 +1928,6 @@ def format_episodes(hits: list[dict], header: str = EPISODES_HEADER) -> list[str
             text = text[:EPISODE_SNIPPET - 1].rstrip() + "…"
         lines.append(f"- {h['locator']} ({ledger._day(h['timestamp'])}): {text}")
     return lines
-
-
-def add_episodes(text: str, hits: list[dict]) -> str:
-    return add_section(text, format_episodes(hits))
 
 
 def add_section(text: str, body: list[str]) -> str:

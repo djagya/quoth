@@ -507,7 +507,7 @@ def test_the_gate_judges_the_injected_excerpt():
     near = {"text": "basil south bed " + "notes " * 100, "cosine": 0.4}
     far_j, near_j = relevance.judge_vault(gate, relevance.terms("basil south bed"), [far, near])
     assert far_j["gate"] == "below_floor" and near_j["gate"] == "lexical"
-    assert len(relevance.vault_text(near)) == sidecar.PREFETCH_SNIPPET
+    assert len(relevance.vault_text(near)) == relevance.D.VAULT_SNIPPET
 
 
 def test_evidence_scores_survive_a_shortened_bundle(snapshot_db, monkeypatch):
