@@ -677,6 +677,32 @@ def test_undo_after_a_restated_task_still_undoes_the_approving_messages_decision
         assert core.get(app.conn, b)["review_status"] == "pending"
 
 
+def test_undo_after_a_compaction_reinserts_the_opening_rows_undoes_the_latest_decision(provider, served, state_db):
+    # A session's first compaction keeps its opening rows (`protect_first_n`): archived, and inserted again above
+    # every other id with their old times. The message right before "undo" is the latest by time, not by id.
+    app, _ = served
+    with app.lock:
+        a, b = _seed(app.conn, "Claim A.", "Claim B.")
+    opening = say(state_db, "ok, drop 1")
+    assert _call(provider, "review_claims", action="reject", ids=[a], approval_quote="ok, drop 1")["results"]
+    assistant_replies(state_db)
+    say(state_db, "ok, drop 2")
+    assert _call(provider, "review_claims", action="reject", ids=[b], approval_quote="ok, drop 2")["results"]
+    db = sqlite3.connect(state_db)
+    db.execute("UPDATE messages SET active = 0, compacted = 1 WHERE role = 'user'")
+    db.execute("INSERT INTO messages(id, session_id, role, active, compacted, timestamp, content)"
+               " SELECT (SELECT max(id) FROM messages) + 1, session_id, role, 1, 0, timestamp, content FROM messages"
+               " WHERE id = ?", (int(opening.rsplit(":", 1)[1]),))
+    db.commit()
+    db.close()
+    assistant_replies(state_db)
+    say(state_db, "undo")
+    out = _call(provider, "review_claims", action="undo", approval_quote="undo")
+    assert out.get("ok") and [r["id"] for r in out["results"]] == [b], out
+    with app.lock:
+        assert [core.get(app.conn, i)["review_status"] for i in (a, b)] == ["rejected", "pending"]
+
+
 @pytest.mark.parametrize("layout", ["carrier", "row"])
 def test_a_restated_task_does_not_restart_the_approvals_cap(provider, served, state_db, layout):
     app, _ = served

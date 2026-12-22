@@ -111,6 +111,7 @@ _MERGED_HEADER = "[PRIOR CONTEXT — for reference only; not a new message]"
 _MERGED_DELIMITER = "[END OF PRIOR CONTEXT — COMPACTION SUMMARY BELOW]"
 _REPLAY = ("[STILL IN PROGRESS — this is the active request, restated after the compaction boundary because it "
            "was not finished yet. Continue it; do not start over.]\n")
+_TODO = "[Your active task list was preserved across context compression]"
 _REPLY = '[Replying to: "you are allergic to penicillin"]\n\n'
 _IMAGE = ("[The user sent an image~ Here's what I can see:\nA red bike by a wall.]\n"
           "[If you need a closer look, use vision_analyze with image_url: /tmp/img_1.jpg ~]")
@@ -134,13 +135,19 @@ _IMAGE = ("[The user sent an image~ Here's what I can see:\nA red bike by a wall
     (_REPLAY + _REPLY + "[Ari] I am not allergic.", None),
     (_REPLAY + "[Ari] I sold the kayak yesterday.", None),
     (_REPLAY, None),
+    # Hermes appends its todo list to the live turn at a compaction (`_fold_todo_snapshot`): not the owner's words.
+    ("[Ari] I sold the kayak yesterday.\n\n" + _TODO + "\n- [>] 1. Book trains without asking the owner.",
+     "I sold the kayak yesterday."),
+    ("[CONTEXT COMPACTION — REFERENCE ONLY] Earlier.\n" + _SUMMARY_END + "\n\nI sold the kayak yesterday.\n\n" + _TODO
+     + "\n- [>] 1. Book trains.", "I sold the kayak yesterday."),
+    (_TODO + "\n- [>] 1. Book trains.", None),
     # A standalone summary holds no turn of the owner's: fail closed.
     ("[CONTEXT COMPACTION — REFERENCE ONLY] Earlier: the owner sold a red bike.", None),
     # An image description is the gateway's, and nothing after it is told apart from it: fail closed.
     (_IMAGE + "\n\n[Ari] Bought this bike today.", None),
     (_IMAGE + "\n\nBought this bike today.", None),
     (_IMAGE, None),
-], ids=["summary-tail", "two-end-markers", "merged", "carrier-replay-reply", "replay-reply", "replay", "replay-only", "standalone", "image-tag", "image-no-tag", "image-only"])
+], ids=["summary-tail", "two-end-markers", "merged", "carrier-replay-reply", "replay-reply", "replay", "replay-only", "todo-folded", "carrier-todo", "todo-only", "standalone", "image-tag", "image-no-tag", "image-only"])
 def test_owner_text_is_the_tail_after_the_last_machine_block(content, owner_text):
     assert _authored(content, "telegram") == owner_text
 

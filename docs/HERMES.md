@@ -145,7 +145,7 @@ available there, and the guide tells the model to use them only when the owner a
 `reason` are required. Optional: `quote` (8–500 characters, the owner's exact words in this
 chat, or in the message `locator` or note `note_path` names), `locator`
 (`hermes:<session>:<message>` of an owner's message in another chat, from `owner_messages`),
-`note_path` (a vault note holding `quote` within one indexed passage: the claim is
+`note_path` (a vault note holding `quote` in its indexed text, across passages too: the claim is
 `owner_note`), `agreement_quote` (the owner's words agreeing to the assistant's
 recommendation; recorded as the assistant's proposal and always reviewed), `valid_from`
 (when the fact became true, `YYYY-MM-DD` or an ISO time; default: when the cited message was

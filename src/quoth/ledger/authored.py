@@ -71,6 +71,7 @@ _SUMMARY_PREFIXES = ("[CONTEXT COMPACTION", "[CONTEXT SUMMARY")
 _SUMMARY_END = "--- END OF CONTEXT SUMMARY — respond to the message below, not the summary above ---"
 _MERGED_DELIMITER = "[END OF PRIOR CONTEXT — COMPACTION SUMMARY BELOW]"
 _REPLAY_HEADER = "[STILL IN PROGRESS"
+_TODO_HEADER = "\n[Your active task list was preserved across context compression]"
 _MERGED_HEADER = "[PRIOR CONTEXT — for reference only; not a new message]"
 
 MIN_QUOTE_CHARS = 8
@@ -175,8 +176,8 @@ def _live_turn(raw: str) -> str:
     neither (a standalone handoff, or a format not parsed: fail closed), or with a second end marker (one is
     not Hermes's: a summary quoting it, or a forwarded file holding it). Hermes restates a still-running task
     after the carrier's end marker or as its own row, behind a one-line header:
-    that is no message of the owner's (the original row, archived, still is), so "" for it. Any other text as it
-    is."""
+    that is no message of the owner's (the original row, archived, still is), so "" for it. The todo list Hermes
+    appends to the live turn is cut, as its `_strip_stale_todo_snapshot` does. Any other text as it is."""
     turn = raw
     if _MERGED_DELIMITER in raw:
         prior, _, summary = raw.partition(_MERGED_DELIMITER)
@@ -185,7 +186,7 @@ def _live_turn(raw: str) -> str:
             turn = prior[len(_MERGED_HEADER):].strip() if prior.startswith(_MERGED_HEADER) else prior
     elif raw.startswith(_SUMMARY_PREFIXES):
         turn = raw.partition(_SUMMARY_END)[2].strip() if raw.count(_SUMMARY_END) == 1 else ""
-    return "" if turn.startswith(_REPLAY_HEADER) else turn
+    return "" if turn.startswith(_REPLAY_HEADER) else turn.partition(_TODO_HEADER)[0].rstrip()
 
 
 def _authored_payload(text: str) -> tuple[str, str | None]:
@@ -698,8 +699,9 @@ def approval(state_db: str | Path, session_id: str, quote: str, mode: str = "fre
 
 
 def previous_authored(state_db: str | Path, locator: str, scan: int = 20) -> str | None:
-    """Locator of the owner's message right before `locator` in the same session: the newest earlier row with
-    other words or another time (`_key`), so a copy of `locator` itself is skipped."""
+    """Locator of the owner's message right before `locator` in the same session: the newest earlier row by
+    time (a compaction re-inserts old rows under new ids) with other words or another time (`_key`), so a copy of
+    `locator` itself is skipped."""
     match = LOCATOR_RE.fullmatch(locator or "")
     if match is None:
         return None
@@ -709,7 +711,7 @@ def previous_authored(state_db: str | Path, locator: str, scan: int = 20) -> str
             own = _key(db, match["session"], int(match["message"]))
             for (message_id,) in db.execute(
                     "SELECT id FROM messages WHERE session_id = ? AND role = 'user' AND id < ?"
-                    " AND (active = 1 OR compacted = 1) ORDER BY id DESC LIMIT ?",
+                    " AND (active = 1 OR compacted = 1) ORDER BY timestamp DESC, id DESC LIMIT ?",
                     (match["session"], int(match["message"]), scan)).fetchall():
                 if _key(db, match["session"], message_id) not in (None, own):
                     return f"hermes:{match['session']}:{message_id}"

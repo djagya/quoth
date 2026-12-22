@@ -246,11 +246,12 @@ stale (fail closed).
 carries the message into a new one, and it can keep copies. A message is its timestamp and the owner's words
 (`authored.message_copies`, hidden rows included: a copy only names the message, it grants nothing). Every
 row of a message counts as one: a proposal's source (`has_history`, `same_source`), `cited_by`, an approval's
-decisions and its cap, and `undo`, which reaches the message right before it (the previous one with other
+decisions and its cap, and `undo`, which reaches the message right before it (the latest earlier one by time, with other
 words or another time). Nothing is stored for this, so a claim citing any copy keeps its links.
 A task Hermes restates after a compaction (behind its "[STILL IN PROGRESS" header) is not a
 copy: it holds no owner words, and the original row, archived, still carries the
-approval and the quotes. `owner_messages` lists a message once, by the lowest id among its visible rows.
+approval and the quotes. The todo list Hermes appends to a message at a compaction is not the owner's words either: it
+is cut. `owner_messages` lists a message once, by the lowest id among its visible rows.
 
 **Presort assist** (`action=assist`, read-only): near-duplicate clusters among pending and
 accepted claims (BGE-M3 cosine ≥ 0.85) and, per claim, its top vault hit (locator, score,
