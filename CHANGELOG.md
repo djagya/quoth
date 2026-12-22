@@ -41,8 +41,8 @@ the `v*` tags.
   after the approving message is refused whole (`recorded_after_approval`); an old "ok" that a Hermes compaction
   puts back as the newest message approves nothing. A second's rounding of Telegram's times is allowed for.
 - **A live "ok" survives every compaction of its turn**, with Hermes's todo list added to it or not. Copies are told from
-  new messages by Hermes's `message_uid`; on an older Hermes without it, a compaction that carries an earlier reply
-  makes the assistant ask again.
+  new messages by Hermes's `message_uid`. The assistant still asks again when Hermes restates the "ok" as a running task
+  ("[STILL IN PROGRESS"), and on an older Hermes without that id when a compaction carries an earlier reply.
 - **A forget takes only a memory the message names.** "forget #12", "#12: forget" and "забудь #12" forget memory 12 and no
   other, and a plain edit ("#12: Lives in Vienna") forgets nothing. A message without a `#` number works as before.
 - **An edit is the owner's own text.** `edit` needs their "3: text" or "#12: text" and takes that text only; a
