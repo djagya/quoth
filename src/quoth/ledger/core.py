@@ -539,7 +539,7 @@ def _settle(conn, claim_id, actor, now, **detail) -> list[int]:
     return restored
 
 
-QUOTE_RUN = 5  # words in a row two quotes share to overlap, unless one holds the other whole
+QUOTE_RUN = 5  # words in a row two quotes share to overlap, unless one holds the other whole (QUOTE_WHOLE)
 QUOTE_LONG = 8  # a run this long overlaps whatever share of the shorter quote it is
 QUOTE_SHARE = 0.6  # the share of the shorter quote's words a shorter run must make up
 QUOTE_WHOLE = 4  # the words a quote another holds whole must have ("in Berlin" is in many)
@@ -547,9 +547,9 @@ _QUOTE_WORD = re.compile(r"\w+(?:'\w+)*")  # "don't" is one word
 
 
 def quotes_overlap(a: str | None, b: str | None) -> bool:
-    """Two quotes say the same words: they are equal, one of QUOTE_WHOLE words or more is held whole, or they share QUOTE_RUN words in a row that
-    make up QUOTE_SHARE of the shorter quote (or QUOTE_LONG in a row). An opener two facts share ("I don't want
-    to") is no overlap."""
+    """Two quotes say the same words: they are equal, one of at least QUOTE_WHOLE words is held whole by the other,
+    or they share QUOTE_RUN words in a row that make up QUOTE_SHARE of the shorter quote (or QUOTE_LONG in a row).
+    An opener two facts share ("I don't want to") is no overlap."""
     wa, wb = (_QUOTE_WORD.findall(unicodedata.normalize("NFC", q or "").casefold().replace("\u2019", "'")) for q in (a, b))
     if not wa or not wb:
         return False
@@ -558,7 +558,8 @@ def quotes_overlap(a: str | None, b: str | None) -> bool:
     for x in wa:
         run = [0] + [run[j] + 1 if x == y else 0 for j, y in enumerate(wb)]
         best = max(best, *run)
-    return wa == wb or best == short >= QUOTE_WHOLE or best >= QUOTE_RUN and (best >= QUOTE_SHARE * short or best >= QUOTE_LONG)
+    return (wa == wb or best == short >= QUOTE_WHOLE
+            or best >= QUOTE_RUN and (best >= QUOTE_SHARE * short or best >= QUOTE_LONG))
 
 
 def _identity(conn, key, quote, sources, valid_from, subject_key, supersedes) -> tuple[sqlite3.Row | None, str | None]:
