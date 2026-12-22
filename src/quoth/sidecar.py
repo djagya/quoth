@@ -60,9 +60,8 @@ import numpy as np
 
 from . import __version__, paths
 from .ledger import core as ledger
-from .ledger.authored import (StateDbVerifier, approval, find_authored, message_copies,
-                              message_time, owner_message, owner_messages, previous_authored, reply_key,
-                              says_to_drop)
+from .ledger.authored import (StateDbVerifier, approval, find_authored, may_forget, message_copies,
+                              message_time, owner_message, owner_messages, previous_authored, reply_key)
 from .claim_index import ClaimIndex
 from .episodes import MAX_QUERY, _wait_quiet
 from .ledger import compile as core_compile
@@ -272,7 +271,7 @@ def review_card(conn, *, skip: list[int]) -> dict:
     """The review card's data: the unreviewed memories counted by kind, source and date, and the
     oldest one not in `skip` (passed over on the card) with its quote, or None."""
     waiting = ledger.unreviewed(conn)
-    dates, passed = [ledger._day(c["valid_from"]) for c in waiting], set(skip)
+    dates, passed = [ledger._day(c["since"]) for c in waiting], set(skip)
     nxt = next((c for c in waiting if c["id"] not in passed), None)
     item = None
     if nxt is not None:
@@ -363,8 +362,9 @@ class Quoth:
         got = approval(self.state_db, session_id, quote, APPROVAL_MODES[action])
         if got is None:
             raise SidecarError("approval_quote_not_found")
-        locator, reply = got
-        if reply is not None and not _reply_allows(reply, action, ids, text):
+        locator, message, reply = got
+        if not (may_forget(message, reply, ids[0]) if action == "forget" else
+                reply is None or _reply_allows(reply, action, ids, text)):
             raise SidecarError("approval_not_for_action")
         return locator
 
@@ -1546,18 +1546,13 @@ def _timed(fn, *args, **kwargs):
 def _reply_allows(reply: dict, action: str, ids: list[int], text: str | None) -> bool:
     """Whether the owner's review-grammar reply covers this decision: an assent approves apply and
     accept, "drop N…" rejects at most that many, "N: text" edits one memory to that text ("#N: text"
-    the memory N). A forget is any words after "#N:", its memory's id; after a round's number
-    they must say so, since undo cannot revert a forget."""
+    the memory N)."""
     if action in ("apply", "accept"):
         return reply["assent"]
     if action == "reject":
         return bool(reply["drop"]) and len(ids) <= len(reply["drop"])
-    said = [words for n, words in reply["edits"].items() if isinstance(n, int) or n == f"#{ids[0]}"]
-    if action == "edit":
-        return any(reply_key(words) == reply_key(text or "") for words in said)
-    if not reply["edits"]:
-        return not reply["drop"]
-    return f"#{ids[0]}" in reply["edits"] or any(map(says_to_drop, said))
+    return any(reply_key(words) == reply_key(text or "") for n, words in reply["edits"].items()
+               if isinstance(n, int) or n == f"#{ids[0]}")
 
 
 def _clusters(ids, sims, known: dict, status: dict, min_score: float) -> list[dict]:

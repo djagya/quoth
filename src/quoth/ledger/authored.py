@@ -535,6 +535,9 @@ NEGATION_WORDS = frozenset((
     "пропустить"))
 # Words that drop, forget or undo what they name.
 _OFF_WORDS = frozenset((*DROP_WORDS, *(r.split()[0] for r in UNDO_REPLIES), "delete", "remove", "forget", "забудь"))
+# After a memory's own id these say to forget it too: more forms of the words above, or that it does not hold.
+_FORGET_WORDS = _OFF_WORDS | {"забудьте", "забыть", "удалите", "удалить", "уберите", "убрать",
+                              "true", "untrue", "wrong", "outdated", "правда", "неправда", "неверно", "устарело"}
 # The review's own words: a text of nothing else says nothing of the owner.
 _REVIEW_WORDS = ASSENT_WORDS | ASSENT_FILLERS | NEGATION_WORDS | _OFF_WORDS | {
     "it", "this", "that", "это", "but", "and", "но", "и", "а"}
@@ -646,9 +649,21 @@ def _not_an_edit(text: str) -> bool:
             or any(_negation(w) or w in _OFF_WORDS for c in _CLAUSE_RE.split(text) for w in _review_only(c)))
 
 
-def says_to_drop(text: str) -> bool:
-    """Whether an edit's text holds a word that drops, forgets or undoes ("#12: forget this one")."""
-    return not _OFF_WORDS.isdisjoint(_words(text))
+def may_forget(message: str, reply: dict | None, claim_id: int) -> bool:
+    """Whether the owner's message (`reply`: its `parse_review_reply`) lets memory `claim_id` be forgotten.
+
+    When it names any memory by "#N", only one of those. Beside edits, one of the texts must say so, since undo cannot
+    revert a forget: one after a round's number, one that names the memory, or, after the memory's own "#N:", one that
+    calls it untrue ("#12: no longer true"). A plain edit forgets nothing."""
+    def named(text: str) -> set[int]:
+        return {int(n) for n in re.findall(r"#(\d+)", text)}
+
+    if claim_id not in (named(message) or {claim_id}):
+        return False
+    if reply is None or not reply["edits"]:
+        return reply is None or not reply["drop"]
+    return any(not (_FORGET_WORDS if n == f"#{claim_id}" else _OFF_WORDS).isdisjoint(_words(text))
+               for n, text in reply["edits"].items() if isinstance(n, int) or claim_id in named(f"{n} {text}"))
 
 
 def _refusal(message: str) -> bool:
@@ -664,39 +679,56 @@ def _completed_reply_sql(db: sqlite3.Connection) -> str:
     return "role = 'assistant' AND trim(coalesce(content, '')) != ''" + tools
 
 
-def _put_back(db: sqlite3.Connection, copies: list[str], session_id: str) -> bool:
-    """Whether a compaction put an old message (its `message_copies`) back as the newest one: in any session that
-    holds it, a completed reply or another user row stands after its first row there and before the rows the last
-    compaction wrote (`session_id`'s active ones). Rows are read by id: an owner's row carries the time it was sent, so
-    a reply still being written when they answered is dated after the answer, and Hermes dates a copied assistant row anew."""
+def _from_compaction(content: str | None) -> bool:
+    """Whether a row holds only what a compaction writes: its summary, or the todo list on a row of its own."""
+    text = content or ""
+    return text.startswith(_TODO_HEADER.strip()) or text.startswith(_SUMMARY_PREFIXES) and not _live_turn(text)
+
+
+def _turn_over(db: sqlite3.Connection, copies: list[str]) -> bool:
+    """Whether the turn a message opened was answered, or another turn began: in a session that holds the message
+    (`copies`, its `message_copies`), a completed reply or another user row was written after its first row.
+
+    A compaction writes such rows too, so a row counts unless it is a copy: Hermes gives a message one `message_uid`
+    and keeps it in every copy, whatever time or place the copy gets (agent/message_metadata.py). Where rows have
+    none (an older Hermes), only the message's own copies are known, and any other row counts. Rows are read by id: a
+    reply still being written when the owner answered is dated after the answer."""
+    uid = "message_uid" if "message_uid" in {r[1] for r in db.execute("PRAGMA table_info(messages)")} else "NULL"
     first: dict[str, int] = {}
     for session, message in (c.removeprefix("hermes:").rsplit(":", 1) for c in copies):
         first[session] = min(int(message), first.get(session, int(message)))
-    return any(db.execute(
-        "SELECT 1 FROM messages WHERE session_id = ? AND id > ?"
-        " AND id < (SELECT min(id) FROM messages WHERE session_id = ? AND active = 1)"
-        f" AND (role = 'user' OR {_completed_reply_sql(db)}) LIMIT 1", (session, row, session_id)).fetchone()
-        for session, row in first.items())
+    for session, row in first.items():
+        row = db.execute(f"SELECT coalesce(min(id), ?) FROM messages WHERE session_id = ? AND {uid} ="
+                         f" (SELECT {uid} FROM messages WHERE id = ?)", (row, session, row)).fetchone()[0]
+        if any(f"hermes:{session}:{later}" not in copies and not _from_compaction(content)
+               for later, content in db.execute(
+                   "SELECT id, content FROM messages WHERE session_id = ? AND id > ?"
+                   f" AND (role = 'user' OR {_completed_reply_sql(db)}) AND ({uid} IS NULL OR {uid} NOT IN"
+                   f" (SELECT {uid} FROM messages WHERE session_id = ? AND id <= ? AND {uid} IS NOT NULL))",
+                   (session, row, session, row))):
+            return True
+    return False
 
 
 def _turn_message(state_db: str | Path, session_id: str) -> tuple[str, str, bool] | None:
-    """(locator, owner-authored text, todo) of the message that opened the session's current turn.
+    """(locator, owner-authored text, moved) of the message that opened the session's current turn, or None.
 
-    The newest user row (injected rows count) must be owner-authored, and no completed
-    assistant reply may follow it (the turn's own tool-call rows may), nor its first row (`_put_back`).
-    `todo`: a compaction appended Hermes's todo list to the row.
+    The newest user row (injected rows count, a compaction's own todo list does not) must be owner-authored, and its
+    turn still open (`_turn_over`). `moved`: the row carries Hermes's todo list and no other row holds the message at
+    its time, so a compaction may have put an old one back at a new time.
     """
     try:
         db = sqlite3.connect(f"file:{Path(state_db).resolve()}?mode=ro", uri=True)
         try:
-            newest = db.execute("SELECT id, content FROM messages WHERE session_id = ? AND role = 'user'"
-                                " AND (active = 1 OR compacted = 1) ORDER BY id DESC LIMIT 1",
-                                (session_id,)).fetchone()
+            newest = next((r for r in db.execute(
+                "SELECT id, content FROM messages WHERE session_id = ? AND role = 'user'"
+                " AND (active = 1 OR compacted = 1) ORDER BY id DESC", (session_id,))
+                if not str(r[1]).startswith(_TODO_HEADER.strip())), None)
             locator = f"hermes:{session_id}:{newest[0]}" if newest else ""
-            if LOCATOR_RE.fullmatch(locator) is None or db.execute(
-                    "SELECT 1 FROM messages WHERE session_id = ? AND id > ? AND (active = 1 OR compacted = 1)"
-                    f" AND {_completed_reply_sql(db)} LIMIT 1", (session_id, newest[0])).fetchone() \
-                    or _put_back(db, message_copies(state_db, locator), session_id):
+            if LOCATOR_RE.fullmatch(locator) is None:
+                return None
+            copies = message_copies(state_db, locator)
+            if _turn_over(db, copies):
                 return None
         finally:
             db.close()
@@ -705,13 +737,13 @@ def _turn_message(state_db: str | Path, session_id: str) -> tuple[str, str, bool
         return None
     if authored is None:
         return None  # an injected turn (kanban wake, cron delivery) is not the owner's answer
-    return locator, authored, _TODO_HEADER.strip() in str(newest[1])
+    return locator, authored, _TODO_HEADER.strip() in str(newest[1]) and len(copies) == 1
 
 
-def approval(state_db: str | Path, session_id: str, quote: str, mode: str) -> tuple[str, dict | None] | None:
-    """(locator, parsed review reply or None) of the owner's approving message in this turn, or None.
+def approval(state_db: str | Path, session_id: str, quote: str, mode: str) -> tuple[str, str, dict | None] | None:
+    """(locator, text, parsed review reply or None) of the owner's approving message in this turn, or None.
 
-    The caller binds the parsed reply to the action (assent for apply, drops for reject, the text for edit).
+    The caller binds the reply to the action (assent for apply, drops for reject, the text for edit, `may_forget`).
 
     The message must open the session's current turn (`_turn_message`), so an approval never
     outlives the turn it was given in. By `mode`:
@@ -721,18 +753,18 @@ def approval(state_db: str | Path, session_id: str, quote: str, mode: str) -> tu
     - `undo`: the whole message is an undo word ("undo", "отмени пожалуйста");
     - `free` (forget): `quote` is in the message (MIN_QUOTE_CHARS..MAX_QUOTE_CHARS); a message
       made only of refusals ("no, stop") approves nothing.
-    A whole-message answer never counts on a row with Hermes's todo list: a compaction can re-insert an old "ok" that
-    way, at a new time. The claim-quote rules (`StateDbVerifier`, `find_authored`) are separate and unchanged.
+    A whole-message answer never counts on a row that may hold an old "ok" at a new time (`moved`). The claim-quote
+    rules (`StateDbVerifier`, `find_authored`) are separate.
     """
     normalized = _normalize_quote(quote or "")
-    if not session_id or not normalized or len(normalized) > MAX_QUOTE_CHARS:
+    if not session_id or not normalized:
         return None
     turn = _turn_message(state_db, session_id)
     if turn is None:
         return None
-    locator, authored, todo = turn
+    locator, authored, moved = turn
     message = _normalize_quote(authored)
-    whole = normalized == message and not todo
+    whole = normalized == message and not moved
     reply = parse_review_reply(authored)  # with its lines: each "N: text" ends at one
     if mode == "review":
         ok = whole and reply is not None
@@ -741,8 +773,9 @@ def approval(state_db: str | Path, session_id: str, quote: str, mode: str) -> tu
     elif mode == "undo":
         ok = whole and is_undo(message)
     else:
-        ok = len(normalized) >= MIN_QUOTE_CHARS and normalized in message and not _refusal(message)
-    return (locator, reply) if ok else None
+        ok = (MIN_QUOTE_CHARS <= len(normalized) <= MAX_QUOTE_CHARS and normalized in message
+              and not _refusal(message))
+    return (locator, authored, reply) if ok else None
 
 
 def previous_authored(state_db: str | Path, locator: str, scan: int = 20) -> str | None:

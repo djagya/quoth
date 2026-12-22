@@ -65,6 +65,7 @@ _LABELLED = re.compile(r"(?i)(?:\b(password|passwd|pwd|парол[ьи])|(?:api|
                        r"(?:\s+(?:is|was|это|был|[-\u2013\u2014])(?=[\s:=]))?(\s*[:=]\s*|\s+)((?(1)\S{4,}|\S{8,}))")
 _PLAIN = re.compile(r"[^\w\"'\u201c\u201e\u00ab`]*[^\W\d_]+(?:[-'\u2019/][^\W\d_]+)*\W*")
 _MIXED_CASE = re.compile(r"[a-zа-яё][A-ZА-ЯЁ]")
+_DIGIT_RUN = re.compile(r"[+\d -]+")
 _CARD_START = re.compile(r"4|5[1-5]|2[2-7]|3[04-9]|6")  # what card networks issue: no year, no phone's 0
 
 
@@ -74,10 +75,15 @@ def holds_secret(text: str) -> bool:
     when it has a card's start, length and check digit (a phone number or two dates have not)."""
     if any(m[2].strip() or not _PLAIN.fullmatch(m[3]) or _MIXED_CASE.search(m[3]) for m in _LABELLED.finditer(text)):
         return True
+    read = 0  # a run of digits is read once, from the first match in it
     for label, pat in _REDACTIONS:
         for m in pat.finditer(text):
             if label == "card":
-                if _holds_card(re.search(r"[+\d -]+", text[max(0, m.start() - 1):])[0]):
+                if m.start() < read:
+                    continue
+                run = _DIGIT_RUN.search(text, max(0, m.start() - 1))
+                read = run.end()
+                if _holds_card(run[0]):
                     return True
             elif label not in ("api_key_label", "password_pair", "bearer") or label == "bearer" and not _PLAIN.fullmatch(m[2]):
                 return True
@@ -88,9 +94,12 @@ def _holds_card(number: str) -> bool:
     """Whether some digit groups in a row of `number` are a card number: its start, 14 to 19 digits, the Luhn check."""
     groups = re.findall(r"\+?\d+", number)
     for i, first in enumerate(groups):
-        for j in range(i, len(groups)):
-            digits = "".join(groups[i:j + 1])
-            if (digits.isdigit() and 14 <= len(digits) <= 19 and _CARD_START.match(first)
-                    and sum(sum(divmod(int(d) * (1 + n % 2), 10)) for n, d in enumerate(reversed(digits))) % 10 == 0):
+        digits = ""
+        for group in groups[i:i + 19] if _CARD_START.match(first) else ():
+            digits += group
+            if not digits.isdigit() or len(digits) > 19:
+                break
+            if len(digits) >= 14 and sum(sum(divmod(int(d) * (1 + n % 2), 10))
+                                         for n, d in enumerate(reversed(digits))) % 10 == 0:
                 return True
     return False
