@@ -1,6 +1,6 @@
 """Compile accepted core claims into a budgeted, always-loaded core block artifact.
 
-The output is an immutable file `core-<sha12>.md` plus `core-<sha12>.json`, published
+The output is a file named by its text's hash, `core-<sha12>.md`, plus `core-<sha12>.json`, published
 by atomically replacing the `core.md`/`core.json` symlinks. Hermes reads `core.md`.
 
 What goes in, in this order: the reviewed corrections, then the claims a scheduled job picked
@@ -17,7 +17,8 @@ import os
 from pathlib import Path
 import uuid
 
-from .core import AUTHORITY, _CURRENT, LedgerRejected, _event, _fmt, _now, _parse, _tx, dated, parse_time, spans
+from .core import (LedgerRejected, _day, _event, _fmt, _now, _parse, _tx, accepted_current, claims, dated,
+                   parse_time)
 
 # Section order of the core block. Episodes stay in recall, never in the core; so do consent claims.
 CORE_KINDS = ("correction", "identity", "preference", "environment", "person", "taste",
@@ -25,14 +26,13 @@ CORE_KINDS = ("correction", "identity", "preference", "environment", "person", "
 TITLES = {"identity": "Identity", "correction": "Corrections",
           "preference": "Preferences", "environment": "Environment", "person": "People",
           "taste": "Taste", "project_state": "Projects", "pointer": "Where things are"}
-HEADER = ("Core memory; each line says since when it holds, or the day it was said. Unmarked lines were reviewed by"
+HEADER = ("Core memory; each line says since when it holds, or the day it was said or noted. Unmarked lines were reviewed by"
           " the owner. [unreviewed]: your summary of the owner's words (the quote was checked, the wording was not)."
           " [inferred]: your inference, reviewed by the owner.")
 CORE_BUDGET = 6000  # 4,800 characters at the default 0.2 headroom
 PICKED = "core_picked"  # ledger event of a scheduled job's pick: {ids, seen, refused}
 PICKS_MAX_BEHIND_DAYS = 2
-_IN_CORE = (f"review_status = 'accepted' AND {_CURRENT}"
-            f" AND kind IN ({','.join(repr(k) for k in CORE_KINDS)})")
+_IN_CORE = f"kind IN ({','.join(repr(k) for k in CORE_KINDS)})"
 # Events that never change accepted memory: proposals, suggestions, pending expiry, picks.
 _NOT_MEMORY = ("proposed", "re_proposed", "suggested", "expired_latest_wins", "expired_age", PICKED)
 
@@ -75,7 +75,7 @@ def compile_core(conn, budget_chars: int = CORE_BUDGET, headroom: float = 0.2, *
     if budget_chars <= 0 or not 0 <= headroom < 1:
         raise ValueError("invalid core budget")
     limit = int(budget_chars * (1 - headroom))
-    rows = {r["id"]: r for r in conn.execute(f"SELECT * FROM claims WHERE {_IN_CORE}")}
+    rows = {c["id"]: c for c in accepted_current(conn, _IN_CORE)}
     reviewed = _order(r for r in rows.values() if _reviewed(r))
     if picked is None:
         picked = (picks(conn) or {}).get("ids")
@@ -85,23 +85,20 @@ def compile_core(conn, budget_chars: int = CORE_BUDGET, headroom: float = 0.2, *
     else:
         # An edited or replaced pick stays picked through its reviewed successor; an unreviewed
         # replacement waits for the next pick.
-        next_of = dict(conn.execute("SELECT c.id, c.superseded_by FROM claims c JOIN claims s"
-                                    " ON s.id = c.superseded_by WHERE s.reviewed_at IS NOT NULL"))
+        after = {c["id"]: c["superseded_by"] for c in claims(conn)}
+        reviewed_ids = {i for (i,) in conn.execute("SELECT id FROM claims WHERE reviewed_at IS NOT NULL")}
         current = []
         for claim_id in picked:
-            while claim_id in next_of:
-                claim_id = next_of[claim_id]
+            while after.get(claim_id) in reviewed_ids:
+                claim_id = after[claim_id]
             current.append(claim_id)
         rest = [rows[i] for i in dict.fromkeys(current) if i in rows and not _always(rows[i])]
-    since = spans(conn, [r["id"] for r in first + rest])
     chosen: dict[str, list] = {}
     dropped = []
     length = len(HEADER)
     for row in first + rest:
-        line = "- " + row["text"].replace("\n", " ").strip()
-        if row["id"] in since:
-            line += f" ({dated(since[row['id']][0], AUTHORITY[row['origin']])})"
-        if AUTHORITY[row["origin"]] == "assistant":
+        line = f"- {row['text'].replace(chr(10), ' ').strip()} ({dated(row['since'], row['origin'])})"
+        if row["authority"] == "assistant":
             line += " [inferred]"
         if not _reviewed(row):
             line += " [unreviewed]"
@@ -136,15 +133,12 @@ def core_input(conn, *, offset: int = 0, limit: int = 100, budget_chars: int = C
     than it; a job whose `stamp` is not after `picked.seen` has nothing new to pick. `picked`:
     the stored pick ({at, ids, seen, refused}), or None.
     """
-    rows = _order(r for r in conn.execute(f"SELECT * FROM claims WHERE {_IN_CORE}") if not _always(r))
-    page = rows[offset:offset + limit]
-    since = spans(conn, [r["id"] for r in page])
+    rows = _order(c for c in accepted_current(conn, _IN_CORE) if not _always(c))
     fixed = compile_core(conn, budget_chars, headroom, picked=[])
     return {"total": len(rows), "offset": offset, "stamp": memory_stamp(conn) if offset == 0 else None,
             "room": max(0, fixed["limit"] - fixed["chars"]), "picked": picks(conn),
-            "items": [{"id": r["id"], "kind": r["kind"],
-                       "since": since[r["id"]][0][:10] if r["id"] in since else None,
-                       "reviewed": _reviewed(r), "text": r["text"]} for r in page]}
+            "items": [{"id": r["id"], "kind": r["kind"], "since": _day(r["since"]),
+                       "reviewed": _reviewed(r), "text": r["text"]} for r in rows[offset:offset + limit]]}
 
 
 def pick(conn, claim_ids: list[int], stamp: str | None, *, actor: str, now: str | None = None) -> dict:
@@ -163,12 +157,11 @@ def pick(conn, claim_ids: list[int], stamp: str | None, *, actor: str, now: str 
         seen = _fmt(parse_time(stamp))
     except (TypeError, ValueError):
         raise LedgerRejected("invalid_stamp") from None
-    picked, refused = [], []
+    picked, refused, known = [], [], {c["id"]: c for c in claims(conn)}
     for claim_id in dict.fromkeys(claim_ids):
-        row = conn.execute(f"SELECT *, (review_status = 'accepted' AND {_CURRENT}) AS live FROM claims"
-                           " WHERE id = ?", (claim_id,)).fetchone()
-        error = ("not_found" if row is None else "not_current" if not row["live"]
-                 else "not_core_kind" if row["kind"] not in CORE_KINDS
+        row = known.get(claim_id)
+        error = ("not_found" if row is None
+                 else "not_current" if row["review_status"] != "accepted" or not row["current"] else "not_core_kind" if row["kind"] not in CORE_KINDS
                  else "always_in" if _always(row) else None)
         if error:
             refused.append({"id": claim_id, "error": error})
@@ -256,23 +249,31 @@ def core_freshness(conn, core_dir: str | Path, budget_chars: int | None = None,
     return out
 
 
-def _symlink(target: Path, link: Path) -> None:
-    temporary = link.with_name("." + link.name + "." + uuid.uuid4().hex)
+def _replace(path: Path, write) -> None:
+    """Make `path` whole or leave it as it was: `write` makes a temporary file, renamed over `path`."""
+    temporary = path.with_name("." + path.name + "." + uuid.uuid4().hex)
     try:
-        temporary.symlink_to(target.name)
-        os.replace(temporary, link)
+        write(temporary)
+        os.replace(temporary, path)
     finally:
         temporary.unlink(missing_ok=True)
-    fd = os.open(link.parent, os.O_RDONLY | os.O_DIRECTORY)
+    fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
     try:
         os.fsync(fd)
     finally:
         os.close(fd)
 
 
-def publish_core(conn, out_dir: str | Path, budget_chars: int = CORE_BUDGET, headroom: float = 0.2) -> dict:
-    """Write the compiled core as an immutable artifact and repoint core.md/core.json."""
+def publish_core(conn, out_dir: str | Path, budget_chars: int | None = CORE_BUDGET, headroom: float = 0.2) -> dict:
+    """Write the compiled core as `core-<sha>` files and repoint core.md/core.json, each replaced whole: a write cut
+    short leaves the core that was published, and blocks no later one. `budget_chars` None keeps the budget of
+    the core published there."""
     out = Path(out_dir)
+    if budget_chars is None:
+        try:
+            budget_chars = int(json.loads((out / "core.json").read_text(encoding="utf-8"))["budget"])
+        except (OSError, ValueError, KeyError, TypeError):
+            budget_chars = CORE_BUDGET
     out.mkdir(parents=True, exist_ok=True)
     compiled = compile_core(conn, budget_chars, headroom)
     data = compiled["text"].encode("utf-8")
@@ -284,17 +285,14 @@ def publish_core(conn, out_dir: str | Path, budget_chars: int = CORE_BUDGET, hea
                 "compiled_at": _now()}
     md, js = out / (stem + ".md"), out / (stem + ".json")
     for path, payload in ((md, data), (js, (json.dumps(manifest, indent=2, sort_keys=True) + "\n").encode())):
-        if path.exists():
-            if path == md and path.read_bytes() != payload:
-                raise ValueError("core artifact digest collision")
-            continue
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o444)
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(payload)
-            handle.flush()
-            os.fsync(handle.fileno())
-    _symlink(md, out / "core.md")
-    _symlink(js, out / "core.json")
+        def write(temporary, payload=payload):
+            with os.fdopen(os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o444), "wb") as handle:
+                handle.write(payload)
+                handle.flush()
+                os.fsync(handle.fileno())
+        _replace(path, write)
+    for path in (md, js):
+        _replace(out / ("core" + path.suffix), lambda temporary, path=path: temporary.symlink_to(path.name))
     with _tx(conn):
         conn.execute("INSERT OR IGNORE INTO core_versions(sha256, content, claim_ids, budget)"
                      " VALUES (?,?,?,?)", (digest, compiled["text"],

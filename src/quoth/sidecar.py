@@ -241,7 +241,7 @@ def _memory_item(c: dict) -> dict:
         out.update(valid_from=c.get("valid_from"), valid_to=c.get("valid_to"),
                    replaced_by=c.get("superseded_by"), label=f"previously ({history.span(c)})")
     else:
-        out.update(since=(c.get("since") or "")[:10] or None,
+        out.update(since=ledger._day(c.get("since")) or None,
                    reviewed=not (c.get("auto_accepted") and not c.get("reviewed_at")))
     return out
 
@@ -272,15 +272,14 @@ def review_card(conn, *, skip: list[int]) -> dict:
     """The review card's data: the unreviewed memories counted by kind, source and date, and the
     oldest one not in `skip` (passed over on the card) with its quote, or None."""
     waiting = ledger.unreviewed(conn)
-    dates, passed = [(c["valid_from"] or "")[:10] for c in waiting], set(skip)
+    dates, passed = [ledger._day(c["valid_from"]) for c in waiting], set(skip)
     nxt = next((c for c in waiting if c["id"] not in passed), None)
     item = None
     if nxt is not None:
-        since, until = ledger.spans(conn, [nxt["id"]])[nxt["id"]]
-        item = {"id": nxt["id"], "text": nxt["text"], "kind": nxt["kind"], "since": since[:10],
+        item = {"id": nxt["id"], "text": nxt["text"], "kind": nxt["kind"], "since": ledger._day(nxt["since"]),
                 "quote": nxt["evidence_quote"], "source": _source(nxt), "locator": nxt["evidence_locator"]}
         if not nxt["current"]:
-            item.update(until=(until or "")[:10], replaced_by=nxt["superseded_by"])
+            item.update(until=ledger._day(nxt["valid_to"]), replaced_by=nxt["superseded_by"])
     return {"unreviewed": len(waiting), "by_kind": dict(Counter(c["kind"] for c in waiting).most_common()),
             "by_source": dict(Counter(_source(c) for c in waiting).most_common()),
             "dates": [min(dates), max(dates)] if dates else [], "item": item}
@@ -597,9 +596,6 @@ class Quoth:
             served = history.interleave([c for c in pool_claims if claim_gate[c["id"]]["passed"]],
                                         past_values, k_claims, D.HISTORY_PER_CLAIM)
             claims = [c for c in served if not c.get("history_of")]
-        with self.lock:  # a current claim's "since" as shown (`ledger.spans`), read for what is injected only
-            shown = ledger.spans(self.conn, [c["id"] for c in claims])
-        served = [c | {"since": shown[c["id"]][0]} if c["id"] in shown else c for c in served]
         note = _vault_note(status, bool(hits_all[:vault_pool]), bool(hits))
         out = {"text": format_recall(served, hits, note, provenance.get("indexed_at")), "claims": len(served),
                "evidence": len(hits), "evidence_status": status}
@@ -755,7 +751,7 @@ class Quoth:
         if self.claim_index is None:
             return 0
         with self.lock:
-            rows = ledger.accepted_current(self.conn)
+            rows = [(c["id"], c["text"]) for c in ledger.accepted_current(self.conn)]
         return self.claim_index.sync(rows, self.evidence.queries.embedder(self.model))
 
     def assist(self, body: dict) -> dict:
@@ -788,7 +784,7 @@ class Quoth:
         suggested = body.get("suggested")
         with self.lock:
             pending = ledger.pending_current(self.conn)
-            accepted = ledger.accepted_current(self.conn)
+            accepted = [(c["id"], c["text"]) for c in ledger.accepted_current(self.conn)]
             if explicit:
                 page = [(c["id"], c["text"]) for c in (ledger.get(self.conn, i) for i in explicit) if c]
             else:
@@ -1289,9 +1285,7 @@ class Quoth:
         with self.lock:
             views = ledger.servable(self.conn, [cid for cid, _ in dense]) if dense else []
             found = [c for c, _, _ in _claim_candidates(views, lexical, set(scores), {c["id"] for c in lexical})]
-            found = found[:PREFETCH_CLAIMS]
-            shown = ledger.spans(self.conn, [c["id"] for c in found])
-        return [c | {"since": shown[c["id"]][0]} if c["id"] in shown else c for c in found]
+        return found[:PREFETCH_CLAIMS]
 
     def memory_history(self, current: list[dict]) -> dict:
         """`evidence_bundle(include_history=true)`: the past values of the `memories` found, each
@@ -1797,7 +1791,7 @@ def render_view(app: "Quoth", raw: str) -> str:
         if c is None:
             return "No such memory."
         lines = [_line(c), f"origin: {c['origin']}" + (" (quote verified)" if c["quote_verified"] else ""),
-                 f"recorded {c['recorded_at'][:10]}" + (f", valid to {c['valid_to'][:10]}" if c["valid_to"] else "")]
+                 f"recorded {ledger._day(c['recorded_at'])}" + (f", valid to {ledger._day(c['valid_to'])}" if c["valid_to"] else "")]
         for label, key in (("reason", "reason"), ("evidence", "evidence_locator"), ("replaces", "supersedes"),
                            ("replaced by", "superseded_by"), ("review note", "review_note")):
             if c.get(key):
@@ -1808,7 +1802,7 @@ def render_view(app: "Quoth", raw: str) -> str:
                          + (f", in notes: {tip['evidence_locator']}" if tip["evidence_locator"] else ""))
             if tip["rewrite"]:
                 lines.append(f"suggested text: {tip['rewrite']}")
-        lines.append("history: " + "; ".join(f"{e['at'][:10]} {e['action']} by {e['actor']}" for e in events))
+        lines.append("history: " + "; ".join(f"{ledger._day(e['at'])} {e['action']} by {e['actor']}" for e in events))
         return "\n".join(lines)
     if cmd == "find" and arg:
         with app.lock:
@@ -1887,7 +1881,7 @@ def format_recall(claims: list[dict], hits: list[dict], vault_note: str | None =
                 lines.append(f"  - #{c['id']} previously ({history.span(c)}; replaced by #{c['superseded_by']},"
                              f" not current): {c['text']}{tag}")
             else:
-                since = f" ({ledger.dated(c['since'], c['authority'])})" if c.get("since") else ""
+                since = f" ({ledger.dated(c['since'], c['origin'])})" if c.get("since") else ""
                 lines.append(f"- #{c['id']} {c['kind']}{since}: {c['text']}{tag}")
     if hits:
         label = indexed_label(indexed_at)
@@ -1933,7 +1927,7 @@ def format_episodes(hits: list[dict], header: str = EPISODES_HEADER) -> list[str
         text = " ".join(str(h["text"]).split())
         if len(text) > EPISODE_SNIPPET:
             text = text[:EPISODE_SNIPPET - 1].rstrip() + "…"
-        lines.append(f"- {h['locator']} ({h['timestamp'][:10]}): {text}")
+        lines.append(f"- {h['locator']} ({ledger._day(h['timestamp'])}): {text}")
     return lines
 
 

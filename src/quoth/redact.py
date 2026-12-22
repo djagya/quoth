@@ -55,3 +55,36 @@ def redact(text: str) -> tuple[str, int]:
         text, n = pat.subn(_sub, text)
         hits += n
     return text, hits
+
+
+# A word or words, not a value: "a password manager", "bearer instruments".
+_PROSE = re.compile(r"\W*[^\W\d_]+(?:[-'\u2019/][^\W\d_]+)*\W*")
+_CARD_START = re.compile(r"4|5[1-5]|2[2-7]|3[04-9]|6")  # what card networks issue: no year, no phone's 0
+
+
+def holds_secret(text: str) -> bool:
+    """`text` holds a credential the ledger must refuse: a match of the list above whose value looks like a secret.
+    Chat text is masked on any match (`redact`), a memory is refused only on this: a word after a label
+    ("password manager") is prose unless a ":" or "=" gives it as the value, and a long number is a card only
+    when it has a card's start, length and check digit (a phone number or two dates have not)."""
+    for label, pat in _REDACTIONS:
+        for m in pat.finditer(text):
+            if label == "card":
+                if _holds_card(re.search(r"[+\d -]+", text[max(0, m.start() - 1):])[0]):
+                    return True
+            elif label not in ("bearer", "api_key_label", "password_pair") or not _PROSE.fullmatch(m[m.lastindex]) \
+                    or label != "bearer" and m[2].strip():
+                return True
+    return False
+
+
+def _holds_card(number: str) -> bool:
+    """Whether some digit groups in a row of `number` are a card number: its start, 14 to 19 digits, the Luhn check."""
+    groups = re.findall(r"\+?\d+", number)
+    for i, first in enumerate(groups):
+        for j in range(i, len(groups)):
+            digits = "".join(groups[i:j + 1])
+            if (digits.isdigit() and 14 <= len(digits) <= 19 and _CARD_START.match(first)
+                    and sum(sum(divmod(int(d) * (1 + n % 2), 10)) for n, d in enumerate(reversed(digits))) % 10 == 0):
+                return True
+    return False

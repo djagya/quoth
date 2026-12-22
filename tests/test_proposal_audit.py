@@ -102,7 +102,7 @@ def _keys(value):
 def test_outcomes_and_rejection_share(ledger_path):
     out = _run(ledger_path)
     assert out["schema"] == "quoth-proposal-audit/1" and out["ledger"]["opened"] == "ro"
-    assert out["ledger"]["migrations"] == [1, 2, 3, 4, 5, 6]
+    assert out["ledger"]["migrations"] == [1, 2, 3, 4, 5, 6, 7]
     assert out["ledger"]["proposals"] == 14 and out["ledger"]["edit_claims"] == 1
     full = out["all_time"]
     assert {k: full[k] for k in ("total", "accepted", "accepted_edited", "rejected", "duplicate_rejected",

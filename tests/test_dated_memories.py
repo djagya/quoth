@@ -158,7 +158,7 @@ def test_undoing_a_newer_accept_leaves_the_newest_remaining_value_current(conn):
 
 def _standing(conn):
     """Ids of the accepted, current claims of the `city` slot."""
-    return [r["id"] for r in core._current(conn) if r["subject_key"] == "city" and r["review_status"] == "accepted"]
+    return [c["id"] for c in core.accepted_current(conn) if c["subject_key"] == "city"]
 
 
 def _drop(conn, cid):
@@ -233,7 +233,7 @@ def test_undone_drop_of_a_past_auto_value_puts_it_back_unreviewed(conn):
 def _assert_one_timeline(conn, key):
     """At most one current accepted claim for the key; it is the newest value the owner kept,
     and its past values run back in date order, each ending where the next newer one begins."""
-    rows = conn.execute("SELECT * FROM claims WHERE subject_key = ? AND review_status = 'accepted'", (key,)).fetchall()
+    rows = core.claims(conn, "subject_key = ? AND review_status = 'accepted'", (key,))
     current = [r["id"] for r in rows if r["valid_to"] is None and r["superseded_by"] is None]
     assert len(current) <= 1, current
     reworded = {r["supersedes"] for r in rows if r["proposer"] == "review_edit"}
@@ -407,7 +407,7 @@ def test_digest_lists_unreviewed_memories_in_batches(conn):
 # ------------------------------------------------------------------ sidecar
 
 def test_recall_lines_say_since_when(conn):
-    claims = [{"id": 4, "kind": "identity", "text": "Lives in Quendorf.", "authority": "owner",
+    claims = [{"id": 4, "kind": "identity", "text": "Lives in Quendorf.", "authority": "owner", "origin": "owner_statement",
                "since": "2026-12-09T00:00:00.000Z"},
               {"id": 2, "kind": "identity", "text": "Lives in Brask.", "authority": "owner", "history_of": 4,
                "valid_from": "2026-01-01T00:00:00.000Z", "valid_to": "2026-12-09T00:00:00.000Z",
@@ -548,7 +548,7 @@ def test_a_private_note_never_restates_a_memory_s_date(app, monkeypatch, auto):
     out = _propose(app, text="Ari wants to leave the agency.", kind="project_state", auto=auto,
                    quote="leave the agency next spring", note_path="WORK/Private plans.md", valid_from="2025-01-05")
     assert out["decision"] == "noop_duplicate" and "restated" not in out
-    assert core.spans(app.conn, [cid])[cid][0].startswith("2026-11-01")
+    assert core.timeline(app.conn)[cid][0].startswith("2026-11-01")
 
 
 def test_owner_messages_lists_short_and_repeated_messages_at_once(app):
@@ -639,8 +639,8 @@ def test_an_existing_ledger_gets_the_link_indexes_at_open(tmp_path):
     old.close()
     conn = core.open_ledger(path)
     names = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'index'")}
-    assert {"claims_supersedes", "claims_superseded_by"} <= names
-    assert [r[0] for r in conn.execute("SELECT version FROM ledger_migrations ORDER BY 1")] == [1, 2, 3, 4, 5, 6]
+    assert "claims_supersedes" in names
+    assert [r[0] for r in conn.execute("SELECT version FROM ledger_migrations ORDER BY 1")] == [1, 2, 3, 4, 5, 6, 7]
     assert conn.execute("SELECT text FROM claims").fetchall()[0][0] == "Kept."
     assert "day_place" in {r[1] for r in conn.execute("PRAGMA table_info(claims)")}  # a column, added by migration 5
     conn.close()
@@ -670,7 +670,7 @@ def test_a_migration_another_process_just_applied_is_not_applied_again(tmp_path,
         return real(conn)
     monkeypatch.setattr(core, "_tx", another_process_first)
     conn = core.open_ledger(path)
-    assert [r[0] for r in conn.execute("SELECT version FROM ledger_migrations")] == [1, 2, 3, 4, 5, 6]
+    assert [r[0] for r in conn.execute("SELECT version FROM ledger_migrations")] == [1, 2, 3, 4, 5, 6, 7]
     assert "use_count" not in [r[1] for r in conn.execute("PRAGMA table_info(claims)")]
     conn.close()
 
@@ -687,7 +687,7 @@ def test_a_restated_date_survives_the_upgrade_that_drops_the_use_counts(tmp_path
                                   "origin": "owner_statement"})))
     old.close()
     conn = core.open_ledger(path)
-    assert core.spans(conn, [1])[1] == ("2026-04-01T00:00:00.000Z", None)
+    assert core.timeline(conn)[1][:2] == ("2026-04-01T00:00:00.000Z", None)
     assert "- I live in Berlin. (since 2026-04-01)\n" in compile_core(conn)["text"]
     conn.close()
 
@@ -964,7 +964,7 @@ def _bridge(conn, *, auto):
 
 
 def _accepted_now(conn):
-    return sorted(r["text"] for r in core._current(conn) if r["review_status"] == "accepted")
+    return sorted(c["text"] for c in core.accepted_current(conn))
 
 
 def test_a_removed_replacement_joins_its_two_subjects_no_more(conn):
@@ -995,6 +995,12 @@ def test_the_owners_edit_of_a_pending_replacement_joins_until_it_is_undone(conn)
     assert _accepted_now(conn) == ["Lives in Brask.", "Works at Grove."]
 
 
+def _as_0_19_left_it(conn):
+    """What the upgrade has not done yet: 0.19 stored ends and successors, and never marked the redate as run."""
+    conn.execute("DELETE FROM ledger_migrations WHERE version = 7")
+    conn.execute("PRAGMA user_version = 0")
+
+
 def _accepted_by_0_19(conn, text, said, accepted, *, edit_of=None):
     """A claim as quoth 0.19 left it: no date given, so its `_accept` dated it by the accept event's instant."""
     cid = conn.execute(
@@ -1005,7 +1011,7 @@ def _accepted_by_0_19(conn, text, said, accepted, *, edit_of=None):
          said)).lastrowid
     conn.execute("INSERT INTO ledger_events(claim_id, action, actor, at) VALUES (?, 'accepted', 'owner', ?)",
                  (cid, accepted))
-    conn.execute("PRAGMA user_version = 0")  # 0.19 never marked the redate as run
+    _as_0_19_left_it(conn)
     return cid
 
 
@@ -1334,7 +1340,6 @@ def test_open_settles_the_subjects_it_redated_in_statement_order(tmp_path):
     conn.execute("UPDATE claims SET valid_from = ? WHERE id = ?", ("2026-03-20T10:00:00.000Z", newer))
     conn.execute("UPDATE claims SET valid_from = ? WHERE id = ?", ("2026-03-25T10:00:00.000Z", older))
     conn.execute("UPDATE claims SET subject_key = 'job'")
-    conn.execute("PRAGMA user_version = 0")
     old.close()
     conn = core.open_ledger(tmp_path / "ledger.db")
     assert _accepted_now(conn) == ["Works at Fennel."]
@@ -1351,7 +1356,7 @@ def _job(conn, text, vf, now, auto):
 
 
 def _current_texts(conn):
-    return sorted(r["text"] for r in core._current(conn) if r["review_status"] == "accepted")
+    return sorted(c["text"] for c in core.accepted_current(conn))
 
 
 @pytest.mark.parametrize("review", ["accept", "edit"])
@@ -1852,7 +1857,7 @@ def _rows(conn):
 
 
 def _shown(conn, cid):
-    return core.spans(conn, [cid])[cid]
+    return core.timeline(conn)[cid][:2]
 
 
 def _quendorf_since_september(conn, *, auto=False):

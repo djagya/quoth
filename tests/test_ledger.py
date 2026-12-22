@@ -572,7 +572,7 @@ def test_0004_migrates_stored_identity_values_in_place(tmp_path):
     path = tmp_path / "ledger.db"
     _old_ledger(path)
     conn = core.open_ledger(path)
-    assert [r[0] for r in conn.execute("SELECT version FROM ledger_migrations ORDER BY version")] == [1, 2, 3, 4, 5, 6]
+    assert [r[0] for r in conn.execute("SELECT version FROM ledger_migrations ORDER BY version")] == [1, 2, 3, 4, 5, 6, 7]
     rows = conn.execute("SELECT id, origin, proposer, supersedes, superseded_by FROM claims ORDER BY id").fetchall()
     assert [tuple(r) for r in rows] == [
         (1, "owner_statement", "foreground", None, 2), (2, "owner_statement", "owner", 1, None),
