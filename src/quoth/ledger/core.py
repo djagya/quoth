@@ -21,6 +21,8 @@ from importlib.resources import files
 from pathlib import Path
 from typing import Callable, Iterable
 
+from ..redact import redact
+
 SCHEMA = "quoth-ledger/1"
 KINDS = ("identity", "preference", "consent", "correction", "environment", "person", "taste",
          "project_state", "episode", "pointer")
@@ -228,6 +230,7 @@ def propose(conn: sqlite3.Connection, *, text: str, kind: str, origin: str, prop
             now: str | None = None, restate: bool = True, copies: Iterable[str] = ()) -> dict:
     """Record a claim after write-time reconcile: pending, or with `auto` accepted at once, unreviewed.
 
+    A text or quote with a credential in it (`redact`) is refused ("credential").
     `copies` are the other locators of the message `evidence_locator` names (`authored.message_copies`): one
     source for `_identity`. `valid_from` is when the fact became true (a date or an ISO time; default: when it was
     proposed, the time the words were recorded). The claim joins a subject: its `subject_key`, or with `supersedes` the subject
@@ -241,7 +244,8 @@ def propose(conn: sqlite3.Connection, *, text: str, kind: str, origin: str, prop
     its subject's current value is `consent` ("consent_needs_review"), or as `_identity` finds
     ("has_history", "same_quote", "same_source"), when its subject's current value has the same date and time
     ("same_date": a tie is never settled by which arrived first; a date-only value ties its whole day), or when it names in `supersedes`
-    a claim dated after it ("dated_before_named": the owner confirms such a correction).
+    a claim dated after it ("dated_before_named": the owner confirms such a correction), or when the owner
+    reviewed its subject's current value ("reviewed_value").
     The `proposed` event records `auto` (added at once) or `auto_refused` (why it waits).
 
     Returns {decision, claim, closest, auto_accepted}. decision is one of
@@ -252,6 +256,8 @@ def propose(conn: sqlite3.Connection, *, text: str, kind: str, origin: str, prop
     text = (text or "").strip()
     if not text or len(text) > MAX_CLAIM_CHARS:
         raise LedgerRejected("text_length")
+    if redact(text)[1] or redact(evidence_quote or "")[1]:
+        raise LedgerRejected("credential")  # nothing in the ledger is ever deleted: a secret never enters it
     if kind not in KINDS and not (kind == "unclassified" and origin == "imported"):
         raise LedgerRejected("unknown_kind")
     if origin not in ORIGINS:
@@ -311,6 +317,8 @@ def propose(conn: sqlite3.Connection, *, text: str, kind: str, origin: str, prop
         elif refused is None and supersedes is not None and (
                 (valid_from or now) < (target["valid_from"] or target["recorded_at"])):
             refused = "dated_before_named"  # it replaces a value dated after it: the owner confirms the correction
+        elif refused is None and any(r["reviewed_at"] for r in standing):
+            refused = "reviewed_value"  # the owner reviewed the subject's current value: the next one is theirs too
         refused, auto = (refused, refused is None) if auto else (None, False)
         _event(conn, claim_id, "proposed", proposer, now, origin=origin, kind=kind, decision=decision,
                **({"auto": True} if auto else {"auto_refused": refused} if refused else {}))
@@ -534,11 +542,12 @@ def _settle(conn, claim_id, actor, now, **detail) -> list[int]:
 QUOTE_RUN = 5  # words in a row two quotes share to overlap, unless one holds the other whole
 QUOTE_LONG = 8  # a run this long overlaps whatever share of the shorter quote it is
 QUOTE_SHARE = 0.6  # the share of the shorter quote's words a shorter run must make up
+QUOTE_WHOLE = 4  # the words a quote another holds whole must have ("in Berlin" is in many)
 _QUOTE_WORD = re.compile(r"\w+(?:'\w+)*")  # "don't" is one word
 
 
 def quotes_overlap(a: str | None, b: str | None) -> bool:
-    """Two quotes say the same words: one holds the other whole, or they share QUOTE_RUN words in a row that
+    """Two quotes say the same words: they are equal, one of QUOTE_WHOLE words or more is held whole, or they share QUOTE_RUN words in a row that
     make up QUOTE_SHARE of the shorter quote (or QUOTE_LONG in a row). An opener two facts share ("I don't want
     to") is no overlap."""
     wa, wb = (_QUOTE_WORD.findall(unicodedata.normalize("NFC", q or "").casefold().replace("\u2019", "'")) for q in (a, b))
@@ -549,7 +558,7 @@ def quotes_overlap(a: str | None, b: str | None) -> bool:
     for x in wa:
         run = [0] + [run[j] + 1 if x == y else 0 for j, y in enumerate(wb)]
         best = max(best, *run)
-    return best == short or best >= QUOTE_RUN and (best >= QUOTE_SHARE * short or best >= QUOTE_LONG)
+    return wa == wb or best == short >= QUOTE_WHOLE or best >= QUOTE_RUN and (best >= QUOTE_SHARE * short or best >= QUOTE_LONG)
 
 
 def _identity(conn, key, quote, sources, valid_from, subject_key, supersedes) -> tuple[sqlite3.Row | None, str | None]:
@@ -901,21 +910,6 @@ def forget(conn, claim_id: int, reason: str, actor: str = "owner", now: str | No
     return get(conn, claim_id)
 
 
-def undo_auto_accept(conn, claim_id: int, actor: str = "owner", now: str | None = None,
-                     batch: str | None = None) -> dict:
-    """Return an auto-accepted claim to review; the value it replaced stands again."""
-    now = now or _now()
-    with _tx(conn):
-        row = conn.execute("SELECT * FROM claims WHERE id = ?", (claim_id,)).fetchone()
-        if row is None or not row["auto_accepted"] or row["review_status"] != "accepted" or _changed(conn, claim_id):
-            raise LedgerRejected("not_auto_accepted")
-        conn.execute("UPDATE claims SET review_status = 'pending', reviewed_at = NULL, auto_accepted = 0,"
-                     " valid_to = NULL, superseded_at = NULL, superseded_by = NULL WHERE id = ?", (claim_id,))
-        _reopen(conn, claim_id, actor, now, undo_of=claim_id)
-        _event(conn, claim_id, "auto_accept_undone", actor, now, **_batch(batch))
-    return get(conn, claim_id)
-
-
 def _reopen(conn, claim_id, actor, now, **detail) -> list[int]:
     """`claim_id` left accepted memory: the pending claims its arrival expired return to review,
     and its subject is settled again (what it replaced stands again). Returns what came back."""
@@ -1091,7 +1085,7 @@ def _short(text: str, n: int = 80) -> str:
 
 # ---------------------------------------------------------------- undo a review batch
 
-DECISION_EVENTS = ("accepted", "rejected", "reviewed", "forgotten", "auto_accept_undone")
+DECISION_EVENTS = ("accepted", "rejected", "reviewed", "forgotten")
 UNDOABLE_EVENTS = ("accepted", "rejected", "reviewed")
 
 
@@ -1108,6 +1102,16 @@ def batch_decisions(conn, *batches: str) -> list[tuple[int, str]]:
     return [(r[0], r[1]) for r in conn.execute(
         f"SELECT claim_id, action FROM ledger_events WHERE action IN {DECISION_EVENTS}"
         f" AND id > ? AND json_extract(detail, '$.batch') {_in(batches)} ORDER BY id DESC", (since, *batches))]
+
+
+def last_recorded(conn, claim_ids: Iterable[int], *, suggestions: bool) -> str:
+    """When the newest of `claim_ids` was recorded, with `suggestions` also their current suggestions; "" for none."""
+    ids = json.dumps(list(claim_ids))
+    times = ["SELECT max(recorded_at) FROM claims WHERE id IN (SELECT value FROM json_each(?))"]
+    if suggestions:
+        times.append("SELECT max(suggested_at) FROM claim_suggestions WHERE replaced_by IS NULL"
+                     " AND claim_id IN (SELECT value FROM json_each(?))")
+    return max(conn.execute(sql, (ids,)).fetchone()[0] or "" for sql in times)
 
 
 def batch_used(conn, *batches: str) -> dict:
@@ -1131,8 +1135,8 @@ def undo_batch(conn, batch: str, *copies: str, actor: str = "owner", via: str | 
     Rejected and accepted claims return to pending (and what an accept retired comes back);
     a claim an edit created is rejected and the claim it replaced returns to review. A claim
     that changed since (forgotten, superseded) is left alone and reported. Undoing the same
-    batch again refuses (`nothing_to_undo`), and so does a batch holding a forget or an
-    undo_auto (`not_undoable`); nothing is ever deleted. `via` is the locator of the message
+    batch again refuses (`nothing_to_undo`), and so does a batch holding a forget
+    (`not_undoable`); nothing is ever deleted. `via` is the locator of the message
     that asked for the undo.
     """
     now = now or _now()
@@ -1476,8 +1480,7 @@ def health(conn, *, max_pending: int = 40, max_pending_age_days: float = 14,
         "last_7d": {name: events.get(action, 0) for name, action in (
             ("proposed", "proposed"), ("re_proposed", "re_proposed"), ("accepted", "accepted"),
             ("auto_accepted", "auto_accepted"), ("rejected", "rejected"), ("superseded", "superseded"),
-            ("forgotten", "forgotten"),
-            ("auto_accept_undone", "auto_accept_undone"))},
+            ("forgotten", "forgotten"))},
     }
 
 
@@ -1485,7 +1488,8 @@ def seed(conn, rows: Iterable[dict], *, proposer: str = "seed", now: str | None 
     """Import memory texts as pending `imported` claims, latest-wins by text.
 
     Each row: {"text", "kind"?, "reason"?}. Later rows win over earlier duplicates; texts
-    already current in the ledger are skipped. Nothing is auto-accepted.
+    already current in the ledger are skipped, and a text with a credential is left out
+    (`refused_credential`). Nothing is auto-accepted.
     """
     now = now or _now()
     latest: dict[str, dict] = {}
@@ -1494,8 +1498,11 @@ def seed(conn, rows: Iterable[dict], *, proposer: str = "seed", now: str | None 
         if text:
             latest.pop(normalize(text), None)
             latest[normalize(text)] = row
-    added = skipped = 0
+    added = skipped = refused = 0
     for row in latest.values():
+        if redact(str(row["text"]))[1]:
+            refused += 1
+            continue
         kind = row.get("kind") or "unclassified"
         result = propose(conn, text=str(row["text"]).strip()[:MAX_CLAIM_CHARS], kind=kind,
                          origin="imported", proposer=proposer, reason=row.get("reason"),
@@ -1504,4 +1511,5 @@ def seed(conn, rows: Iterable[dict], *, proposer: str = "seed", now: str | None 
             skipped += 1
         else:
             added += 1
-    return {"input_unique": len(latest), "added": added, "skipped_current_duplicates": skipped}
+    return {"input_unique": len(latest), "added": added, "skipped_current_duplicates": skipped,
+            "refused_credential": refused}

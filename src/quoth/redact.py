@@ -29,6 +29,10 @@ _REDACTIONS: list[tuple[str, re.Pattern[str]]] = [
         r"(?i)\b([a-z][a-z0-9+.\-]{1,15}://)([A-Za-z0-9._%\-]{1,}):([A-Za-z0-9._%\-@]{1,})@")),
     ("iban", re.compile(r"\b[A-Z]{2}\d{2}(?:[ ]?[A-Z0-9]{4}){2,7}(?:[ ]?[A-Z0-9]{1,3})?\b")),
     ("card", re.compile(r"\b(?:\d[ -]?){13,19}\b")),
+    # Bare key ids that no label or prefix above names.
+    ("aws_key_id", re.compile(r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b")),
+    ("google_api_key", re.compile(r"\bAIza[0-9A-Za-z\-_]{35}\b")),
+    ("op_ref_secret", re.compile(r"\bops_[A-Za-z0-9]{20,}\b")),
 ]
 _PLACEHOLDER = "[REDACTED:%s]"
 

@@ -95,8 +95,6 @@ def main(argv=None) -> int:
     pe.add_argument("--note")
     pf = sub.add_parser("forget", help="end an accepted claim's validity (it stays in history)", parents=[decide])
     pf.add_argument("--reason", required=True)
-    pu = sub.add_parser("undo-auto", help="return an auto-accepted claim to pending review")
-    pu.add_argument("id", type=int)
     pq = sub.add_parser("queue", help="oldest pending claims for review")
     pq.add_argument("--limit", type=int, default=20)
     ph = sub.add_parser("health", help="queue size/age and churn; exit 1 when red")
@@ -140,8 +138,6 @@ def main(argv=None) -> int:
             _print(core.edit(conn, a.id, text=a.text, kind=a.kind, note=a.note, batch=a.via))
         elif a.cmd == "forget":
             _print(core.forget(conn, a.id, a.reason, batch=a.via))
-        elif a.cmd == "undo-auto":
-            _print(core.undo_auto_accept(conn, a.id))
         elif a.cmd == "queue":
             _print(core.review_queue(conn, a.limit))
         elif a.cmd == "health":

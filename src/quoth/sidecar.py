@@ -60,8 +60,8 @@ import numpy as np
 
 from . import __version__, paths
 from .ledger import core as ledger
-from .ledger.authored import (StateDbVerifier, approval, find_authored, is_assent, is_undo, message_copies,
-                              message_time, owner_message, owner_messages, previous_authored)
+from .ledger.authored import (StateDbVerifier, approval, find_authored, message_copies,
+                              message_time, owner_message, owner_messages, previous_authored, reply_key)
 from .claim_index import ClaimIndex
 from .episodes import MAX_QUERY, _wait_quiet
 from .ledger import compile as core_compile
@@ -83,18 +83,17 @@ EVIDENCE_BUDGET = D.EVIDENCE_BUDGET
 VAULT_POOL = D.VAULT_POOL
 CLAIM_POOL = D.CLAIM_POOL
 REVIEW_ACTIONS = ("queue", "summary", "digest", "card", "assist", "suggest", "apply", "accept", "reject",
-                  "edit", "forget", "undo_auto", "undo", "core_input", "core_pick")
+                  "edit", "forget", "undo", "core_input", "core_pick")
 # Only a scheduled job (Hermes cron: agent_context "cron") picks what fills the core.
 CORE_PICK_CONTEXT = "cron"
 CORE_INPUT_PAGE, MAX_CORE_INPUT_PAGE = 100, ledger.BUCKET_CAP  # a page, and the most ids one core_pick takes
 # A button tap on the owner's review card (the plugin's Telegram handler): `tap:<card>:<n>`. It
 # approves one decision instead of `approval_quote`; only the plugin sends it, never a model tool.
 TAP_RE = re.compile(r"^tap:[0-9a-f]{12}:[0-9]{1,6}$")
-# How the owner's message must approve each decision (`turn_approval` modes): the review grammar
-# ("ok, drop 3 5"), an undo word, or a free quote (plus a short whole reply of this kind).
-APPROVAL_MODES = {"apply": ("review", None), "accept": ("review", None), "reject": ("review", None),
-                  "undo": ("undo", None), "edit": ("free", is_assent), "forget": ("free", None),
-                  "undo_auto": ("free", is_undo)}
+# How the owner's message must approve each decision (`approval` modes): the review grammar
+# ("ok, drop 3 5"), the owner's own "N: text", an undo word, or a free quote.
+APPROVAL_MODES = {"apply": "review", "accept": "review", "reject": "review", "edit": "edit", "undo": "undo",
+                  "forget": "free"}
 # Presort assist (read-only): near-duplicates among pending and accepted claims (bge-m3 cosine)
 # and each claim's top vault hit. One call stays within ASSIST_BUDGET seconds (the plugin's tool
 # timeout is 20 s); claim vectors are kept between calls, so a repeated call finishes the picture.
@@ -347,16 +346,6 @@ class Quoth:
 
     # -------------------------------------------------------------- helpers
 
-    def _owner_locator(self, session_id: str, quote: str | None, field: str) -> str:
-        if not quote:
-            raise SidecarError(f"{field}_required")
-        if self.state_db is None:
-            raise SidecarError("state_db_unconfigured", 503)
-        locator = find_authored(self.state_db, session_id, quote)
-        if locator is None:
-            raise SidecarError(f"{field}_not_found")
-        return locator
-
     def _note_quote(self, path: str, quote: str) -> dict | None:
         if self.evidence is None or not hasattr(self.evidence, "quote_in_note"):
             return None
@@ -366,18 +355,17 @@ class Quoth:
         except SnapshotUnavailable as exc:
             raise SidecarError("evidence_unavailable", 503) from exc
 
-    def _approval(self, session_id: str, quote: str | None, action: str, n_ids: int) -> str:
-        """Locator of the owner's message approving `action` in this turn (`turn_approval` rules)."""
+    def _approval(self, session_id: str, quote: str | None, action: str, ids: list[int], text: str | None) -> str:
+        """Locator of the owner's message approving `action` in this turn (`approval` rules)."""
         if not quote:
             raise SidecarError("approval_quote_required")
         if self.state_db is None:
             raise SidecarError("state_db_unconfigured", 503)
-        mode, short = APPROVAL_MODES[action]
-        got = approval(self.state_db, session_id, quote, mode, short)
+        got = approval(self.state_db, session_id, quote, APPROVAL_MODES[action])
         if got is None:
             raise SidecarError("approval_quote_not_found")
         locator, reply = got
-        if reply is not None and not _reply_allows(reply, action, n_ids):
+        if reply is not None and not _reply_allows(reply, action, ids, text):
             raise SidecarError("approval_not_for_action")
         return locator
 
@@ -989,7 +977,6 @@ class Quoth:
     def propose(self, body: dict) -> dict:
         session_id = _opt_str(body, "session_id") or ""
         quote = _opt_str(body, "quote")
-        agreement = _opt_str(body, "agreement_quote")
         reason = _opt_str(body, "reason")
         cited, note_path = _opt_str(body, "locator"), _opt_str(body, "note_path")
         fields = {"text": _opt_str(body, "text") or "", "kind": _opt_str(body, "kind") or "",
@@ -998,8 +985,6 @@ class Quoth:
                   "supersedes": _opt_int(body, "supersedes"),
                   "confidence": _opt_float(body, "confidence"),
                   "auto": bool(_opt_bool(body, "auto"))}
-        if quote and agreement:
-            raise SidecarError("quote_or_agreement")
         if (cited or note_path) and not quote:
             raise SidecarError("quote_required")
         if cited and note_path:
@@ -1011,15 +996,11 @@ class Quoth:
             # A message of any of the owner's chats (from owner_messages); the ledger verifies it.
             locator, origin = cited, "owner_statement"
         elif quote:
-            locator = self._owner_locator(session_id, quote, "quote")
-            origin = "owner_statement"
-        elif agreement:
-            # The assistant's recommendation or commitment that the owner explicitly agreed to:
-            # the agreeing words are verified and recorded, but the claim stays the assistant's,
-            # pending the owner's review.
-            locator = self._owner_locator(session_id, agreement, "agreement_quote")
-            origin, quote = "assistant_proposal", agreement
-            reason = f"The owner agreed ({locator}): {reason or ''}".rstrip(": ")
+            if self.state_db is None:
+                raise SidecarError("state_db_unconfigured", 503)
+            locator, origin = find_authored(self.state_db, session_id, quote), "owner_statement"
+            if locator is None:
+                raise SidecarError("quote_not_found")
         else:
             locator, origin = None, "assistant_proposal"
         # The source is checked by its field: a note against the snapshot, a message in state.db.
@@ -1139,7 +1120,7 @@ class Quoth:
                 raise SidecarError("bucket_stamp_required")
         elif action != "undo" and (not ids or (len(ids) > MAX_IDS and action != "apply")):
             raise SidecarError("ids_required")
-        if action in ("edit", "forget", "undo_auto") and len(ids) != 1:
+        if action in ("edit", "forget") and len(ids) != 1:
             raise SidecarError("single_id_required")
         if action == "apply" and len(ids) > ledger.BUCKET_CAP:
             raise SidecarError("ids_required")
@@ -1148,7 +1129,7 @@ class Quoth:
         if tap is not None:
             locator, target = _tap_approval(tap, action, ids, _opt_str(body, "undo_of"))
         else:
-            locator = self._approval(session_id, _opt_str(body, "approval_quote"), action, len(ids))
+            locator = self._approval(session_id, _opt_str(body, "approval_quote"), action, ids, text)
         if action == "undo":
             # Undo what the owner's message right before this "undo" decided, nothing older; a
             # tap's undo names the earlier tap of the same card.
@@ -1165,6 +1146,9 @@ class Quoth:
             return self._with_core(reply, stale)
         note = f"approved via {locator}" + (f": {note_extra}" if note_extra else "")
         copies = message_copies(self.state_db, locator)  # the approval and the cap span every copy of the message
+        # A message approves what was recorded by the second it was sent (Telegram's times have no fraction); a
+        # tap names its memory itself.
+        sent = None if tap is not None else (message_time(self.state_db, locator) or "")[:19]
         with self.lock:
             used = ledger.batch_used(self.conn, *copies)
             if used["undone"]:
@@ -1177,6 +1161,8 @@ class Quoth:
                     raise SidecarError("bucket_changed")
                 if len(ids) > ledger.BUCKET_CAP:
                     raise SidecarError("bucket_too_large")
+            if sent is not None and ledger.last_recorded(self.conn, ids, suggestions=action == "apply")[:19] > sent:
+                raise SidecarError("recorded_after_approval")  # the owner has not seen it: nothing is applied
             # A drop also rejects its family's restored copies: they count against the cap too.
             if action == "reject":
                 dropping = ids
@@ -1210,16 +1196,14 @@ class Quoth:
                     elif action == "edit":
                         out = ledger.edit(self.conn, claim_id, text=text, kind=kind, note=note,
                                           batch=locator)
-                    elif action == "forget":
+                    else:
                         out = ledger.forget(self.conn, claim_id, reason=forget_reason or note,
                                             batch=locator)
-                    else:
-                        out = ledger.undo_auto_accept(self.conn, claim_id, batch=locator)
                 results.append(_claim_view(out) | ({"family": out["family"]} if "family" in out else {}))
             except ledger.LedgerRejected as exc:
                 errors.append({"id": claim_id, "error": exc.code})
         out = {"action": action, "approval_locator": locator, "results": results, "errors": errors}
-        # Accept, edit, forget and undo_auto change accepted memory; a reject only when it drops
+        # Accept, edit and forget change accepted memory; a reject only when it drops
         # an auto-added claim (which may bring back the value it replaced).
         return self._with_core(out, bool(results) and (action != "reject"
                                                        or any(r["auto_accepted"] for r in results)))
@@ -1599,16 +1583,18 @@ def _timed(fn, *args, **kwargs):
     return fn(*args, **kwargs), _ms(t0)
 
 
-def _reply_allows(reply: dict, action: str, n_ids: int) -> bool:
+def _reply_allows(reply: dict, action: str, ids: list[int], text: str | None) -> bool:
     """Whether the owner's review-grammar reply covers this decision: an assent approves apply and
-    accept, "drop N…" rejects at most that many, "N: text" edits that many."""
+    accept, "drop N…" rejects at most that many, "N: text" edits one memory to that text ("#N: text"
+    the memory N)."""
     if action in ("apply", "accept"):
         return reply["assent"]
     if action == "reject":
-        return bool(reply["drop"]) and n_ids <= len(reply["drop"])
+        return bool(reply["drop"]) and len(ids) <= len(reply["drop"])
     if action == "edit":
-        return n_ids <= len(reply["edits"]) if reply["edits"] else reply["assent"] and not reply["drop"]
-    return not (reply["edits"] or reply["drop"])  # forget, undo_auto: not by a review reply
+        return any((isinstance(n, int) or n == f"#{ids[0]}") and reply_key(said) == reply_key(text or "")
+                   for n, said in reply["edits"].items())
+    return not (reply["edits"] or reply["drop"])  # forget: not by a review reply
 
 
 def _clusters(ids, sims, known: dict, status: dict, min_score: float) -> list[dict]:
