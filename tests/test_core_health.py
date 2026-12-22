@@ -4,9 +4,12 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import sqlite3
 
-from quoth.ledger import cli, core
-from quoth.ledger.compile import HEADER, core_freshness, memory_stamp, pick, publish_core
+import pytest
+
+from quoth.ledger import cli, compile, core
+from quoth.ledger.compile import HEADER, core_freshness, memory_stamp, pick, publish_core, publish_stale
 from test_guided_review import T0, assistant_replies, ledger, say, state_db  # noqa: F401 (fixtures)
 from test_sidecar import _call, provider, served, snapshot_db  # noqa: F401 (fixtures)
 
@@ -130,6 +133,7 @@ def test_freshness_is_red_when_only_a_line_s_date_changed(ledger, tmp_path):
 def test_an_unreadable_manifest_is_red(ledger, tmp_path):
     core_dir = tmp_path / "core"
     core_dir.mkdir()
+    (core_dir / "core.md").write_text("# Core\n")
     (core_dir / "core.json").write_text("{not json")
     out = _core(ledger, core_dir)
     assert out["status"] == "red" and out["reasons"] == ["core_unreadable"]
@@ -151,6 +155,87 @@ def test_ledger_health_cli_exits_red_on_a_stale_core(tmp_path, capsys):
     assert json.loads(capsys.readouterr().out)["core"]["status"] == "green"
     assert cli.main(["--ledger", str(path), "health"]) == 0  # without --core-dir, no core check
     assert "core" not in json.loads(capsys.readouterr().out)
+
+
+def test_a_cli_decision_publishes_the_core_beside_the_ledger_again(tmp_path, capsys):
+    path, core_dir = tmp_path / "ledger.db", tmp_path / "core"
+
+    def run(*args):
+        assert cli.main(["--ledger", str(path), *args]) == 0
+        return json.loads(capsys.readouterr().out)
+
+    tea = run("propose", "--text", "Likes green tea.", "--kind", "taste", "--origin", "assistant_proposal")["claim"]["id"]
+    run("accept", str(tea))
+    assert not core_dir.exists()  # no core published here: nothing to keep fresh
+    run("compile-core", "--publish", str(core_dir), "--budget", "1500")
+    page = lambda: (core_dir / "core.md").read_text()  # noqa: E731
+    assert "green tea" in page()
+    oat = run("edit", str(tea), "--text", "Likes oat milk.")["id"]
+    assert "oat milk" in page() and "green tea" not in page()
+    run("forget", str(oat), "--reason", "gone")
+    assert "oat milk" not in page()
+    assert json.loads((core_dir / "core.json").read_text())["budget"] == 1500  # as it was published
+
+
+@pytest.mark.parametrize("left", ["core.md", "core.json"])
+def test_a_cli_decision_publishes_a_core_a_crash_left_half_there(tmp_path, capsys, left):
+    path, core_dir = tmp_path / "ledger.db", tmp_path / "core"
+    conn = core.open_ledger(path)
+    _accepted(conn, "Likes green tea.")
+    new = core.propose(conn, text="Reads at night.", kind="taste", origin="assistant_proposal", proposer="t")["claim"]["id"]
+    publish_core(conn, core_dir)
+    for name in {"core.md", "core.json"} - {left}:
+        (core_dir / name).unlink()
+    assert core_freshness(conn, core_dir)["reason"] == "core_unreadable"
+    assert cli.main(["--ledger", str(path), "accept", str(new)]) == 0
+    assert "Reads at night." in (core_dir / "core.md").read_text()
+    assert core_freshness(conn, core_dir)["status"] == "green"
+    conn.close()
+
+
+@pytest.mark.parametrize("error", [PermissionError("read-only"), sqlite3.OperationalError("database is locked")])
+def test_a_cli_decision_stands_when_its_publish_fails_and_the_next_one_publishes(tmp_path, capsys, monkeypatch, error):
+    path, core_dir = tmp_path / "ledger.db", tmp_path / "core"
+    conn = core.open_ledger(path)
+    tea, night, walk = (_accepted(conn, t) for t in ("Likes green tea.", "Reads at night.", "Walks every morning."))
+    publish_core(conn, core_dir)
+
+    def broken(*args):
+        raise error
+    with monkeypatch.context() as patch:
+        # The ledger refuses the core's version, or the directory its files.
+        patch.setattr(compile, "_tx" if isinstance(error, sqlite3.Error) else "_replace", broken)
+        assert cli.main(["--ledger", str(path), "forget", str(tea), "--reason", "gone"]) == 1
+    assert json.loads(capsys.readouterr().err) == {"error": "core_publish_failed", "reason": type(error).__name__}
+    assert core.get(conn, tea)["current"] is False and "green tea" in (core_dir / "core.md").read_text()
+    assert core_freshness(conn, core_dir)["reason"] == "core_stale"
+    assert cli.main(["--ledger", str(path), "forget", str(night), "--reason", "gone"]) == 0
+    assert core_freshness(conn, core_dir)["status"] == "green"
+    assert compile.published_core(core_dir)["text"] == compile.compile_core(conn)["text"]
+    assert walk in compile.compile_core(conn)["claim_ids"]
+    conn.close()
+
+
+def test_a_publish_cut_short_between_its_two_files_is_stale_even_when_the_ledger_goes_back(ledger, tmp_path, monkeypatch):
+    core_dir = tmp_path / "core"
+    _accepted(ledger, "Likes green tea.")
+    before = publish_core(ledger, core_dir)["sha256"]
+    night = _accepted(ledger, "Reads at night.")
+    replace = compile._replace
+
+    def cut(path, write):
+        if path.name == "core.json":
+            raise OSError("full")
+        replace(path, write)
+    with monkeypatch.context() as patch:
+        patch.setattr(compile, "_replace", cut)
+        with pytest.raises(OSError):
+            publish_core(ledger, core_dir)
+    core.forget(ledger, night, "gone")  # the ledger matches the old `core.json` again, `core.md` does not
+    assert core_freshness(ledger, core_dir)["reason"] == "core_stale"
+    assert publish_stale(ledger, core_dir)["sha256"] == before
+    assert "Reads at night." not in (core_dir / "core.md").read_text()
+    assert publish_stale(ledger, core_dir) is None
 
 
 def test_sidecar_health_reports_core_freshness(provider, served, state_db, tmp_path):

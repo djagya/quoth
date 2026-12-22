@@ -8,7 +8,7 @@ import sys
 import pytest
 
 from quoth.db import connect_read_only, open_db
-from quoth.dated import _DATE_CACHE, build_evidence, date_index, drop_cache, note_date
+from quoth.dated import _DATE_CACHE, date_index, drop_cache, note_date
 from quoth.embed.backends import get_embedder
 from quoth.embed.store import embed_chunks
 from quoth.evidence import evidence_bundle
@@ -55,9 +55,9 @@ def test_default_dense_payload_unchanged(jdb):
     conn = connect_read_only(jdb)
     try:
         emb = get_embedder('hash-ngram')
-        legacy = evidence_bundle(search(conn, 'dog walk park', k=3, retriever='dense',
-                                        model='hash-ngram', embedder=emb), k=3)
-        bundle = build_evidence(conn, 'dog walk park', k=3, model='hash-ngram', embedder=emb)
+        hits = search(conn, 'dog walk park', k=3, retriever='dense', model='hash-ngram', embedder=emb)
+        legacy = evidence_bundle(hits, k=3)
+        bundle = evidence_bundle(date_index(conn).annotate(hits), k=3)  # as the evidence service builds it
         assert len(bundle['hits']) == 3
         stripped = {**bundle, 'hits': [{k: v for k, v in h.items()
                                      if k not in ('note_date', 'date_basis')} for h in bundle['hits']]}

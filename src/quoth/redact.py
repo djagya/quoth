@@ -29,6 +29,10 @@ _REDACTIONS: list[tuple[str, re.Pattern[str]]] = [
         r"(?i)\b([a-z][a-z0-9+.\-]{1,15}://)([A-Za-z0-9._%\-]{1,}):([A-Za-z0-9._%\-@]{1,})@")),
     ("iban", re.compile(r"\b[A-Z]{2}\d{2}(?:[ ]?[A-Z0-9]{4}){2,7}(?:[ ]?[A-Z0-9]{1,3})?\b")),
     ("card", re.compile(r"\b(?:\d[ -]?){13,19}\b")),
+    # Bare key ids that no label or prefix above names.
+    ("aws_key_id", re.compile(r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b")),
+    ("google_api_key", re.compile(r"\bAIza[0-9A-Za-z\-_]{35}\b")),
+    ("op_ref_secret", re.compile(r"\bops_[A-Za-z0-9]{20,}\b")),
 ]
 _PLACEHOLDER = "[REDACTED:%s]"
 
@@ -51,3 +55,54 @@ def redact(text: str) -> tuple[str, int]:
         text, n = pat.subn(_sub, text)
         hits += n
     return text, hits
+
+
+# What stands after a label ("password", "passwords", "password's"), which an "is", a "was" or a dash may part from it: a value
+# when a ":" or "=" gives it, it is quoted, or it is no plain word ("hunter2x", "XkQpLm"); prose otherwise ("password
+# manager", "the password is long").
+_LABELLED = re.compile(r"(?i)(?:\b(password|passwd|pwd|парол[ьи])|(?:api|secret|access|auth|private)[-_ ]?"
+                       r"(?:key|token|password|pwd|secret))(?:['\u2019]?s)?\b"
+                       r"(?:\s+(?:is|was|это|был|[-\u2013\u2014])(?=[\s:=]))?(\s*[:=]\s*|\s+)((?(1)\S{4,}|\S{8,}))")
+# A password in a link, whatever its signs, and a private key's first line.
+_IN_LINK_OR_KEY = re.compile(r"(?i)\b[a-z][a-z0-9+.\-]{1,15}://[^\s/:@]*:[^\s/]+@|-----BEGIN [A-Z ]{0,30}PRIVATE KEY")
+_PLAIN = re.compile(r"[^\w\"'\u201c\u201e\u00ab`]*[^\W\d_]+(?:[-'\u2019/][^\W\d_]+)*\W*")
+_MIXED_CASE = re.compile(r"[a-zа-яё][A-ZА-ЯЁ]")
+_DIGIT_RUN = re.compile(r"[+\d -]+")
+_CARD_START = re.compile(r"4|5[1-5]|2[2-7]|3[04-9]|6")  # what card networks issue: no year, no phone's 0
+
+
+def holds_secret(text: str) -> bool:
+    """`text` holds a credential the ledger must refuse. Chat text is masked on any match of the list above
+    (`redact`); here a word after a label must look like a value (`_LABELLED`), and a long number is a card only
+    when it has a card's start, length and check digit (a phone number or two dates have not)."""
+    if _IN_LINK_OR_KEY.search(text) or any(m[2].strip() or not _PLAIN.fullmatch(m[3]) or _MIXED_CASE.search(m[3])
+                                           for m in _LABELLED.finditer(text)):
+        return True
+    read = 0  # a run of digits is read once, from the first match in it
+    for label, pat in _REDACTIONS:
+        for m in pat.finditer(text):
+            if label == "card":
+                if m.start() < read:
+                    continue
+                run = _DIGIT_RUN.search(text, max(0, m.start() - 1))
+                read = run.end()
+                if _holds_card(run[0]):
+                    return True
+            elif label not in ("api_key_label", "password_pair", "bearer") or label == "bearer" and not _PLAIN.fullmatch(m[2]):
+                return True
+    return False
+
+
+def _holds_card(number: str) -> bool:
+    """Whether some digit groups in a row of `number` are a card number: its start, 14 to 19 digits, the Luhn check."""
+    groups = re.findall(r"\+?\d+", number)
+    for i, first in enumerate(groups):
+        digits = ""
+        for group in groups[i:i + 19] if _CARD_START.match(first) else ():
+            digits += group
+            if not digits.isdigit() or len(digits) > 19:
+                break
+            if len(digits) >= 14 and sum(sum(divmod(int(d) * (1 + n % 2), 10))
+                                         for n, d in enumerate(reversed(digits))) % 10 == 0:
+                return True
+    return False

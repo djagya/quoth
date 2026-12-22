@@ -4,6 +4,7 @@ turn-bound approvals, the presort assist, the readable /quoth queue and the plug
 Synthetic claims only."""
 from __future__ import annotations
 
+import json
 import sqlite3
 import sys
 import time
@@ -14,8 +15,8 @@ import pytest
 from quoth.claim_index import ClaimIndex
 from quoth.episodes import TICK_LOCK
 from quoth.ledger import core
-from quoth.ledger.authored import is_assent, parse_review_reply, previous_authored, turn_approval
-from conftest import SUMMARY_END, hermes_compact
+from quoth.ledger.authored import _turn_message, approval, parse_review_reply, previous_authored
+from conftest import MERGED_DELIMITER, MERGED_HEADER, SUMMARY_END, hermes_compact
 from test_sidecar import REPO, _call, _load_plugin, provider, served, snapshot_db  # noqa: F401 (fixtures)
 
 T0 = "2026-10-01T09:00:00.000Z"
@@ -31,7 +32,10 @@ def state_db(tmp_path):
             parent_session_id TEXT, profile_name TEXT, user_id TEXT);
         CREATE TABLE messages (id INTEGER PRIMARY KEY, session_id TEXT NOT NULL, role TEXT NOT NULL,
             active INTEGER NOT NULL, timestamp REAL NOT NULL, content TEXT, display_kind TEXT,
-            platform_message_id TEXT, compacted INTEGER NOT NULL DEFAULT 0, tool_calls TEXT);
+            platform_message_id TEXT, compacted INTEGER NOT NULL DEFAULT 0, tool_calls TEXT, message_uid TEXT,
+            absorbed_message_uids TEXT);
+        CREATE TRIGGER messages_message_uid_insert AFTER INSERT ON messages WHEN new.message_uid IS NULL
+        BEGIN UPDATE messages SET message_uid = lower(hex(randomblob(16))) WHERE id = new.id; END;
         INSERT INTO sessions(id, source) VALUES ('tg1', 'telegram');
         INSERT INTO messages(id, session_id, role, active, timestamp, content)
             VALUES (1, 'tg1', 'user', 1, 1.0, '[Ari] review memory please');
@@ -41,11 +45,12 @@ def state_db(tmp_path):
     return path
 
 
-def say(state_db, text, role="user", tool_calls=None, display_kind=None):
+def say(state_db, text, role="user", tool_calls=None, display_kind=None, at=None):
+    """`at`: when it was sent; by default a minute ahead, after everything the test recorded before it."""
     db = sqlite3.connect(state_db)
     n = db.execute("SELECT max(id) FROM messages").fetchone()[0] + 1
     db.execute("INSERT INTO messages(id, session_id, role, active, timestamp, content, tool_calls, display_kind)"
-               " VALUES (?,?,?,?,?,?,?,?)", (n, "tg1", role, 1, float(n), text, tool_calls, display_kind))
+               " VALUES (?,?,?,?,?,?,?,?)", (n, "tg1", role, 1, at or time.time() + 60 + n, text, tool_calls, display_kind))
     db.commit()
     db.close()
     return f"hermes:tg1:{n}"
@@ -101,7 +106,7 @@ def test_migration_0003_keeps_suggestions_and_allows_covered(tmp_path):
     conn.close()
 
     conn = core.open_ledger(path)
-    assert [r[0] for r in conn.execute("SELECT version FROM ledger_migrations ORDER BY 1")] == [1, 2, 3, 4, 5, 6]
+    assert [r[0] for r in conn.execute("SELECT version FROM ledger_migrations ORDER BY 1")] == [1, 2, 3, 4, 5, 6, 7]
     rows = [tuple(r) for r in conn.execute("SELECT id, claim_id, action, duplicate_of, replaced_by, topic"
                                            " FROM claim_suggestions ORDER BY id")]
     assert rows == [(1, 1, "stale", None, 2, None), (2, 1, "reject", None, None, None),
@@ -135,8 +140,7 @@ def test_suggest_topic_covered_and_resuggest(ledger):
     assert core.presort_summary(ledger) == {"covered": 1, "none": 1}
     out = core.apply_suggestions(ledger, [a, b], batch="hermes:tg1:9")
     assert out[0] == {"id": a, "applied": "covered", "result_id": a, "review_status": "rejected",
-                      "text": "Ari drinks green tea.",
-                      "family": {"root": a, "ids": [], "rejected_now": [], "already_rejected": []}}
+                      "text": "Ari drinks green tea.", "family": {"ids": []}}
     assert out[1] == {"id": b, "error": "no_suggestion"}
     assert core.get(ledger, a)["review_note"] == "already in notes: FOOD/tea.md:3-4"
 
@@ -211,8 +215,7 @@ def test_dropping_an_original_drops_its_confirmed_copies(ledger):
     # A later round drops T itself: the owner confirmed the copies as the same fact, so they stay dropped.
     events = len(core.claim_events(ledger, d1))
     out = core.reject(ledger, t, batch="hermes:tg1:4")
-    assert out["review_status"] == "rejected" and "restored_duplicates" not in out
-    assert out["family"] == {"root": t, "ids": [d1, d2], "rejected_now": [], "already_rejected": [d1, d2]}
+    assert out["review_status"] == "rejected" and out["family"] == {"ids": [d1, d2]}
     for d in (d1, d2):
         assert core.get(ledger, d)["review_status"] == "rejected"
     assert len(core.claim_events(ledger, d1)) == events  # already rejected: no new event
@@ -235,8 +238,7 @@ def test_apply_then_drop_in_one_reply_drops_the_copy_too(provider, served, state
     applied = _call(provider, "review_claims", action="apply", ids=[d], approval_quote=reply)
     assert applied["results"][0]["review_status"] == "rejected"
     dropped = _call(provider, "review_claims", action="reject", ids=[t], approval_quote=reply)
-    assert dropped["results"][0]["family"] == {"root": t, "ids": [d], "rejected_now": [],
-                                               "already_rejected": [d]}
+    assert dropped["results"][0]["family"] == {"ids": [d]}
     with app.lock:
         assert core.get(app.conn, d)["review_status"] == "rejected"
     # The same through apply: the original's suggestion was changed to reject.
@@ -247,7 +249,7 @@ def test_apply_then_drop_in_one_reply_drops_the_copy_too(provider, served, state
     _call(provider, "review_claims", action="apply", ids=[d2], approval_quote="ok")
     _call(provider, "review_claims", action="suggest", id=t2, suggestion="reject")
     out = _call(provider, "review_claims", action="apply", ids=[t2], approval_quote="ok")
-    assert out["results"][0]["family"]["already_rejected"] == [d2]
+    assert out["results"][0]["family"] == {"ids": [d2]}
     with app.lock:
         assert core.get(app.conn, d2)["review_status"] == "rejected"
 
@@ -300,7 +302,7 @@ def test_undo_batch_reverts_accept_reject_and_edit_as_events(ledger):
     core.accept(ledger, d, batch="hermes:tg1:7")
     core.forget(ledger, d, reason="moved on", batch="hermes:tg1:8")
     assert core.undo_batch(ledger, "hermes:tg1:7")["errors"] == [{"id": d, "error": "changed_since"}]
-    # A forget (or undo_auto) cannot be undone this way: refuse rather than revert something else.
+    # A forget cannot be undone this way: refuse rather than revert something else.
     with pytest.raises(core.LedgerRejected, match="not_undoable"):
         core.undo_batch(ledger, "hermes:tg1:8")
 
@@ -336,6 +338,57 @@ def test_undo_batch_reverts_accept_reject_and_edit_as_events(ledger):
     ("ок, всё", {"assent": True, "drop": [], "edits": {}}),
     ("👎", None), ("ok 🙄", None), ("please", None), ("all", None), ("go, no", None),
     ("не применяй", None), ("yes please, don't drop 2", None), ("👍 not now", None), ("да, нет", None),
+    # A fact may start with a negation, an assent may say what it agrees to, a drop may start with "but".
+    ("3: не курю", {"assent": False, "drop": [], "edits": {3: "не курю"}}),
+    ("3: No sugar in coffee.", {"assent": False, "drop": [], "edits": {3: "No sugar in coffee."}}),
+    ("да, всё верно", {"assent": True, "drop": [], "edits": {}}),
+    ("yes, all correct", {"assent": True, "drop": [], "edits": {}}),
+    ("да, но удали 2", {"assent": True, "drop": [2], "edits": {}}),
+    ("ok but drop 2 and 4", {"assent": True, "drop": [2, 4], "edits": {}}),
+    ("всё верно", None), ("да, но", None), ("да, но не 2", None), ("не надо", None), ("нет, всё верно", None),
+    # The memory page's phrase names a memory by id; a "no" or a verb before an edit corrects that item only.
+    ("#12: Lives in Brask.", {"assent": False, "drop": [], "edits": {"#12": "Lives in Brask."}}),
+    ("нет, 3: Живу в Браске.", {"assent": False, "drop": [], "edits": {3: "Живу в Браске."}}),
+    ("Поменяй, пожалуйста, #12: Живу в Браске.", {"assent": False, "drop": [], "edits": {"#12": "Живу в Браске."}}),
+    ("not now, 3: Lives in Brask.", None), ("ok, no, 3: Lives in Brask.", None),
+    # An assent before an edit counts when the grammar is all there is, but for a last "but".
+    ("да, но 3: живу в Вене", {"assent": True, "drop": [], "edits": {3: "живу в Вене"}}),
+    ("ok, but 3: Lives in Vienna", {"assent": True, "drop": [], "edits": {3: "Lives in Vienna"}}),
+    ("ok — 3: Lives in Vienna", {"assent": True, "drop": [], "edits": {3: "Lives in Vienna"}}),
+    ("ok, all, but 3: Lives in Vienna", {"assent": True, "drop": [], "edits": {3: "Lives in Vienna"}}),
+    ("ok, drop 2, but 3: Lives in Vienna", {"assent": True, "drop": [2], "edits": {3: "Lives in Vienna"}}),
+    # Any other words there approve nothing, and the edit stands.
+    *((f"{lead} 3: Lives in Vienna", {"assent": False, "drop": [], "edits": {3: "Lives in Vienna"}})
+      for lead in ("and", "update", "замени", "no, change", "nope,", "please can you change", "3 is wrong,",
+                   "ok for 1 and 2,", "ok first one,", "ok, change", "ок, только", "да, но, пожалуйста, исправь", "no, ok,",
+                   "ok, question about", "да, вопрос по", "ok, except", "да, кроме", "ок, удалить", "давай обсудим",
+                   "давай уберём", "ok, hold on", "sure about", "ok only", "ok unless", "ok if", "yes maybe",
+                   "ok, all but", "ok, all  but", "да, все но", "ок, всё но")),
+    ("Correct #3: Lives in Vienna", {"assent": False, "drop": [], "edits": {"#3": "Lives in Vienna"}}),
+    *((f"{lead} 3: Lives in Brask", None) for lead in (
+        "forget", "delete", "ok, drop", "undo", "отмени", "wait,", "no, stop,", "no, drop 2,", "ok but not",
+        "ok, drop 2, or", "ok drop 2 instead of")),
+    *((reply, {"assent": False, "drop": [], "edits": {3: "Lives in Vienna", 4: "Works at Grove"}})
+      for reply in ("3: Lives in Vienna, 4: Works at Grove", "3: Lives in Vienna, and 4: Works at Grove")),
+    ("3: Lives in Vienna. And 4: Works at Grove",
+     {"assent": False, "drop": [], "edits": {3: "Lives in Vienna.", 4: "Works at Grove"}}),
+    ("3: Lives in Vienna. 4: Works at Grove. Drives at 8. 8:30 on Mondays",
+     {"assent": False, "drop": [], "edits": {3: "Lives in Vienna.", 4: "Works at Grove. Drives at 8. 8:30 on Mondays"}}),
+    # A text may open with a word that is an answer when it stands alone, and may hold a time.
+    *((f"{item}: {text}", {"assent": False, "drop": [], "edits": {key: text}}) for item, key in (("3", 3), ("#3", "#3"))
+      for text in ("Later this year moves to Vienna", "Stop suggesting trips to Vienna", "Wakes at 7; 8:30 on weekends",
+                   "Wakes at 7\n8:30 on weekends", "больше не курю", "never smokes", "no coffee", "I'm not married",
+                   "not a vegetarian", "не женат", "чай", "Not religious", "not vegan", "Is not vegan", "Stop smoking",
+                   # Remarks: the owner's words on that item all the same; the skill has the assistant ask.
+                   "не надо", "не трогай это", "don't change it", "подожди с этим", "wait until I decide",
+                   "skip this one for now", "not relevant", "it's not relevant", "not very important", "не актуально",
+                   "неактуально", "это уже не важно", "never mind", "where is this from?")),
+    # A year is no item: "not 2018" corrects the fact.
+    ("ok, 3: Moved to Vienna in 2019, not 2018",
+     {"assent": True, "drop": [], "edits": {3: "Moved to Vienna in 2019, not 2018"}}),
+    ("3: Родился в 1990, не 1991", {"assent": False, "drop": [], "edits": {3: "Родился в 1990, не 1991"}}),
+    ("ok, drop 2, 3: не надо", {"assent": True, "drop": [2], "edits": {3: "не надо"}}),
+    ("ok\n1: Likes tea.\n3: не трогай", {"assent": True, "drop": [], "edits": {1: "Likes tea.", 3: "не трогай"}}),
 ])
 def test_review_reply_grammar(reply, parsed):
     assert parse_review_reply(reply) == parsed
@@ -345,6 +398,12 @@ def test_review_reply_grammar(reply, parsed):
     "10:30 no, stop everything",  # a time, not an edit of item 10
     "1: wait, don't do anything", "3: no", "2: no, 3: yes", "3: нет", "3: ok", "4: drop",
     "ok\n3: new text; drop 4",  # a drop hidden in an edit's text
+    "ok\n3: new text, but drop 4", "3: нет, оставь", "3: no, leave it", "3: not sure",
+    "3: later", "3: stop", "3: потом", "3: later, busy now", "3: верно", "3: remove it", "3: удали это",
+    "3: Lives in Brask, forget it", "ok\n3: new text; please drop 4", "ok, 3: new text, not 4", "ok\n3: new text\nstop",
+    "3: new text, not #2247", "3: new text, drop 2247", "3: new text, не удали 2247", "3: not 2018",
+    "3: Moved in 2019, not 2018; drop 4",
+    "ok, 3: new text, drop 4: outdated", "3: 👍", "3: ?", "👍 no",
 ])
 def test_replies_that_are_not_edits_parse_as_nothing(reply):
     assert parse_review_reply(reply) is None
@@ -401,17 +460,17 @@ def test_a_replaced_original_brings_its_duplicates_back(ledger):
     assert core.claim_events(ledger, copy, detail=True)[-1]["detail"] == {"target_dropped": old}
 
 
-def test_short_assent_for_edits():
-    assert all(is_assent(r) for r in ("ok", "👍", "yes please", "да, давай", "ok all"))
-    assert not any(is_assent(r) for r in ("ok, drop 2", "3: text", "no", "👍 no", "please"))
+def turn_approval(*args):
+    """The locator of the approving message, or None."""
+    return (approval(*args) or (None,))[0]
 
 
 def test_turn_approval_rules(state_db):
     ok = say(state_db, "ok")
     assert turn_approval(state_db, "tg1", "ok", "review") == ok
     assert turn_approval(state_db, "tg1", "ok", "undo") is None
-    assert turn_approval(state_db, "tg1", "ok", "free") is None  # short free quotes only from a list
-    assert turn_approval(state_db, "tg1", "ok", "free", is_assent) == ok
+    assert turn_approval(state_db, "tg1", "ok", "free") is None  # too short for a free quote
+    assert turn_approval(state_db, "tg1", "ok", "edit") is None  # an edit needs the owner's own "N: text"
     assistant_works(state_db)
     assert turn_approval(state_db, "tg1", "ok", "review") == ok  # the turn is still running
     assistant_replies(state_db)
@@ -434,7 +493,7 @@ def test_turn_approval_rules(state_db):
         say(state_db, reply)
         assert turn_approval(state_db, "tg1", reply, "review") is None, reply
         assert turn_approval(state_db, "tg1", reply, "undo") is None, reply
-    for word in ("undo", "Отмени!", "верни"):
+    for word in ("undo", "Отмени!", "верни", "undo please", "отмени пожалуйста", "Отмени, пожалуйста."):
         assistant_replies(state_db)
         undo = say(state_db, word)
         assert turn_approval(state_db, "tg1", word, "undo") == undo
@@ -446,8 +505,8 @@ def test_turn_approval_rules(state_db):
     assert turn_approval(state_db, "tg1", "forget that I live in Brindle", "free") == long
     assert turn_approval(state_db, "tg1", "forget that I live in Brindle", "review") is None
     assert turn_approval(state_db, "other", "forget that I live in Brindle", "free") is None
-    assert previous_authored(state_db, say(state_db, "undo")) == long
-    assert previous_authored(state_db.parent / "missing" / "state.db", long) is None  # refuses cleanly
+    assert previous_authored(state_db, say(state_db, "undo")) == [long]
+    assert previous_authored(state_db.parent / "missing" / "state.db", long) == []  # refuses cleanly
 
 
 def test_approval_bypasses_are_refused(provider, served, state_db):
@@ -509,7 +568,6 @@ def test_guided_round_shares_one_batch_and_undo_reverts_it(provider, served, sta
     say(state_db, "undo")
     out = _call(provider, "review_claims", action="undo", approval_quote="undo")
     assert out["ok"] and out["batch"] == locator and not out["errors"] and len(out["results"]) == 4
-    assert out["core_stale"] is True  # accepts were reverted: the published core needs a recompile
     assert _call(provider, "review_claims", action="summary")["presort"] == {"accept": 4}
     assert _call(provider, "review_claims", action="undo", approval_quote="undo")["error"] == "nothing_to_undo"
     provider._context = "cron"
@@ -580,7 +638,7 @@ def test_bucket_apply_needs_the_digest_stamp_and_undo_covers_it(provider, served
     assistant_replies(state_db)
     say(state_db, "undo")
     undone = _call(provider, "review_claims", action="undo", approval_quote="undo")
-    assert sorted(r["id"] for r in undone["results"]) == [dup1, late] and undone["core_stale"] is False
+    assert sorted(r["id"] for r in undone["results"]) == [dup1, late]
     assert _call(provider, "review_claims", action="summary")["presort"] == {
         "accept": 1, "covered": 1, "duplicate": 2, "keep": 1}
 
@@ -628,14 +686,14 @@ def test_a_compaction_carrier_does_not_restart_the_approvals_cap(provider, serve
             core.suggest(app.conn, cid, action="reject", by="assistant")
     approving = say(state_db, "yes")
     assert len(_call(provider, "review_claims", action="apply", ids=ids[:cap], approval_quote="yes")["results"]) == cap
-    carrier = hermes_compact(state_db, int(approving.rsplit(":", 1)[1]))  # mid-turn: the carrier is the turn now
+    hermes_compact(state_db, int(approving.rsplit(":", 1)[1]))  # mid-turn: the carrier is the turn now
     assert _call(provider, "review_claims", action="apply", ids=ids[cap:], approval_quote="yes")["error"] == \
         "approval_cap_reached"
     assistant_replies(state_db)
     say(state_db, "undo")
     assert len(_call(provider, "review_claims", action="undo", approval_quote="undo")["results"]) == cap
-    with app.lock:  # undone under either copy: the approval is spent for both
-        assert core.batch_used(app.conn, approving, f"hermes:tg1:{carrier}") == {"decisions": cap, "undone": True}
+    with app.lock:  # every decision is recorded under the message as it was sent
+        assert core.batch_used(app.conn, approving) == {"decisions": cap, "undone": True}
 
 
 _REPLAY = ("[STILL IN PROGRESS — this is the active request, restated after the compaction boundary because it was "
@@ -690,8 +748,8 @@ def test_undo_after_a_compaction_reinserts_the_opening_rows_undoes_the_latest_de
     assert _call(provider, "review_claims", action="reject", ids=[b], approval_quote="ok, drop 2")["results"]
     db = sqlite3.connect(state_db)
     db.execute("UPDATE messages SET active = 0, compacted = 1 WHERE role = 'user'")
-    db.execute("INSERT INTO messages(id, session_id, role, active, compacted, timestamp, content)"
-               " SELECT (SELECT max(id) FROM messages) + 1, session_id, role, 1, 0, timestamp, content FROM messages"
+    db.execute("INSERT INTO messages(id, session_id, role, active, compacted, timestamp, content, message_uid)"
+               " SELECT (SELECT max(id) FROM messages) + 1, session_id, role, 1, 0, timestamp, content, message_uid FROM messages"
                " WHERE id = ?", (int(opening.rsplit(":", 1)[1]),))
     db.commit()
     db.close()
@@ -701,23 +759,6 @@ def test_undo_after_a_compaction_reinserts_the_opening_rows_undoes_the_latest_de
     assert out.get("ok") and [r["id"] for r in out["results"]] == [b], out
     with app.lock:
         assert [core.get(app.conn, i)["review_status"] for i in (a, b)] == ["rejected", "pending"]
-
-
-def test_an_old_ok_reinserted_with_hermes_todo_list_approves_nothing(provider, served, state_db):
-    # In a turn a background notice opened, a compaction can re-insert the owner's last message below it, with the
-    # todo list appended and a new time (`_ensure_compressed_has_user_turn`, `_fold_todo_snapshot`).
-    app, _ = served
-    with app.lock:
-        a, b = _seed(app.conn, "Claim A.", "Claim B.")
-    say(state_db, "ok, drop 1")
-    assert _call(provider, "review_claims", action="reject", ids=[a], approval_quote="ok, drop 1")["results"]
-    assistant_replies(state_db)
-    say(state_db, "[IMPORTANT: Background process p1 exited with code 0]")
-    say(state_db, "ok, drop 1\n\n[Your active task list was preserved across context compression]\n- [>] 1. Book trains.")
-    out = _call(provider, "review_claims", action="reject", ids=[b], approval_quote="ok, drop 1")
-    assert out.get("error") == "approval_quote_not_found", out
-    with app.lock:
-        assert core.get(app.conn, b)["review_status"] == "pending"
 
 
 @pytest.mark.parametrize("action, message, extra", [
@@ -915,3 +956,456 @@ def test_review_skill_is_the_guided_flow():
                    '"ok"', '"skip"', '"stop"', '"undo"', "evidence_locator"):
         assert phrase in skill, phrase
     assert "version: 3." in skill
+
+
+# ------------------------------------------------------------------ a message approves what it answered
+
+def _decide(provider, action, cid, quote, **kw):
+    return _call(provider, "review_claims", action=action, approval_quote=quote, **{"ids": [cid], **kw})
+
+
+@pytest.mark.parametrize("action, reply", [
+    ("accept", "ok"), ("apply", "ok"), ("reject", "drop 1"), ("edit", "1: Likes black tea."),
+    ("forget", "forget the tea memory")])
+def test_a_decision_on_a_memory_recorded_after_the_message_is_refused(provider, served, state_db, action, reply):
+    app, _ = served
+    with app.lock:
+        seen = _seed(app.conn, "Claim A.")[0]
+        core.suggest(app.conn, seen, action="reject", by="assistant", now=T0)
+    say(state_db, reply, at=time.time() - 5)  # sent, and then the assistant proposes in the same turn
+    new = _call(provider, "propose_claim", text="Likes green tea.", kind="taste", reason="r")["claim"]["id"]
+    _call(provider, "review_claims", action="suggest", id=new, suggestion="accept")
+    if action == "forget":
+        with app.lock:
+            core.accept(app.conn, new)
+    ids = [new] if action in ("edit", "forget") else [seen, new] if action != "reject" else [new]
+    out = _decide(provider, action, new, reply, ids=ids, text="Likes black tea." if action == "edit" else None)
+    assert out.get("error") == "recorded_after_approval", out
+    with app.lock:  # refused whole: the memory the owner did see is not decided either
+        assert core.get(app.conn, seen)["review_status"] == "pending"
+        assert core.get(app.conn, new)["review_status"] == ("accepted" if action == "forget" else "pending")
+        assert core.get(app.conn, new)["forget_reason"] is None
+
+
+def test_an_ok_does_not_apply_a_suggestion_recorded_after_it(provider, served, state_db):
+    # The assistant rewords the memory after the owner's "ok": they never saw that wording.
+    app, _ = served
+    with app.lock:
+        cid = _seed(app.conn, "Likes tea.")[0]
+        core.suggest(app.conn, cid, action="accept", by="assistant", suggested_kind="taste", now=T0)
+    say(state_db, "ok", at=time.time() - 5)
+    _call(provider, "review_claims", action="suggest", id=cid, suggestion="accept", kind="taste", text="Hates tea.")
+    assert _decide(provider, "apply", cid, "ok")["error"] == "recorded_after_approval"
+    with app.lock:
+        assert core.get(app.conn, cid)["review_status"] == "pending"
+
+
+def test_an_ok_sent_in_the_second_the_memory_was_recorded_holds(provider, served, state_db):
+    # Telegram's send time has no fraction of a second, the ledger's has.
+    app, _ = served
+    with app.lock:
+        cid = core.propose(app.conn, text="Likes tea.", kind="taste", origin="assistant_proposal", proposer="assistant",
+                           now="2026-10-01T09:00:00.900Z")["claim"]["id"]
+    say(state_db, "ok", at=1790845200.0)  # 2026-10-01T09:00:00Z
+    assert _decide(provider, "accept", cid, "ok")["results"][0]["review_status"] == "accepted"
+
+
+def test_an_edit_takes_only_the_owners_own_text(provider, served, state_db):
+    app, _ = served
+    with app.lock:
+        a, b = _seed(app.conn, "Claim A.", "Claim B.")
+
+    def edit(cid, quote, text, **kw):
+        return _decide(provider, "edit", cid, quote, text=text, kind="taste", **kw)
+
+    say(state_db, "ok")
+    assert edit(a, "ok", "Likes tea.")["error"] == "approval_quote_not_found"  # an assent names no text
+    assistant_replies(state_db)
+    say(state_db, "please say that I like tea in claim A")
+    assert edit(a, "please say that I like tea in claim A", "Likes tea.")["error"] == "approval_quote_not_found"
+    assistant_replies(state_db)
+    reply = f"1: чай\n#{b}: Likes coffee."  # one edit per line, a short one too
+    say(state_db, reply)
+    assert edit(a, reply, "Hates tea.")["error"] == "approval_not_for_action"
+    assert edit(a, reply, None)["error"] == "approval_not_for_action"
+    assert edit(a, reply, "Likes coffee.")["error"] == "approval_not_for_action"  # said of memory b
+    assert edit(a, reply, "Чай.")["results"][0]["text"] == "Чай."
+    assert edit(b, reply, "Likes coffee.")["results"][0]["text"] == "Likes coffee."
+
+
+@pytest.mark.parametrize("reply, allowed", [
+    ("#1: forget this one", True), ("1: forget this one", True), ("#1: удали это воспоминание", True),
+    ("#1: this is wrong, delete it from memory", True), ("Two things. 1: forget that I smoke. 2: Likes tea.", True),
+    # After the memory's own id any words will do: the assistant judges what they mean.
+    ("#1: no longer relevant", True), ("#1: get rid of this", True), ("#1: уже не актуально", True),
+    ("#1 #2: удалить", True), ("#1, #2: удалить", True), ("#2 and #1: forget both of these", True),
+    ("#1: удалить", True), ("#1: уже неправда, удалите", True), ("#1: no longer true", True),
+    ("ok, drop 2, #1: forget this one", True),
+    ("Две вещи. 1: удалите это воспоминание. 2: Любит чай.", True), ("По пункту 1: уберите, пожалуйста", True),
+    ("#1: удалите", True), ("forget #1", True), ("забудь #1", True), ("forget #1 and #2", True), ("#1: forget", True),
+    ("#2: Lives in Vienna. Forget #1", True), ("forget the smoking one", True),
+    ("#9: forget this one", False), ("#9: удалить", False), ("1: Lives in Vienna", False), ("ok, drop 1", False),
+    # A message that names memories by "#N" forgets none but those.
+    ("forget #999", False), ("#4: forget", False), ("забудь #4", False), ("forget #12", False),
+    ("1: forget this one, #4: Likes tea", False), ("#4, #5: удалить", False), ("1: Lives in Vienna; 3: tea", False),
+])
+def test_a_forget_takes_only_a_memory_the_message_names(provider, served, state_db, reply, allowed):
+    app, _ = served
+    with app.lock:
+        kept = core.propose(app.conn, text="Smokes.", kind="taste", origin="assistant_proposal",
+                            proposer="assistant")["claim"]["id"]
+        core.accept(app.conn, kept)
+    assert kept == 1
+    say(state_db, reply)
+    out = _call(provider, "review_claims", action="forget", id=kept, reason="asked", approval_quote=reply)
+    assert ("results" in out) if allowed else out["error"] == "approval_not_for_action"
+
+
+def test_an_edit_as_long_as_a_memory_may_be_works_with_the_whole_reply_quoted(provider, served, state_db):
+    app, _ = served
+    with app.lock:
+        a, b = _seed(app.conn, "Claim A.", "Claim B.")
+    text = ("Grows tomatoes. " * 40)[:core.MAX_CLAIM_CHARS - 1] + "."
+    reply = f"#{a}: {text}"
+    say(state_db, reply)
+    assert len(text) == 600 and _decide(provider, "edit", a, reply, text=text, kind="taste")["results"][0]["text"] == text
+    assistant_replies(state_db)
+    say(state_db, "forget this: " + text)  # a forget's quote is evidence, with the limit of a claim's
+    out = _call(provider, "review_claims", action="forget", id=a, reason="asked", approval_quote="forget this: " + text)
+    assert out["error"] == "approval_quote_not_found"
+
+
+def test_a_refused_reply_applies_none_of_its_parts(provider, served, state_db):
+    app, _ = served
+    with app.lock:
+        a, b, c = _seed(app.conn, "Claim A.", "Claim B.", "Claim C.")
+        for cid in (a, b, c):
+            core.suggest(app.conn, cid, action="reject", by="assistant", now=T0)
+    for reply in ("ok, drop 2, 3: нет", "ok\n1: Likes tea.\n3: удали это", "да, но не 2, 1: Likes tea."):
+        say(state_db, reply)
+        for action, cid in (("apply", a), ("accept", a), ("reject", b), ("edit", c)):
+            out = _decide(provider, action, cid, reply, text="Likes tea.")
+            assert out.get("error") == "approval_quote_not_found", (reply, action, out)
+        assistant_replies(state_db)
+    with app.lock:
+        assert {core.get(app.conn, i)["review_status"] for i in (a, b, c)} == {"pending"}
+
+
+_TODO = "[Your active task list was preserved across context compression]\n- [>] 1. Book trains."
+
+
+def hermes_archive(state_db, *tail, head=(), todo=None):
+    """An in-place compaction (hermes_state_messages.py `archive_and_compact`): every active row leaves the active set
+    and the new one is inserted in one go: `head` (early messages kept), the summary, then `tail`.
+
+    A `head` or `tail` item is the content of an active row to carry, or a (role, content) no row held before, or a list:
+    an unanswered message and the next one, joined into one row (agent/message_metadata.py `record_absorbed_message`). A
+    carried row keeps its `message_uid`. A user row keeps its time too; an assistant row the gateway replayed has none,
+    so its first copy is dated anew and later copies keep that time. The original of a `tail` row is hidden (compacted
+    = 0), every other row archived (compacted = 1). `todo`: Hermes's todo list goes onto the last row ("folded"), onto
+    it at a new time ("anchor": the owner's message, merged into the list's row) or on a row of its own ("row")."""
+    db = sqlite3.connect(state_db)
+    now = db.execute("SELECT max(timestamp) FROM messages").fetchone()[0] + 1
+    n, rows = db.execute("SELECT max(id) FROM messages").fetchone()[0], []
+
+    def carry(item, hide):
+        if isinstance(item, tuple):
+            return [*item, None, None, None]
+        if isinstance(item, list):
+            (role, one, ts, uid, _), (_role, two, _ts, other, _) = (carry(i, hide) for i in item)
+            return [role, f"{one}\n\n{two}", ts, uid, json.dumps([other])]
+        old, role, ts, uid, joined = db.execute("SELECT id, role, timestamp, message_uid, absorbed_message_uids FROM messages WHERE active = 1 AND"
+                                        " content = ? ORDER BY id DESC", (item,)).fetchone()
+        copied = db.execute("SELECT count(*) FROM messages WHERE message_uid = ?", (uid,)).fetchone()[0] > 1
+        if hide:
+            db.execute("UPDATE messages SET active = 0, compacted = 0 WHERE id = ?", (old,))
+        return [role, item, ts if role == "user" or copied else None, uid, joined]
+
+    rows = [carry(item, False) for item in head]
+    rows.append(["user", "[CONTEXT COMPACTION — REFERENCE ONLY] Earlier.\n" + SUMMARY_END, None, None, None])
+    rows += [carry(item, True) for item in tail]
+    if todo == "row":
+        rows.append(["user", _TODO, None, None, None])
+    elif todo:
+        rows[-1][1] += "\n\n" + _TODO
+        rows[-1][2] = rows[-1][2] if todo == "folded" else None
+    db.execute("UPDATE messages SET active = 0, compacted = 1 WHERE active = 1")
+    db.executemany("INSERT INTO messages(id, session_id, role, active, compacted, content, timestamp, message_uid,"
+                   " absorbed_message_uids) VALUES (?, 'tg1', ?, 1, 0, ?, ?, ?, ?)",
+                   [(n + i, role, text, ts or now + i * 1e-6, uid, joined) for i, (role, text, ts, uid, joined) in enumerate(rows, 1)])
+    db.commit()
+    db.close()
+
+
+@pytest.mark.parametrize("answered", [True, False], ids=["answered", "unanswered"])
+def test_an_old_ok_a_compaction_puts_back_approves_nothing(provider, served, state_db, answered):
+    # A background notice opens a turn; a compaction in it drops the notice and puts the owner's last message back as
+    # the newest user row, with its own old time (`_ensure_compressed_has_user_turn`). Every claim is older than it.
+    app, _ = served
+    with app.lock:
+        a, b = _seed(app.conn, "Claim A.", "Claim B.")
+    sent = time.time() + 60
+    say(state_db, "ok", at=sent)
+    assert _decide(provider, "accept", a, "ok")["errors"] == [{"id": a, "error": "kind_required"}]  # it is live
+    if answered:
+        assistant_replies(state_db)
+    say(state_db, "[IMPORTANT: Background process p1 exited with code 0]")
+    hermes_archive(state_db, "ok")
+    with app.lock:
+        core.suggest(app.conn, b, action="reject", by="assistant", now=T0)
+    assert _decide(provider, "apply", b, "ok").get("error") == "approval_quote_not_found"
+    hermes_archive(state_db, "ok")  # and after one more compaction
+    assert _decide(provider, "apply", b, "ok").get("error") == "approval_quote_not_found"
+    with app.lock:
+        assert core.get(app.conn, b)["review_status"] == "pending"
+
+
+_OPENING = "[Ari] review memory please"
+_NOTICE = "[IMPORTANT: Background process p1 exited with code 0]"
+
+
+def _ok_in_a_turn(app, state_db):
+    """Two memories to apply, and the owner's quick "ok": sent while the assistant was still writing, so its row comes
+    after a reply dated later. An earlier turn was answered "Done."."""
+    with app.lock:
+        ids = _seed(app.conn, "Claim A.", "Claim B.")
+        for cid in ids:
+            core.suggest(app.conn, cid, action="reject", by="assistant", now=T0)
+    sent = time.time() + 60
+    assistant_replies(state_db)
+    say(state_db, "And the next ones?")
+    assistant_replies(state_db, "Clear these two?")
+    say(state_db, "ok", at=sent)
+    assistant_works(state_db)
+    return ids
+
+
+@pytest.mark.parametrize("compactions", [1, 2, 3])
+@pytest.mark.parametrize("head", [(), (_OPENING, "Done.")], ids=["no-head", "head"])
+@pytest.mark.parametrize("tail", [("ok",), ("Clear these two?", "ok")], ids=["ok", "reply-and-ok"])
+def test_an_ok_holds_through_every_compaction_of_its_turn_and_no_longer(provider, served, state_db, compactions,
+                                                                        head, tail):
+    app, _ = served
+    a, b = _ok_in_a_turn(app, state_db)
+    for _i in range(compactions):
+        hermes_archive(state_db, *tail, head=head)
+        assistant_works(state_db)
+    assert _decide(provider, "apply", a, "ok").get("results")
+    # Answered in the words of an earlier reply. A notice then opens a turn that no row records, and a compaction puts
+    # the "ok" back as the newest message.
+    assistant_replies(state_db)
+    for carried in (("Done.", *tail), tail, tail):
+        hermes_archive(state_db, *carried, head=head)
+        assert _decide(provider, "apply", b, "ok").get("error") == "approval_quote_not_found"
+
+
+def test_an_unanswered_ok_is_over_once_a_notice_opened_a_turn(provider, served, state_db):
+    # The turn was cut off; the compaction is the first to store the notice that opened the next one, above the "ok".
+    app, _ = served
+    _, b = _ok_in_a_turn(app, state_db)
+    hermes_archive(state_db, ("user", _NOTICE), "ok")
+    assert _decide(provider, "apply", b, "ok").get("error") == "approval_quote_not_found"
+
+
+@pytest.mark.parametrize("todo", ["folded", "row"])
+def test_an_ok_holds_when_a_compaction_in_its_turn_adds_hermes_todo_list(provider, served, state_db, todo):
+    app, _ = served
+    a, b = _ok_in_a_turn(app, state_db)
+    hermes_archive(state_db, "ok", todo=todo)
+    assert _decide(provider, "apply", a, "ok").get("results")
+    if todo == "row":
+        hermes_archive(state_db, "ok")  # the list is done: the next compaction drops its row
+        assert _decide(provider, "apply", b, "ok").get("results")
+    else:
+        assistant_replies(state_db)
+        hermes_archive(state_db, "ok\n\n" + _TODO)
+        assert _decide(provider, "apply", b, "ok").get("error") == "approval_quote_not_found"
+
+
+def test_an_old_message_put_back_at_a_new_time_forgets_nothing(provider, served, state_db):
+    # Merged into the todo list's row it gets that row's time, but keeps its `message_uid`.
+    app, _ = served
+    with app.lock:
+        kept = core.propose(app.conn, text="Drinks tea.", kind="taste", origin="assistant_proposal",
+                            proposer="assistant")["claim"]["id"]
+        core.accept(app.conn, kept)
+    say(state_db, "forget the tea memory")
+    assistant_replies(state_db, "Which one?")
+    hermes_archive(state_db, "forget the tea memory", todo="anchor")
+    out = _call(provider, "review_claims", action="forget", id=kept, reason="asked", approval_quote="forget the tea memory")
+    assert out.get("error") == "approval_quote_not_found"
+
+
+_SUMMARY = "[CONTEXT COMPACTION — REFERENCE ONLY] Earlier.\n" + SUMMARY_END
+_ASK, _QUOTED = "please forget what I said", '[Replying to: "1: Lives in Vienna\n2: Drinks tea"]\n\nmaybe tomorrow'
+_CONTINUE = "Continue from the compressed conversation context above. No human user turn was available."
+# Rows as Hermes writes them, (session, role, message_uid, time, text), after a first row (tg1, id 1): what message is the
+# owner's current one, by its row's id and its text.
+_ASKS = "Shall I forget #12, the tea?"
+_TURNS = {
+    "live": ([("tg1", "user", "a", 2, "ok")], (2, "ok")),
+    "answered": ([("tg1", "user", "a", 2, "ok"), ("tg1", "assistant", "b", 3, "Done.")], None),
+    "carried twice": ([("tg1", "user", "a", 2, "ok"), ("tg1", "user", "s", 6, _SUMMARY), ("tg1", "user", "a", 2, "ok"),
+                       ("tg1", "user", "a", 2, _SUMMARY + "\n\nok")], (2, "ok")),
+    "an earlier reply carried behind it": (
+        [("tg1", "assistant", "r", 1.5, "Clear these?"), ("tg1", "user", "a", 2, "ok"),
+         ("tg1", "assistant", "r", 1.5, "Clear these?"), ("tg1", "user", "a", 2, "ok")], (3, "ok")),
+    "an earlier reply carried at a new time": (
+        [("tg1", "assistant", "r", 1.5, "Clear these?"), ("tg1", "user", "a", 2, "ok"),
+         ("tg1", "assistant", "r", 6, "Clear these?"), ("tg1", "user", "a", 2, "ok")], (3, "ok")),
+    "answered, then put back": (
+        [("tg1", "user", "a", 2, "ok"), ("tg1", "assistant", "b", 3, "Done."), ("tg1", "user", "a", 2, "ok")], None),
+    "a notice's turn, then put back": (
+        [("tg1", "user", "a", 2, "ok"), ("tg1", "user", "n", 3, _NOTICE), ("tg1", "user", "a", 2, "ok")], None),
+    "answered, then put back at a new time with the todo list": (
+        [("tg1", "user", "a", 2, "ok"), ("tg1", "assistant", "b", 3, "Done."), ("tg1", "user", "a", 6, "ok\n\n" + _TODO)],
+        None),
+    "first stored by a compaction, with the todo list": ([("tg1", "user", "a", 2, "ok\n\n" + _TODO)], (2, "ok")),
+    "restated as the running task": (
+        [("tg1", "user", "a", 2, "ok"), ("tg1", "user", "s", 6, _SUMMARY + "\n\n" + _REPLAY + "\nok"),
+         ("tg1", "user", "a", 6, _REPLAY + "\nok"), ("tg1", "user", "t", 6, _TODO), ("tg1", "user", "c", 6, _CONTINUE)],
+        (2, "ok")),
+    "joined with an unanswered one": (
+        [("tg1", "user", "a", 2, _ASK), ("tg1", "user", "b", 3, "ok"), ("tg1", "user", "a", 2, f"{_ASK}\n\nok")],
+        (3, "ok")),
+    "joined, quoting the assistant's list": (
+        [("tg1", "user", "a", 2, _ASK), ("tg1", "user", "b", 3, _QUOTED), ("tg1", "user", "a", 2, f"{_ASK}\n\n{_QUOTED}")],
+        (3, "maybe tomorrow")),
+    "joined with a notice": (
+        [("tg1", "user", "a", 2, _ASK), ("tg1", "user", "n", 3, _NOTICE), ("tg1", "user", "a", 2, f"{_ASK}\n\n{_NOTICE}")],
+        None),
+    "the chat split at a compaction": (
+        [("tg1", "user", "a", 2, "ok"), ("B", "user", "s", 6, _SUMMARY), ("B", "user", "a", 2, "ok")], (2, "ok")),
+    "answered before the split": (
+        [("tg1", "user", "a", 2, "ok"), ("tg1", "assistant", "b", 3, "Done."), ("B", "user", "a", 2, "ok")], None),
+    "two in one second": ([("tg1", "user", "a", 5, "ok"), ("tg1", "user", "b", 5, "wait")], (3, "wait")),
+    "a branch, with the parent chat going on": (
+        [("tg1", "user", "a", 2, "ok"), ("tg1", "assistant", "b", 3, "Done."), ("B", "user", "a", 2, "ok"),
+         ("B", "assistant", "b", 3, "Done."), ("tg1", "user", "d", 7, "yes"), ("B", "assistant", "w", 8, "")], None),
+    # A notice's turn is compacted: Hermes folds the summary into the assistant's reply and writes it as a user row.
+    "the assistant's reply carried as a user row": (
+        [("tg1", "user", "o", 2, "ok"), ("tg1", "assistant", "a", 3, _ASKS), ("tg1", "user", "n", 4, _NOTICE),
+         ("tg1", "user", "a", 3, f"{MERGED_HEADER}\n{_ASKS}\n\n{MERGED_DELIMITER}\n{_SUMMARY}"),
+         ("tg1", "user", "n", 4, _NOTICE)], None),
+}
+
+
+@pytest.mark.parametrize("case", _TURNS)
+def test_the_turns_message_is_the_newest_one_as_it_was_sent(state_db, case):
+    rows, want = _TURNS[case]
+    db = sqlite3.connect(state_db)
+    db.execute("INSERT INTO sessions(id, source, parent_session_id) VALUES ('B', 'telegram', 'tg1')")
+    db.executemany("INSERT INTO messages(session_id, role, message_uid, timestamp, content, active) VALUES (?, ?, ?, ?, ?, 1)", rows)
+    db.commit()
+    db.close()
+    assert _turn_message(state_db, rows[-1][0]) == (want and (f"hermes:tg1:{want[0]}", want[1]))
+
+
+def test_a_hermes_without_message_uid_approves_nothing(state_db):
+    say(state_db, "ok")
+    assert _turn_message(state_db, "tg1")
+    db = sqlite3.connect(state_db)
+    db.executescript("DROP TRIGGER messages_message_uid_insert; ALTER TABLE messages DROP COLUMN message_uid;")
+    db.close()
+    assert _turn_message(state_db, "tg1") is None
+
+
+def test_a_joined_ok_applies_what_was_recorded_before_it_was_sent(provider, served, state_db):
+    # "what else?" got no answer; the memory was recorded after it and before the "ok", which Hermes joined to it.
+    app, _ = served
+    say(state_db, "what else is there to review?", at=time.time() - 60)
+    with app.lock:
+        a = _seed(app.conn, "Claim A.")[0]
+        core.suggest(app.conn, a, action="reject", by="assistant")
+    say(state_db, "ok")
+    hermes_archive(state_db, ["what else is there to review?", "ok"])
+    assistant_works(state_db)
+    out = _decide(provider, "apply", a, "ok")
+    assert out.get("results") and out["approval_locator"] == "hermes:tg1:3"
+
+
+def test_undo_in_a_branch_reaches_the_ok_given_before_it(provider, served, state_db):
+    # Hermes's /branch copies the chat's rows with their times under new uids (gateway/slash_commands_session.py).
+    app, _ = served
+    with app.lock:
+        a = _seed(app.conn, "Claim A.")[0]
+    say(state_db, "ok, drop 1")
+    assert _call(provider, "review_claims", action="reject", ids=[a], approval_quote="ok, drop 1")["results"]
+    assistant_replies(state_db)
+    db = sqlite3.connect(state_db)
+    db.execute("INSERT INTO sessions(id, source, parent_session_id) VALUES ('B', 'telegram', 'tg1')")
+    db.execute("INSERT INTO messages(session_id, role, content, timestamp, active) SELECT 'B', role, content, timestamp, 1"
+               " FROM messages WHERE session_id = 'tg1' ORDER BY id")
+    undo = db.execute("INSERT INTO messages(session_id, role, content, timestamp, active) VALUES ('B', 'user', 'undo', ?, 1)",
+                      (time.time() + 90,)).lastrowid
+    db.commit()
+    db.close()
+    [target] = previous_authored(state_db, f"hermes:B:{undo}")
+    with app.lock:
+        assert core.undo_batch(app.conn, target)["results"][0]["id"] == a
+
+
+@pytest.mark.parametrize("compactions", [0, 1, 2])
+def test_an_ok_taken_back_after_compactions_is_not_shown(state_db, compactions):
+    # Hermes's /undo hides the newest copy and what follows, and leaves the summary: here with "ok" inside a word of it.
+    decided = say(state_db, "ok, drop 1")
+    assistant_replies(state_db)
+    taken_back = say(state_db, "ok")
+    for _ in range(compactions):
+        hermes_archive(state_db, "ok")
+        assert _turn_message(state_db, "tg1")[1] == "ok"
+    db = sqlite3.connect(state_db)
+    db.execute("UPDATE messages SET active = 0 WHERE id >= (SELECT max(id) FROM messages WHERE content = 'ok')")
+    db.execute("INSERT INTO messages(session_id, role, content, timestamp, active) VALUES ('tg1', 'user', ?, ?, 1)",
+               ("[CONTEXT COMPACTION — REFERENCE ONLY] We looked at tea.\n" + SUMMARY_END, time.time() + 60))
+    db.commit()
+    db.close()
+    assert _turn_message(state_db, "tg1") is None
+    assert previous_authored(state_db, say(state_db, "undo")) == [taken_back, decided]
+
+
+@pytest.mark.parametrize("taken_back", ["What else do you know?", "undo", "ok, drop 2"])
+def test_undo_passes_over_a_message_the_owner_took_back_unless_it_decided(provider, served, state_db, taken_back):
+    app, _ = served
+    with app.lock:
+        ids = _seed(app.conn, "Claim A.", "Claim B.")
+    say(state_db, "ok, drop 1")
+    assert _call(provider, "review_claims", action="reject", ids=[ids[0]], approval_quote="ok, drop 1")["results"]
+    assistant_replies(state_db)
+    hidden = say(state_db, taken_back).rsplit(":", 1)[1]
+    if taken_back == "ok, drop 2":
+        assert _call(provider, "review_claims", action="reject", ids=[ids[1]], approval_quote=taken_back)["results"]
+    assistant_replies(state_db)
+    db = sqlite3.connect(state_db)
+    db.execute("UPDATE messages SET active = 0 WHERE id >= ?", (hidden,))  # Hermes's /undo hides the exchange
+    db.commit()
+    db.close()
+    say(state_db, "undo")
+    out = _call(provider, "review_claims", action="undo", approval_quote="undo")
+    assert [r["id"] for r in out["results"]] == [ids[taken_back == "ok, drop 2"]]
+
+
+def test_a_photo_with_a_caption_holds_when_the_todo_list_joins_it(state_db):
+    parts = [{"type": "text", "text": "ok, drop 1"}, {"type": "image_url", "image_url": {"url": "x"}}]
+    say(state_db, "\x00json:" + json.dumps(parts))
+    before = _turn_message(state_db, "tg1")
+    hermes_archive(state_db, "\x00json:" + json.dumps(parts))
+    db = sqlite3.connect(state_db)
+    db.execute("UPDATE messages SET content = ? WHERE id = (SELECT max(id) FROM messages)",
+               ("\x00json:" + json.dumps([*parts, {"type": "text", "text": _TODO}]),))
+    db.execute("UPDATE messages SET compacted = 0 WHERE active = 0")
+    db.commit()
+    db.close()
+    assert before and _turn_message(state_db, "tg1") == before
+
+
+def test_a_message_the_owner_took_back_approves_nothing(state_db):
+    row = say(state_db, "ok").rsplit(":", 1)[1]
+    assert _turn_message(state_db, "tg1")
+    db = sqlite3.connect(state_db)
+    db.execute("INSERT INTO messages(session_id, role, content, timestamp, active) VALUES ('tg1', 'user', ?, 9e9, 1)",
+               ("[CONTEXT COMPACTION — REFERENCE ONLY] We looked at tea.\n" + SUMMARY_END,))  # "ok" in a word of it
+    db.execute("UPDATE messages SET active = 0 WHERE id = ?", (row,))  # Hermes's /undo hides the row
+    db.commit()
+    db.close()
+    assert _turn_message(state_db, "tg1") is None

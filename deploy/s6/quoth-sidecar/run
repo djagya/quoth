@@ -46,7 +46,8 @@ chmod 0700 "$PREFETCH_LOG"
 exec >>"$LOG" 2>&1
 
 echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] starting quoth sidecar ($(readlink "$VENV" || echo "$VENV"))"
-# Relative dates ("yesterday", "last week") use this process's timezone: export TZ (e.g. Europe/Berlin) here or in the service environment.
+# Relative dates ("yesterday", "last week") and the days the core shows use the process's timezone. Set TZ (e.g. Europe/Berlin)
+# in the environment of the whole service, not here: `quoth ledger` commands publish the core too.
 export PYTHONDONTWRITEBYTECODE=1
 export QUOTH_HOME HERMES_HOME QUOTH_MODEL_CACHE
 exec "$S6_SETUIDGID" "$RUN_AS" "$VENV/bin/quoth" sidecar \

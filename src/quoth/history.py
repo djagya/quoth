@@ -24,6 +24,8 @@ import re
 import unicodedata
 from typing import Callable, Hashable, Iterable, TypeVar
 
+from .ledger.core import _day
+
 T = TypeVar("T")
 
 # ---------------------------------------------------------------- past intent
@@ -164,7 +166,6 @@ def interleave(currents: Iterable[T], history: dict, cap: int, per_claim: int,
 def span(item: dict) -> str:
     """"from 2026-03-01 until 2026-10-01" (ledger dates: when memory recorded the value and
     when a newer one replaced it); either end may be missing."""
-    start = str(item.get("valid_from") or "")[:10]
-    end = str(item.get("valid_to") or item.get("superseded_at") or "")[:10]
+    start, end = _day(item.get("valid_from")), _day(item.get("valid_to"))
     parts = ([f"from {start}"] if start else []) + ([f"until {end}"] if end else [])
     return " ".join(parts) or "date unknown"

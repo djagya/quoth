@@ -12,8 +12,11 @@ import json
 import re
 import sqlite3
 import unicodedata
+from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
+
+from ..redact import redact
 
 ALLOWED_SOURCES = {"telegram"}
 SYNTHETIC_PREFIXES = (
@@ -448,7 +451,6 @@ def owner_messages(state_db: str | Path, since: float, until: float, *, limit: i
     whole). `offset` is a position in the range's user rows, not a count of messages: pass `next_offset`
     back for the next page; it is None when no more remain.
     """
-    from ..episodes import _redact  # the one redaction list; episodes imports this module
     db = sqlite3.connect(f"file:{Path(state_db).resolve()}?mode=ro", uri=True)
     try:
         listed, next_offset = [], None
@@ -464,7 +466,7 @@ def owner_messages(state_db: str | Path, since: float, until: float, *, limit: i
             if len(listed) == limit:  # one more message exists past this page
                 next_offset = position
                 break
-            text = _redact(text)[0]
+            text = redact(text)[0]
             listed.append({"locator": locator, "timestamp": _utc(ts), "text": text[:MAX_LISTED_CHARS]}
                           | ({"truncated": True} if len(text) > MAX_LISTED_CHARS else {}))
     finally:
@@ -475,7 +477,6 @@ def owner_messages(state_db: str | Path, since: float, until: float, *, limit: i
 def owner_message(state_db: str | Path, locator: str) -> dict | None:
     """The owner's message at `locator` as `owner_messages` lists it, but whole (never cut), or None when it is
     not one: a long message (a voice-note transcript) is read in full this way."""
-    from ..episodes import _redact
     match = LOCATOR_RE.fullmatch(locator or "")
     if match is None:
         return None
@@ -487,7 +488,7 @@ def owner_message(state_db: str | Path, locator: str) -> dict | None:
     text = row and _authored(row[0], str(row[2]))
     if not text:
         return None
-    return {"locator": locator, "timestamp": _utc(row[1]), "text": _redact(text)[0], "truncated": False}
+    return {"locator": locator, "timestamp": _utc(row[1]), "text": redact(text)[0], "truncated": False}
 
 
 def find_authored(state_db: str | Path, session_id: str, quote: str, scan: int = 200) -> str | None:
@@ -523,23 +524,35 @@ def find_authored(state_db: str | Path, session_id: str, quote: str, scan: int =
 ASSENT_WORDS = frozenset((
     "ok", "okay", "k", "yes", "yep", "yeah", "sure", "fine", "go", "doit", "apply",
     "ок", "окей", "да", "ага", "угу", "го", "давай", "хорошо", "ладно", "конечно", "применяй"))
-ASSENT_FILLERS = frozenset(("please", "all", "все", "всё", "пожалуйста"))
+ASSENT_FILLERS = frozenset(("please", "all", "correct", "right", "все", "всё", "верно", "правильно", "пожалуйста"))
 _ASSENT_EMOJI = ("👍", "✅", "👌")
 _ASSENT_PHRASES = (("go ahead", "go"), ("do it", "doit"))
-UNDO_REPLIES = frozenset(("undo", "undo it", "undo that", "undo please", "revert",
-                          "отмени", "отмени это", "верни", "откати"))
+UNDO_REPLIES = frozenset(("undo", "undo it", "undo that", "revert", "отмени", "отмени это", "верни", "откати"))
 DROP_WORDS = ("drop", "reject", "удали", "убери", "выкинь")
 # Anywhere outside an edit's text, any of these refuses the whole reply.
 NEGATION_WORDS = frozenset((
     "no", "not", "nope", "nah", "never", "don't", "dont", "stop", "skip", "wait", "cancel", "later",
     "нет", "не", "ни", "никогда", "отмена", "стоп", "хватит", "подожди", "погоди", "потом", "пропусти",
     "пропустить"))
+# Words that drop, forget or undo what they name.
+_OFF_WORDS = frozenset((*DROP_WORDS, *(r.split()[0] for r in UNDO_REPLIES), "delete", "remove", "erase",
+                        "forget", "забудь", "забудьте", "удалите", "уберите", "выкиньте", "сотри", "сотрите"))
+# The review's own words: a text of nothing else says nothing of the owner.
+_REVIEW_WORDS = ASSENT_WORDS | ASSENT_FILLERS | NEGATION_WORDS | _OFF_WORDS | {
+    "it", "this", "that", "это", "but", "and", "но", "и", "а"}
+_AND = r"\b(?:but|and|но|и|а)"
 _EDGE_RE = re.compile(r"^[\W_]+|[\W_]+$")
-_EDIT_START_RE = re.compile(r"(?:^|[\s,;])(\d{1,3})\s*:")
-_EDIT_SPLIT_RE = re.compile(r"[;\n]+\s*(?=\d{1,3}\s*:)")
-_EDIT_RE = re.compile(r"^(\d{1,3})\s*:\s*(\S.*)$", re.S)
+# "3: text" names item 3 of the round, "#12: text" the memory with id 12; "8:30" is a time.
+_ITEM = r"(\d{1,3}|#\d+)\s*:(?!\d\d)"
+_EDIT_START_RE = re.compile(r"(?:^|[\s,;])" + _ITEM)
+_EDIT_SPLIT_RE = re.compile(r"(?:[,;\n]+|(?<=[.!?])\s)\s*(?:" + _AND + r"\s+)?(?=" + _ITEM.replace("(", "(?:", 1) + ")", re.I)
+_EDIT_RE = re.compile(_ITEM + r"\s*(\S.*)", re.S)
+_CLAUSE_RE = re.compile(r"[,;:.!?\n\u2013\u2014]|\s-\s")
+_CORRECTS_RE = re.compile(r"^\W*(?:no|nope|nah|нет)\b")
+_TRAILING_AND_RE = re.compile(r"(?<!\ball\s)(?<!\bвсе\s)(?<!\bвсё\s)" + _AND + r"[\s,]*$")  # "all but 3" leaves 3 out
 _NUMS = r"\d{1,3}(?:\s*(?:,|and|и)?\s*\d{1,3})*"
-_DROP_RE = re.compile(r"(?:^|[\s,;:.!])(?:" + "|".join(DROP_WORDS) + r")\s+(" + _NUMS + r")[\s.!,;]*$")
+_DROP = r"(?:" + _AND + r"\s+)?(?:" + "|".join(DROP_WORDS) + r")\s+"
+_DROP_RE = re.compile(r"(?:^|[\s,;:.!])" + _DROP + "(" + _NUMS + r")[\s.!,;]*$")
 
 
 def reply_key(text: str) -> str:
@@ -556,7 +569,7 @@ def _assent_head(head: str) -> tuple[bool, list[int]] | None:
         text = re.sub(rf"\b{phrase}\b", word, text)
     drop = _DROP_RE.search(text)
     words_part = text[:drop.start()] if drop else text
-    if re.sub(r"[\w'\s,;:.!]", "", words_part):
+    if re.sub(r"[\w'\s,;:.!\u2013\u2014-]", "", words_part):
         return None  # anything else (another emoji, a symbol) is not the grammar
     words = re.findall(r"[\w']+", words_part)
     if any(w not in ASSENT_WORDS | ASSENT_FILLERS for w in words):
@@ -567,51 +580,88 @@ def _assent_head(head: str) -> tuple[bool, list[int]] | None:
     return assent, [int(n) for n in re.findall(r"\d+", drop[1])] if drop else []
 
 
-def is_assent(message: str) -> bool:
-    """The whole message is a plain assent ("ok", "yes please", "👍")."""
-    head = _assent_head(message)
-    return head is not None and head[0] and not head[1] and not _negated(message)
-
-
 def is_undo(message: str) -> bool:
-    return reply_key(message) in UNDO_REPLIES and not _negated(message)
+    words = [w for w in re.findall(r"[\w']+", reply_key(message)) if w not in ("please", "пожалуйста")]
+    return " ".join(words) in UNDO_REPLIES
+
+
+def _words(text: str) -> list[str]:
+    return re.findall(r"[\w']+", unicodedata.normalize("NFC", text).casefold().replace("\u2019", "'"))
+
+
+def _negation(word: str) -> bool:
+    return word in NEGATION_WORDS or word.endswith("n't")
 
 
 def _negated(text: str) -> bool:
-    words = re.findall(r"[\w']+", unicodedata.normalize("NFC", text).casefold().replace("’", "'"))
-    return any(w in NEGATION_WORDS or w.endswith("n't") for w in words)
+    return any(map(_negation, _words(text)))
 
 
 def parse_review_reply(message: str) -> dict | None:
     """the owner's reply to a review round, or None when it is not the grammar.
 
-    `ok` / `ok, drop 3 5` / `3: new text` (edits last, one per line or after `;`), or a
-    combination. A negation or refusal word anywhere outside an edit's text refuses it.
+    `ok` / `ok, drop 3 5` / `3: new text` / `#12: new text` (edits last, parted by a line, `;`, `,` or a full stop), or a
+    combination; `edits` is {3: text, "#12": text}. This proves whose words they are and which item they name; the
+    assistant judges what they mean ("3: not relevant" parses as an edit). So the defaults are opposite: assent and
+    drop reach items the owner did not type, and any word outside their closed list refuses them; the text of an edit
+    is one item in the owner's own words, and is taken as written but for what `_not_an_edit` names.
     """
     text = unicodedata.normalize("NFC", message or "").strip()
     start = _EDIT_START_RE.search(text)
-    head, tail = (text[:start.start()], text[start.start():]) if start else (text, "")
+    head, tail = (text[:start.start(1)], text[start.start(1):]) if start else (text, "")
     edits = {}
-    for part in _EDIT_SPLIT_RE.split(re.sub(r"^[\s,;]+", "", tail)) if tail else []:
-        match = _EDIT_RE.match(part.strip())
-        if match is None or _CLOCK_RE.match(part.strip()) or _not_an_edit(match[2]):
+    for part in _EDIT_SPLIT_RE.split(tail) if tail else []:
+        match = _EDIT_RE.fullmatch(part.strip())
+        if match is None or _not_an_edit(match[2]):
             return None
-        edits[int(match[1])] = match[2].strip()
-    parsed = None if _negated(head) else _assent_head(head)
+        edits[match[1] if match[1][0] == "#" else int(match[1])] = match[2]
+    parsed = _edit_head(head) if edits else None if _negated(head) else _assent_head(head)
     if parsed is None or not (parsed[0] or parsed[1] or edits):
         return None
     return {"assent": parsed[0], "drop": parsed[1], "edits": edits}
 
 
-_CLOCK_RE = re.compile(r"^\d{1,2}:\d{2}")  # "10:30 ..." is a time, not an edit of item 10
-_DROP_CLAUSE_RE = re.compile(r"(?:^|[,;\n])\s*(?:" + "|".join(DROP_WORDS) + r")\s+\d")
+def _edit_head(head: str) -> tuple[bool, list[int]] | None:
+    """`_assent_head` of what stands before a reply's edits, less a last "but" ("ok, but 3: …"). Outside that
+    grammar ("update 3: …", "ok, except 3: …"), or after a "no" that corrects the item ("no, 3: …"), the words approve
+    nothing and the edits stand; a negation, or a word that drops, forgets or undoes, refuses the reply (None)."""
+    head = " ".join(unicodedata.normalize("NFC", head).casefold().replace("\u2019", "'").split())
+    head, corrects = _CORRECTS_RE.subn("", head)
+    if _negated(head):
+        return None
+    parsed = _assent_head(_TRAILING_AND_RE.sub("", head))
+    if parsed is not None and not corrects:
+        return parsed
+    return None if _OFF_WORDS.intersection(_words(head)) else (False, [])
+
+
+def _review_only(text: str) -> list[str]:
+    """The words of `text`, numbers aside, when all are the review's own; else none."""
+    words = [w for w in _words(text) if not w.isdigit()]
+    return words if all(w in _REVIEW_WORDS or _negation(w) for w in words) else []
 
 
 def _not_an_edit(text: str) -> bool:
-    """Edit text that is really a reply ("3: no", "1: wait, don't…", "3: ok", "x; drop 4")."""
-    words = re.findall(r"[\w']+", unicodedata.normalize("NFC", text).casefold())
-    return (not words or words[0] in NEGATION_WORDS or is_assent(text) or reply_key(text) in DROP_WORDS
-            or _DROP_CLAUSE_RE.search(text.casefold()) is not None)
+    """Edit text that is a reply by its form: no word at all ("3: 👍"), review words alone ("3: no", "3: удали это"), or
+    a clause of them that refuses or drops ("…; drop 4", "…, not 4", "no, leave it"). A "not" before a number too long
+    for an item is the owner's fact ("…in 2019, not 2018")."""
+    return (not reply_key(text) or bool(_review_only(text))
+            or any(w in _OFF_WORDS or _negation(w) and not re.search(r"(?<![#\d])\d{4}", c)
+                   for c in _CLAUSE_RE.split(text) for w in _review_only(c)))
+
+
+def may_forget(message: str, reply: dict | None, claim_id: int) -> bool:
+    """Whether the owner's message (`reply`: its `parse_review_reply`) lets memory `claim_id` be forgotten.
+
+    When it names any memory by "#N", only one of those, whatever its words: what they mean is the assistant's to
+    judge. Among a round's numbers one text must drop or forget ("1: forget this one"), for no number shows the id."""
+    named = {int(n) for n in re.findall(r"#(\d+)", message)}
+    if named:
+        return claim_id in named
+    if reply is None:
+        return True
+    return (any(not _OFF_WORDS.isdisjoint(_words(text)) for text in reply["edits"].values()) if reply["edits"]
+            else not reply["drop"])
 
 
 def _refusal(message: str) -> bool:
@@ -620,107 +670,118 @@ def _refusal(message: str) -> bool:
     return bool(words) and all(w in NEGATION_WORDS | {"this", "that", "it", "это"} for w in words)
 
 
-def _completed_reply_sql(db: sqlite3.Connection) -> str:
-    # A row with tool calls is the current turn at work; a reply with text and no tool calls ends it.
+# What a compaction writes on a row of its own, besides its summary: the todo list, the running task, "continue".
+_COMPACTION_ROWS = (_TODO_HEADER.strip(), _REPLAY_HEADER, "Continue from the compressed conversation context above.")
+
+
+# A chat's sessions, each up to where the next was split from it.
+_CHAT_SQL = ("WITH RECURSIVE chat(id, split) AS (SELECT ?, 9223372036854775807 UNION SELECT s.parent_session_id,"
+             " (SELECT min(id) FROM messages WHERE session_id = s.id) FROM chat JOIN sessions s ON s.id = chat.id)")
+
+
+def _as_sent(db: sqlite3.Connection, session_id: str):
+    """A chat's user and assistant messages as first written, newest first: (locator, role, content, source, injected,
+    calls tools, uid). Each comes from its first row, so no copy a compaction makes is read, whatever role, text, time or
+    place it has: Hermes gives a message one `message_uid` and keeps it in every copy (agent/message_metadata.py). It can
+    fold the assistant's reply into a user row. The chat goes on from the session before it (a split, a /branch, a /new),
+    up to there. A Hermes without the column is an error here, and approves nothing."""
     columns = {r[1] for r in db.execute("PRAGMA table_info(messages)")}
-    tools = " AND (tool_calls IS NULL OR trim(tool_calls) IN ('', '[]', 'null'))" if "tool_calls" in columns else ""
-    return ("SELECT 1 FROM messages WHERE session_id = ? AND role = 'assistant' AND id > ?"
-            " AND (active = 1 OR compacted = 1) AND trim(coalesce(content, '')) != ''" + tools + " LIMIT 1")
+    tools = "coalesce(trim(m.tool_calls), '') NOT IN ('', '[]', 'null')" if "tool_calls" in columns else "0"
+    first = db.execute(
+        f"{_CHAT_SQL} SELECT min(m.id) FROM chat JOIN messages m ON m.session_id = chat.id AND m.id < chat.split"
+        " WHERE m.role IN ('user', 'assistant') GROUP BY coalesce(m.message_uid, m.id) ORDER BY 1 DESC",
+        (session_id,)).fetchall()
+    for (message_id,) in first:
+        row = db.execute(f"SELECT m.session_id, m.role, m.content, s.source, NOT (1{not_injected_sql(db)}), {tools},"
+                         " m.message_uid FROM messages m JOIN sessions s ON s.id = m.session_id WHERE m.id = ?",
+                         (message_id,)).fetchone()
+        if row:
+            yield f"hermes:{row[0]}:{message_id}", row[1], _clean_text(row[2]), str(row[3]), *row[4:]
 
 
-def _turn_message(state_db: str | Path, session_id: str) -> tuple[str, str, bool] | None:
-    """(locator, owner-authored text, todo) of the message that opened the session's current turn.
+def _compaction_row(content: str) -> bool:
+    """Whether a compaction wrote the whole row: no message of the chat."""
+    return content.startswith(_COMPACTION_ROWS) or content.startswith(_SUMMARY_PREFIXES) and not _live_turn(content)
 
-    The newest user row (injected rows count) must be owner-authored, and no completed
-    assistant reply may follow it (the turn's own tool-call rows may). `todo`: a compaction appended
-    Hermes's todo list to the row.
-    """
+
+def _shown(db: sqlite3.Connection, session_id: str, uid: str | None) -> bool:
+    """Whether the chat still shows a message (`_as_sent`): Hermes's /undo hides the newest row that holds it or was joined
+    with it, never the originals a compaction archived."""
+    newest = db.execute(
+        f"{_CHAT_SQL} SELECT m.active = 1 OR m.compacted = 1 FROM chat JOIN messages m ON m.session_id = chat.id"
+        " WHERE m.id < chat.split AND (m.message_uid = ? OR instr(m.absorbed_message_uids, ?)) ORDER BY m.id DESC LIMIT 1",
+        (session_id, uid, uid)).fetchone()
+    return bool(newest and newest[0])
+
+
+def _turn_message(state_db: str | Path, session_id: str) -> tuple[str, str] | None:
+    """(locator, owner-authored text) of the message that opened the session's current turn, as it was sent, or None:
+    the newest message (`_as_sent`) must be the owner's, with no completed reply after it. A compaction's own rows are
+    no message. One the owner took back (/undo hides its rows) approves nothing."""
     try:
-        db = sqlite3.connect(f"file:{Path(state_db).resolve()}?mode=ro", uri=True)
-        try:
-            newest = db.execute("SELECT id, content FROM messages WHERE session_id = ? AND role = 'user'"
-                                " AND (active = 1 OR compacted = 1) ORDER BY id DESC LIMIT 1",
-                                (session_id,)).fetchone()
-            if newest is None or db.execute(_completed_reply_sql(db), (session_id, newest[0])).fetchone():
-                return None
-        finally:
-            db.close()
-        authored = authored_text(state_db, session_id, newest[0])
-    except sqlite3.Error:
-        return None
-    locator = f"hermes:{session_id}:{newest[0]}"
-    if authored is None or LOCATOR_RE.fullmatch(locator) is None:
-        return None  # an injected turn (kanban wake, cron delivery) is not the owner's answer
-    return locator, authored, _TODO_HEADER.strip() in str(newest[1])
+        with closing(sqlite3.connect(f"file:{Path(state_db).resolve()}?mode=ro", uri=True)) as db:
+            for locator, role, content, source, injected, tools, uid in _as_sent(db, session_id):
+                if _compaction_row(content) or role == "assistant" and (tools or not content):
+                    continue  # a row with tool calls is the turn at work
+                text = None if role == "assistant" or injected else _authored(content, source)
+                return (locator, text) if text and _shown(db, session_id, uid) and LOCATOR_RE.fullmatch(locator) else None
+    except (sqlite3.Error, ValueError):  # ValueError: a row whose parts cannot be read
+        pass
+    return None
 
 
-def turn_approval(state_db: str | Path, session_id: str, quote: str, mode: str = "free",
-                  short_reply=None) -> str | None:
-    """Locator of the approving message (`approval` without the parsed reply)."""
-    got = approval(state_db, session_id, quote, mode, short_reply)
-    return got[0] if got else None
+def approval(state_db: str | Path, session_id: str, quote: str, mode: str) -> tuple[str, str, dict | None] | None:
+    """(locator, text, parsed review reply or None) of the owner's approving message in this turn, or None.
 
-
-def approval(state_db: str | Path, session_id: str, quote: str, mode: str = "free",
-             short_reply=None) -> tuple[str, dict | None] | None:
-    """(locator, parsed review reply or None) of the owner's approving message in this turn, or None.
-
-    The caller binds the parsed reply to the action (assent for apply, drops for reject).
+    The caller binds the reply to the action (assent for apply, drops for reject, the text for edit, `may_forget`).
 
     The message must open the session's current turn (`_turn_message`), so an approval never
     outlives the turn it was given in. By `mode`:
     - `review` (apply, accept, reject): `quote` is the whole message and it parses as the
       review grammar (`parse_review_reply`);
-    - `undo`: the whole message is an undo word ("undo", "отмени");
-    - `free` (edit, forget, undo_auto): `quote` is in the message (MIN_QUOTE_CHARS..
-      MAX_QUOTE_CHARS), or, when shorter, the whole message and accepted by `short_reply`
-      (`is_assent`, `is_undo`; None: no short reply); a message made only of refusals
-      ("no, stop") approves nothing.
-    A whole-message answer never counts on a row with Hermes's todo list: a compaction can re-insert an old "ok" that
-    way, at a new time. The claim-quote rules (`StateDbVerifier`, `find_authored`) are separate and unchanged.
+    - `edit`: `quote` is in the message, which parses as the review grammar with an "N: text";
+    - `undo`: the whole message is an undo word ("undo", "отмени пожалуйста");
+    - `free` (forget): `quote` is in the message (MIN_QUOTE_CHARS..MAX_QUOTE_CHARS); a message
+      made only of refusals ("no, stop") approves nothing.
+    The claim-quote rules (`StateDbVerifier`, `find_authored`) are separate.
     """
     normalized = _normalize_quote(quote or "")
-    if not session_id or not normalized or len(normalized) > MAX_QUOTE_CHARS:
+    if not session_id or not normalized:
         return None
     turn = _turn_message(state_db, session_id)
     if turn is None:
         return None
-    locator, authored, todo = turn
+    locator, authored = turn
     message = _normalize_quote(authored)
-    whole = normalized == message and not todo
-    reply = parse_review_reply(message)
+    whole = normalized == message
+    reply = parse_review_reply(authored)  # with its lines: each "N: text" ends at one
     if mode == "review":
         ok = whole and reply is not None
+    elif mode == "edit":
+        ok = normalized in message and reply is not None and bool(reply["edits"])
     elif mode == "undo":
         ok = whole and is_undo(message)
-    elif _refusal(message):
-        ok = False
-    elif len(normalized) >= MIN_QUOTE_CHARS:
-        ok = normalized in message
     else:
-        ok = whole and short_reply is not None and short_reply(message)
-    return (locator, reply) if ok else None
+        ok = (MIN_QUOTE_CHARS <= len(normalized) <= MAX_QUOTE_CHARS and normalized in message
+              and not _refusal(message))
+    return (locator, authored, reply) if ok else None
 
 
-def previous_authored(state_db: str | Path, locator: str, scan: int = 20) -> str | None:
-    """Locator of the owner's message right before `locator` in the same session: the newest earlier row by
-    time (a compaction re-inserts old rows under new ids) with other words or another time (`_key`), so a copy of
-    `locator` itself is skipped."""
-    match = LOCATOR_RE.fullmatch(locator or "")
+def previous_authored(state_db: str | Path, locator: str) -> list[str]:
+    """The owner's messages sent right before the one at `locator` in the same chat (`_as_sent`), newest first: those they
+    took back, then the newest the chat still shows. Each by its first copy's locator, which decisions are recorded
+    under: Hermes's /branch copies a chat's rows under new uids."""
+    match, found = LOCATOR_RE.fullmatch(locator or ""), []
     if match is None:
-        return None
+        return found
     try:
-        db = sqlite3.connect(f"file:{Path(state_db).resolve()}?mode=ro", uri=True)
-        try:
-            own = _key(db, match["session"], int(match["message"]))
-            for (message_id,) in db.execute(
-                    "SELECT id FROM messages WHERE session_id = ? AND role = 'user' AND id < ?"
-                    " AND (active = 1 OR compacted = 1) ORDER BY timestamp DESC, id DESC LIMIT ?",
-                    (match["session"], int(match["message"]), scan)).fetchall():
-                if _key(db, match["session"], message_id) not in (None, own):
-                    return f"hermes:{match['session']}:{message_id}"
-        finally:
-            db.close()
-    except sqlite3.Error:
-        return None
-    return None
+        with closing(sqlite3.connect(f"file:{Path(state_db).resolve()}?mode=ro", uri=True)) as db:
+            for sent, role, content, source, injected, _, uid in _as_sent(db, match["session"]):
+                if (role == "user" and int(sent.rsplit(":", 1)[1]) < int(match["message"])
+                        and not injected and _authored(content, source)):
+                    found.append(min(message_copies(state_db, sent), key=lambda copy: int(copy.rsplit(":", 1)[1])))
+                    if _shown(db, match["session"], uid):
+                        break
+    except (sqlite3.Error, ValueError):
+        return []
+    return found

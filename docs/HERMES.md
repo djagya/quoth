@@ -146,15 +146,14 @@ available there, and the guide tells the model to use them only when the owner a
 chat, or in the message `locator` or note `note_path` names), `locator`
 (`hermes:<session>:<message>` of an owner's message in another chat, from `owner_messages`),
 `note_path` (a vault note holding `quote` in its indexed text, across passages too: the claim is
-`owner_note`), `agreement_quote` (the owner's words agreeing to the assistant's
-recommendation; recorded as the assistant's proposal and always reviewed), `valid_from`
+`owner_note`), `valid_from`
 (when the fact became true, `YYYY-MM-DD` or an ISO time; default: when the cited message was
 sent, or the cited note's validated writing date), `auto` (add at once, unreviewed: only with
 the owner's verified words, refused for inferences with `auto_needs_owner_words`; the claim
 stays pending and the result says `auto_refused` for consent (`consent_needs_review`), words or a quote
 shared with a claim that is not a live value (dropped, expired, forgotten or corrected: `has_history`), a quote that
 overlaps a live claim's (a compaction copy, a message sent again: `same_quote`), another value the same source gave the
-same subject at the same instant (compared by day) without `supersedes` (`same_source`), another value of the subject dated at the same instant as its current one, or on the same day when either is only a date (a date is its midnight), without `supersedes` (`same_date`), a `supersedes` naming a claim dated after it (`dated_before_named`) or a note of the explicit recall tier
+same subject at the same instant (compared by day) without `supersedes` (`same_source`), another value of the subject dated at the same instant as its current one, or on the same day when either is only a date (a date is its midnight), without `supersedes` (`same_date`), a `supersedes` naming a claim dated after it (`dated_before_named`), a value that would replace one the owner reviewed (`reviewed_value`) or a note of the explicit recall tier
 (`private_note`); a note without a checked date needs `valid_from`, `valid_from_required`),
 `subject_key` (a stable slot such as `home_city`), `supersedes` (claim id), `confidence`
 (0–1). Returns the reconcile `decision` (`add`, `noop_duplicate`, `replace_pending`,
@@ -162,7 +161,7 @@ same subject at the same instant (compared by day) without `supersedes` (`same_s
 than the memory that holds now) and up
 to 3 `closest` claims. Kinds: `identity`, `preference`,
 `consent`, `correction`, `environment`, `person`, `taste`, `project_state`, `episode`,
-`pointer`. See [LEDGER.md](LEDGER.md).
+`pointer`. A `text` or `quote` holding a credential is refused (`credential`). See [LEDGER.md](LEDGER.md).
 
 **`review_claims`**: `action` is one of:
 
@@ -176,9 +175,8 @@ to 3 `closest` claims. Kinds: `identity`, `preference`,
 | `suggest` | no | `id`, `suggestion` (`accept`, `reject`, `duplicate`, `stale`, `keep`, `covered`), `kind`, `topic` (≤ 40), `text` (rewrite), `duplicate_of`, `evidence_locator` (≤ 300), `note` |
 | `apply` | yes | `ids` (≤ 200), or `bucket` (`duplicate`, `covered`, `stale`, `reject`) with `bucket_stamp` |
 | `accept`, `reject` | yes | `ids` (≤ 50); on an unreviewed auto-added memory, accept marks it reviewed and reject drops it |
-| `edit` | yes | one `id`, `text` and/or `kind` |
+| `edit` | yes | one `id`, `text` (the owner's own, from their "N: text"), `kind` |
 | `forget` | yes | one accepted `id`, `reason` |
-| `undo_auto` | yes | one `id` |
 | `undo` | yes | – (reverts what the owner's previous message decided) |
 
 Decisions carry `approval_quote`, the owner's whole reply in this turn, verbatim. The
@@ -351,7 +349,7 @@ against it.
    same claims cap, with the claim's gate verdict. Only accepted values a newer fact
    superseded count (never an edit's old wording, a forgotten, rejected, expired or pending
    claim): [past values](LEDGER.md#past-values-what-was-it-before). The path costs one
-   recursive SQL query (`ms.claims_history`); other turns run nothing extra.
+   read of the ledger (`ms.claims_history`); other turns run nothing extra.
 
 ### Vault retrieval
 
@@ -393,7 +391,8 @@ questions are labelled and the two are measured again.
   names a note: the gate judges the hit's real cosine like any other, so a date-only question
   ("what did I write yesterday") ranks the day's page near the top of `evidence_bundle`, but
   prefetch injects it only when it clears the floor and gap. Relative dates use the process's
-  local clock and timezone, so export `TZ` (e.g. `Europe/Berlin`) for the sidecar. A day and
+  local clock and timezone, so set `TZ` (e.g. `Europe/Berlin`) in the environment of the whole
+  service, not in the sidecar's run script alone: `quoth ledger` commands publish the core too. A day and
   month without a year is the upcoming one if it is at most 31 days ahead, otherwise the latest
   past one. A bare `dd.mm` ("11.12") is a day and month, so some numbers that only look like
   dates are read as dates ("Ubuntu 22.04", "12.05 EUR", "в 10.05"); one-digit parts ("3.12",
@@ -413,8 +412,7 @@ questions are labelled and the two are measured again.
 
 ### Recall tiers
 
-`quoth.scopes.recall_tier(scope)` puts each scope in the `auto` or the `explicit` tier.
-Prefetch never injects a note of an explicit scope (`explicit_scopes()`), and
+Each scope is in the `auto` or the `explicit` tier (`scopes.toml`). Prefetch never injects a note of an explicit scope (`explicit_scopes()`), and
 `evidence_bundle` leaves them out unless `include_explicit: true`. Both filter before
 ranking.
 
@@ -499,7 +497,7 @@ Paths default under `$QUOTH_HOME`; the Hermes `state.db` under `$HERMES_HOME`.
 | `--state-db PATH` | `$HERMES_HOME/state.db` | Hermes chat history, read-only; `''` disables quote checks and owner-authored claims |
 | `--db PATH` | off | serving snapshot or pointer; omit to run without vault evidence. A pointer is watched and admitted in the background ([snapshot admission](#snapshot-admission)) |
 | `--snapshot-watch-interval S` | 5 | seconds between checks of the `--db` pointer |
-| `--core-dir DIR` | off | published core directory (`core.md`), republished after each review that changes accepted memory; health checks it is fresh (`core`); without it `/v1/core` compiles live |
+| `--core-dir DIR` | off | published core directory (`core.md`), published again at startup and after any proposal, pick or review decision that leaves it different from the ledger; health checks it is fresh (`core`); without it `/v1/core` compiles live |
 | `--vault DIR` | off | the live vault root, read-only: each hit says whether its note changed since indexing (`live`) |
 | `--retrieval hybrid\|dense` | `dense` | vault ranking ([vault retrieval](#vault-retrieval)) |
 | `--model NAME` | `bge-m3` | query embedder |
@@ -544,7 +542,7 @@ query string.
 | GET | `/v1/health` | – | status of the sidecar, snapshot, ledger queue, lanes, gate, reranker |
 | GET | `/v1/core` | – | `{source, file, text}`: the published core, or `source: "live"` |
 | POST | `/v1/prefetch` | `{query, session_id}` | `{text, claims, evidence, evidence_status, ...}` |
-| POST | `/v1/propose` | `{text, kind, reason, quote?, locator?, note_path?, agreement_quote?, valid_from?, auto?, subject_key?, supersedes?, confidence?, session_id, proposer?}` | `{decision, auto_accepted, claim, closest}` |
+| POST | `/v1/propose` | `{text, kind, reason, quote?, locator?, note_path?, valid_from?, auto?, subject_key?, supersedes?, confidence?, session_id, proposer?}` | `{decision, auto_accepted, claim, closest}` |
 | POST | `/v1/review` | `{action, context, session_id, approval_quote?, ...}` | per action |
 | POST | `/v1/evidence` | `{query, k?, session_id?}` | the evidence bundle |
 | POST | `/v1/mirror` | `{action, target, content}` | `{decision, claim_id}` or `{decision: "ignored"}` |
@@ -559,7 +557,7 @@ a stable code that never contains paths or content.
 | Status | When | Example codes |
 |---|---|---|
 | 200 | success | – |
-| 400 | refused request | `invalid_length` (non-integer or negative `Content-Length`), `invalid_json`, `invalid_<field>` (wrong type), `context_required`, `review_requires_primary_session`, `approval_quote_required`, `approval_quote_not_found`, `approval_not_for_action`, `unknown_action`, `invalid_evidence_request`, `invalid_episodes_request`, ledger refusals |
+| 400 | refused request | `invalid_length` (non-integer or negative `Content-Length`), `invalid_json`, `invalid_<field>` (wrong type), `context_required`, `review_requires_primary_session`, `approval_quote_required`, `approval_quote_not_found`, `approval_not_for_action`, `recorded_after_approval`, `unknown_action`, `invalid_evidence_request`, `invalid_episodes_request`, ledger refusals |
 | 404 | unknown path | `not_found` |
 | 405 | known path, wrong method (any method, including `PUT`, `DELETE`, `PATCH`, `HEAD`, `OPTIONS`); carries an `Allow` header | `method_not_allowed` |
 | 409 | another review assist is running | `assist_busy` |
@@ -597,7 +595,7 @@ red with `ledger.reasons` `core_picks_behind` when a change to accepted memory m
 pick had read has waited more than 2 days for a new pick.
 
 With `--core-dir`, `core` says whether the published core still matches the ledger, and
-`core_publish` shows the last publish after a review:
+`core_publish` shows the last publish:
 
 ```json
 "core": {"status": "red", "published_sha": "<sha256>", "missing": 1, "extra": 0,
@@ -605,13 +603,13 @@ With `--core-dir`, `core` says whether the published core still matches the ledg
 "core_publish": {"at": "…", "published": "<sha256>", "claims": 12}
 ```
 
-The sidecar compiles the core in memory at the budget it serves and compares claim ids with
-the published `core.json` (docs/LEDGER.md, "Core freshness"): `missing` counts claims the
+The sidecar compiles the core in memory at the budget it serves and compares it with
+the published `core.md` and `core.json` (docs/LEDGER.md, "Core freshness"): `missing` counts claims the
 core would carry now and the published one does not, `extra` claims it serves that are no
 longer accepted. Counts only, never claim text. When they differ, `core.status` is red and
 `ledger.reasons` holds `core_stale`; with nothing published while accepted core claims exist
-it holds `core_unpublished`, and with an unreadable `core.json` `core_unreadable`. Each turns
-the overall `status` red (HTTP 200). A review that changes accepted memory republishes the
+it holds `core_unpublished`, and with one of the two files missing or unreadable `core_unreadable`. Each turns
+the overall `status` red (HTTP 200). The next proposal, pick or review decision republishes the
 core and clears it. Only an unavailable
 snapshot answers **503** (`"ok": false, "error": "unhealthy"` plus the same fields), so a
 monitor's status-code alarm means "cannot serve evidence"; a review backlog, or a rejected
@@ -711,9 +709,6 @@ becomes a claim by itself.
 - A lane DB records its role and refuses to be opened as the other one. It can be deleted and
   rebuilt from `state.db` at any time.
 
-To keep something the owner agreed to, the assistant proposes it with `agreement_quote`;
-it is recorded as the assistant's proposal with the verified locator and waits for review.
-
 ```sh
 quoth episodes ingest                              # assistant lane, $QUOTH_HOME/episodes.db
 quoth episodes --role owner ingest                 # owner lane, $QUOTH_HOME/owner-episodes.db
@@ -795,7 +790,7 @@ elsewhere (the install ran inside the Hermes container), set `QUOTH_PREFIX_SOURC
 
 | Task | Command |
 |---|---|
-| publish the core after a review | automatic with `--core-dir`: the sidecar republishes after each review decision that changes accepted memory (`core` in the result, `core_publish` in health). By hand, or when a result reports `core.error`: `quoth ledger compile-core --publish "$QUOTH_HOME/core"` (running chats pick it up on their next turn) |
+| publish the core after a review | automatic with `--core-dir`: the sidecar republishes after each decision that leaves the core different from the ledger (`core` in the result, `core_publish` in health), and so does a `quoth ledger` decision when `core/` is beside the ledger. By hand, or when a result reports `core.error`: `quoth ledger compile-core --publish "$QUOTH_HOME/core"` (running chats pick it up on their next turn) |
 | queue health | `quoth ledger health` (exit 1 when red) |
 | weekly reminder | `quoth ledger nudge` (one line when claims wait, nothing otherwise) |
 | import existing memory | `quoth ledger seed --file seed.jsonl`, then review |

@@ -1,4 +1,6 @@
 """Core-memory ledger: schema guarantees, quote verification, reconcile, review, core compile."""
+import errno
+import hashlib
 import json
 import os
 import sqlite3
@@ -253,20 +255,33 @@ def test_a_message_the_owner_dropped_a_memory_of_adds_nothing_else_unreviewed(le
     assert again["claim"]["review_status"] == "pending"
 
 
-def test_undo_auto_accept_restores_superseded(ledger, state_db):
-    verify = StateDbVerifier(state_db)
-    old = core.propose(ledger, text="Ari lives in Berlin.", kind="identity", origin="assistant_proposal",
-                       proposer="fg", subject_key="owner.city", valid_from="2026-01-01")["claim"]
-    core.accept(ledger, old["id"])  # an earlier day than the owner's message: a value on the same day would be a tie
-    new = _owner(ledger, verify, subject_key="owner.city", auto=True)
-    assert new["decision"] == "supersede_proposed" and new["auto_accepted"]
-    assert core.get(ledger, old["id"])["valid_to"] is not None
-    undone = core.undo_auto_accept(ledger, new["claim"]["id"])
-    assert undone["review_status"] == "pending"
-    restored = core.get(ledger, old["id"])
-    assert restored["current"] and restored["review_status"] == "accepted"
-    with pytest.raises(core.LedgerRejected, match="not_auto_accepted"):
-        core.undo_auto_accept(ledger, old["id"])
+@pytest.mark.parametrize("named", [False, True], ids=["same key", "supersedes"])
+def test_an_auto_add_never_replaces_a_value_the_owner_reviewed(ledger, state_db, named):
+    berlin = core.propose(ledger, text="Ari lives in Berlin.", kind="identity", origin="assistant_proposal",
+                          proposer="fg", subject_key="owner.city", valid_from="2026-02-01")["claim"]["id"]
+    core.accept(ledger, berlin)
+    link = {"supersedes": berlin} if named else {"subject_key": "owner.city"}
+    new = _owner(ledger, StateDbVerifier(state_db), auto=True, valid_from="2026-03-01", **link)
+    assert new["auto_refused"] == "reviewed_value" and new["claim"]["review_status"] == "pending"
+    assert core.get(ledger, berlin)["current"]
+    older = core.propose(ledger, text="Ari lives in Brask.", kind="identity", origin="owner_statement", proposer="fg",
+                         evidence_quote="a flat in Brask", evidence_locator="hermes:tg1:9", verifier=lambda *_: True,
+                         subject_key="owner.city", valid_from="2026-01-01", auto=True)
+    assert older["auto_accepted"] and not older["claim"]["current"]  # history under it: it replaces nothing
+    core.accept(ledger, new["claim"]["id"])
+    assert not core.get(ledger, berlin)["current"]  # the owner's review does
+
+
+@pytest.mark.parametrize("text, quote", [
+    ("The router password: hunter2xyz", None), ("Ari's key is AKIAIOSFODNN7EXAMPLE.", None),
+    ("Ari has a card.", "my card is 4111 1111 1111 1111")], ids=["password", "key id", "card in the quote"])
+def test_a_proposal_with_a_credential_is_refused(ledger, text, quote):
+    with pytest.raises(core.LedgerRejected, match="credential"):
+        core.propose(ledger, text=text, kind="environment", origin="owner_statement" if quote else "assistant_proposal",
+                     proposer="fg", evidence_quote=quote, evidence_locator="hermes:tg1:1" if quote else None,
+                     verifier=lambda *_: True)
+    assert ledger.execute("SELECT count(*) FROM claims").fetchone()[0] == 0
+    assert core.seed(ledger, [{"text": text}, {"text": "Likes jazz."}])["refused_credential"] == (quote is None)
 
 
 # ------------------------------------------------------------------ reconcile
@@ -282,7 +297,9 @@ def test_duplicate_is_noop_and_counted(ledger):
 
 @pytest.mark.parametrize("a, b, overlap", [
     ("I moved to Quendorf last spring", "we moved to Quendorf last spring with Ari", True),  # 5 words in a row
-    ("Quendorf last spring", "I moved to Quendorf last spring.", True),  # the shorter is inside the longer
+    ("to Quendorf last spring", "I moved to Quendorf last spring.", True),  # the shorter is inside the longer
+    ("Quendorf last spring", "I moved to Quendorf last spring.", False),  # but under 4 words it is in many
+    ("in Quendorf", "In Quendorf!", True),  # equal quotes are one, however short
     ("MOVED to quendorf", "moved TO Quendorf", True),  # case and punctuation do not count
     ("I moved to Quendorf last year", "we moved to Quendorf last spring", False),  # only 4 words in a row
     ("moved to Quendorf", "Quendorf last spring", False),
@@ -368,7 +385,7 @@ def test_reject_edit_forget_and_health(ledger):
 def test_seed_latest_wins_and_requires_kind_on_review(ledger):
     report = core.seed(ledger, [{"text": "User likes jazz."}, {"text": "user likes jazz"},
                                 {"text": "User lives in Quendorf.", "kind": "identity"}])
-    assert report == {"input_unique": 2, "added": 2, "skipped_current_duplicates": 0}
+    assert report == {"input_unique": 2, "added": 2, "skipped_current_duplicates": 0, "refused_credential": 0}
     queue = core.review_queue(ledger)
     assert {q["origin"] for q in queue} == {"imported"}
     jazz = next(q for q in queue if "jazz" in q["text"])
@@ -397,11 +414,70 @@ def test_compile_core_budget_order_and_labels(ledger):
     assert out["text"].startswith(HEADER)
     assert out["text"].index("## Identity") < out["text"].index("## Preferences")
     day = core.get(ledger, a["id"])["recorded_at"][:10]  # an undated claim shows the day it was said
-    assert f"- Name: Platypus. (said on {day})\n" in out["text"]
+    assert f"- Name: Platypus. (noted on {day})\n" in out["text"]
     assert f"- Prefers short answers. (noted on {day}) [inferred]\n" in out["text"]
     assert "Ran 5 km" not in out["text"]
     assert out["claim_ids"][:2] == [a["id"], b["id"]] and out["dropped_ids"]
     assert set(out["dropped_ids"]) <= {c["id"] for c in filler}
+
+
+@pytest.mark.parametrize("text", [
+    "Uses a password manager.", "Invests in bearer instruments.", "Prefers access token rotation.",
+    "Менеджер паролей: пароль менеджер", "Phone +49 151 23456789 0", "Call 0049 151 2345 6789",
+    "On leave 2026-12-01 2026-12-05.", "Order number 1234567890123456.", "The password is long.", "Пароль это слово.",
+    "Hates password rules (too many).", "The API key expires in May.",
+    "The password was changed.", "Password's length matters.", "Keeps passwords safe."])
+def test_a_proposal_of_ordinary_words_and_numbers_is_no_credential(ledger, text):
+    assert core.propose(ledger, text=text, kind="preference", origin="assistant_proposal", proposer="t")["claim"]
+    assert core.seed(ledger, [{"text": text + " (imported)"}])["refused_credential"] == 0
+
+
+@pytest.mark.parametrize("text", [
+    "password: hunter2x", "password hunter2x", "пароль hunter2x", "password: hunter", "Bearer abc123def456",
+    "api_key=abcdefgh1", "Card 4111 1111 1111 1111", "4111111111111111", "2026-12-22 4111 1111 1111 1111",
+    "sk-abcdefghij12345", "ghp_abcdefghijklmnopqrst1", "Uses a password manager; password hunter2x",
+    "DE89 3704 0044 0532 0130 00", "postgres://u:pw@h/db", "Router password: Xk29!mmQ", "My password is Tr0ub4dor&3",
+    "пароль это hunter2x", "пароль — hunter2x", 'password "correcthorse"', "The password is «correcthorse»",
+    "secret key XkQpLmZtRwYv", "the api key is abcdefgh1",
+    "password was hunter2x", "My password's hunter2x", "My password\u2019s hunter2x", "passwords: hunter2x",
+    "пароль был hunter2x"])
+def test_a_real_secret_enters_the_ledger_by_no_way(ledger, text):
+    with pytest.raises(core.LedgerRejected, match="credential"):
+        core.propose(ledger, text=text, kind="preference", origin="assistant_proposal", proposer="t")
+    assert ledger.execute("SELECT count(*) FROM claims").fetchone()[0] == 0
+    router = core.propose(ledger, text="Has a router.", kind="environment", origin="assistant_proposal",
+                          proposer="t")["claim"]["id"]
+    with pytest.raises(core.LedgerRejected, match="credential"):
+        core.suggest(ledger, router, action="accept", by="t", rewrite=text)
+    with pytest.raises(core.LedgerRejected, match="credential"):
+        core.edit(ledger, router, text=text)
+    assert core.current_suggestion(ledger, router) is None and core.get(ledger, router)["review_status"] == "pending"
+
+
+@pytest.mark.parametrize("fail", ["half a file from an earlier release", "disk full mid-write"])
+def test_a_core_file_cut_short_blocks_no_later_publish(ledger, tmp_path, monkeypatch, fail):
+    _accepted(ledger, "Name: Platypus.", "identity")
+    out, text = tmp_path / "core", compile_core(ledger)["text"]
+    if fail.startswith("half"):
+        out.mkdir()
+        (out / f"core-{hashlib.sha256(text.encode()).hexdigest()[:12]}.md").write_text(text[:40])
+    else:
+        published = publish_core(ledger, out)["sha256"]
+        _accepted(ledger, "Lives in Quendorf.", "identity")
+        text = compile_core(ledger)["text"]
+
+        def full(fd):
+            os.ftruncate(fd, 40)
+            raise OSError(errno.ENOSPC, "full")
+        with monkeypatch.context() as patch:
+            patch.setattr(os, "fsync", full)
+            with pytest.raises(OSError):
+                publish_core(ledger, out)
+        kept = (out / "core.md").read_bytes()  # the core published before still stands, whole
+        assert hashlib.sha256(kept).hexdigest() == published and b"Quendorf" not in kept
+    publish_core(ledger, out)
+    assert (out / "core.md").read_text() == text
+    assert [p.name for p in out.iterdir() if p.name.startswith(".")] == []
 
 
 def test_publish_core_is_immutable_and_atomic(ledger, tmp_path):
@@ -485,23 +561,6 @@ def test_cli_propose_dates_a_citing_owner_statement_by_its_message(tmp_path, sta
     assert late["valid_from"] == "2025-12-06T05:46:40.000Z" and late["current"] is False and late["superseded_by"] == 1
 
 
-def test_cli_via_records_the_approving_message_as_the_batch(tmp_path, capsys):
-    from quoth.ledger.cli import main
-    db = str(tmp_path / "l.db")
-    conn = core.open_ledger(db)
-    a, b = (core.propose(conn, text=t, kind="taste", origin="assistant_proposal", proposer="t")["claim"]["id"]
-            for t in ("Likes green tea.", "Reads at night."))
-    conn.close()
-    assert main(["--ledger", db, "accept", str(a), "--via", "hermes:tg1:9"]) == 0
-    assert main(["--ledger", db, "reject", str(b), "--via", "hermes:tg1:9"]) == 0
-    capsys.readouterr()
-    conn = core.open_ledger(db)
-    assert sorted(cid for cid, _ in core.batch_decisions(conn, "hermes:tg1:9")) == [a, b]
-    core.undo_batch(conn, "hermes:tg1:9")  # one message's decisions revert together
-    assert [core.get(conn, c)["review_status"] for c in (a, b)] == ["pending", "pending"]
-    conn.close()
-
-
 def test_cli_defaults_to_quoth_home(tmp_path, monkeypatch, capsys):
     from quoth.ledger.cli import main
     monkeypatch.setenv("QUOTH_HOME", str(tmp_path / "home"))
@@ -557,12 +616,13 @@ def test_0004_migrates_stored_identity_values_in_place(tmp_path):
     path = tmp_path / "ledger.db"
     _old_ledger(path)
     conn = core.open_ledger(path)
-    assert [r[0] for r in conn.execute("SELECT version FROM ledger_migrations ORDER BY version")] == [1, 2, 3, 4, 5, 6]
+    assert [r[0] for r in conn.execute("SELECT version FROM ledger_migrations ORDER BY version")] == [1, 2, 3, 4, 5, 6, 7]
     rows = conn.execute("SELECT id, origin, proposer, supersedes, superseded_by FROM claims ORDER BY id").fetchall()
     assert [tuple(r) for r in rows] == [
-        (1, "owner_statement", "foreground", None, 2), (2, "owner_statement", "owner", 1, None),
+        (1, "owner_statement", "foreground", None, None), (2, "owner_statement", "owner", 1, None),
         (3, "assistant_proposal", "assistant", None, None), (4, "assistant_proposal", "assistant:cron", None, None),
         (5, "imported", "builtin_memory", None, None), (6, "owner_note", "review_edit", None, None)]
+    assert core.get(conn, 1)["superseded_by"] == 2 and not core.get(conn, 1)["current"]  # read, no longer stored
     assert {c["id"]: c["authority"] for c in map(_by_id(conn), range(1, 7))} == {
         1: "owner", 2: "owner", 3: "assistant", 4: "assistant", 5: "imported", 6: "owner"}
     events = conn.execute("SELECT claim_id, actor, detail FROM ledger_events ORDER BY id").fetchall()
@@ -599,7 +659,7 @@ def test_0004_migrates_stored_identity_values_in_place(tmp_path):
     assert core.claim_events(conn, 3)[-1]["actor"] == "owner"
     conn.close()
     conn = core.open_ledger(path)  # reopening applies nothing again
-    assert conn.execute("SELECT count(*) FROM ledger_migrations").fetchone()[0] == 6
+    assert conn.execute("SELECT count(*) FROM ledger_migrations").fetchone()[0] == 7
     conn.close()
 
 

@@ -60,6 +60,8 @@ sidecar and control services, the cron script and the Hermes MCP entry.
   `rename(2)`: readers see the old or the new target, never neither).
 - `--no-activate` installs only; activate later with
   `deploy/install-release.sh --activate X.Y.Z --prefix "$QUOTH_PREFIX"`.
+- For a release whose changelog has a ledger migration, stop the sidecar before activating it, and run no
+  `quoth ledger` command until the new sidecar is up: the first one upgrades `ledger.db`.
 - **Rollback** is the same command with the previous version. It refuses a
   version that is not installed or whose interpreter no longer runs, and never
   replaces a real directory.

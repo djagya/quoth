@@ -30,15 +30,6 @@ class ScopeConfig:
     def scopes(self) -> tuple[str, ...]:
         return tuple(s for s, _ in self.recall)
 
-    def skip_dir(self, name: str) -> bool:
-        """True for a directory that ingest never enters: hidden or in `exclude_dirs`."""
-        return name.startswith(".") or name in self.exclude_dirs
-
-    @staticmethod
-    def is_note(name: str) -> bool:
-        """A file ingest reads: a Markdown note whose name is not hidden."""
-        return name.endswith(".md") and not name.startswith(".")
-
     def scope_for(self, rel_path: str) -> str:
         for scope, patterns in self.rules:
             for pat in patterns:
@@ -76,11 +67,6 @@ def load_config() -> ScopeConfig:
 
 def scope_for(rel_path: str) -> str:
     return load_config().scope_for(rel_path)
-
-
-def recall_tier(scope: str) -> str:
-    """``"auto"`` or ``"explicit"`` for a declared scope; ``"auto"`` for an unknown label."""
-    return dict(load_config().recall).get(scope, "auto")
 
 
 def explicit_scopes() -> frozenset[str]:

@@ -116,7 +116,7 @@ def _row(c: dict) -> dict:
     """One table row: no quote, no reason text; the detail view has the rest."""
     return {k: c.get(k) for k in ("id", "text", "kind", "origin", "authority", "review_status", "current",
                                   "recorded_at", "quote_verified", "supersedes", "superseded_by",
-                                  "valid_to", "auto_accepted")}
+                                  "auto_accepted")} | {"valid_to": ledger._day(c["valid_to"]) or None}
 
 
 def _digest_positions(rows: list[dict]) -> dict[int, int]:
@@ -131,12 +131,12 @@ def _digest_positions(rows: list[dict]) -> dict[int, int]:
     return positions
 
 
-def _duplicate_target(conn, claim_id: int) -> dict | None:
+def _duplicate_target(conn, claim_id: int, held: dict) -> dict | None:
     """The claim a duplicate points at, and whether it would stay (`kept_target`)."""
-    row = ledger.get(conn, claim_id)
+    row = conn.execute("SELECT id, text, review_status FROM claims WHERE id = ?", (claim_id,)).fetchone()
     if row is None:
         return None
-    kept = ledger.kept_target(conn, claim_id)
+    kept = ledger.kept_target(conn, claim_id, held=held)
     return {"id": row["id"], "text": row["text"][:200], "review_status": row["review_status"],
             "kept": kept is not None, "kept_id": kept["id"] if kept else None}
 
@@ -188,8 +188,8 @@ class MemoryViews:
             raise MemoryViewError(503, "ledger_unavailable")
         try:
             conn = connect_ro(self.ledger_path)
-            conn.execute("SELECT 1 FROM claims LIMIT 1").fetchall()
-        except sqlite3.Error:
+            ledger.require_upgraded(conn)
+        except (sqlite3.Error, RuntimeError):
             raise MemoryViewError(503, "ledger_unavailable") from None
         return conn
 
@@ -254,9 +254,7 @@ class MemoryViews:
                 or type(limit) is not int or not 1 <= limit <= MAX_PAGE:
             raise MemoryViewError(400, "invalid_filter")
         where, args = [], []
-        if status == "current":
-            where.append(ledger._CURRENT)
-        elif status:
+        if status and status != "current":
             where.append("review_status = ?")
             args.append(status)
         if added:
@@ -270,13 +268,14 @@ class MemoryViews:
             origins = [o for o, a in ledger.AUTHORITY.items() if a == authority]
             where.append(f"origin IN ({','.join('?' * len(origins))})")
             args.extend(origins)
-        sql = "SELECT * FROM claims" + (" WHERE " + " AND ".join(where) if where else "") + " ORDER BY id DESC"
         conn = self._ledger()
         try:
-            rows = conn.execute(sql, args).fetchall()
+            rows = ledger.claims(conn, " AND ".join(where) or "1", args, order="id DESC")
+            if status == "current":
+                rows = [c for c in rows if c["current"]]
             if q.strip():
                 rows = [r for r in rows if ledger.text_matches(r["text"], q.strip())]
-            page = [ledger._view(r) for r in rows[offset:offset + limit]]
+            page = rows[offset:offset + limit]
             unreviewed = {r[0] for r in conn.execute(
                 f"SELECT id FROM claims WHERE {ledger._UNREVIEWED} AND id IN ({','.join('?' * len(page))})",
                 [c["id"] for c in page])}
@@ -304,8 +303,9 @@ class MemoryViews:
             c = ledger.get(conn, claim_id)
             if c is None:
                 raise MemoryViewError(404, "claim_unknown")
-            # When its value held, as recall shows it (`ledger.spans`): the owner may have restated it earlier.
-            c["since"], c["until"] = ledger.spans(conn, [claim_id]).get(claim_id, (c["valid_from"], c["valid_to"]))
+            # When its value held, as recall shows it: days in the server's time zone.
+            c["since"], c["until"] = ledger._day(c["since"]) or None, ledger._day(c["valid_to"]) or None
+            c["valid_to"] = c["until"]
             events = ledger.claim_events(conn, claim_id, detail=True)
             tip = ledger.current_suggestion(conn, claim_id)
             chain = self._chain(conn, c)
@@ -329,7 +329,7 @@ class MemoryViews:
             return self._via_sidecar("queue")
         conn = self._ledger()
         try:
-            queue = ledger.review_queue(conn, limit=QUEUE_MAX + 1)
+            queue, held = ledger.review_queue(conn, limit=QUEUE_MAX + 1), ledger.timeline(conn)
             health = ledger.health(conn)
             summary = ledger.presort_summary(conn)
             # The guided-review plan and topics, exactly as the assistant's `digest` gives them in chat.
@@ -340,7 +340,7 @@ class MemoryViews:
                 tip = c["suggestion"]
                 item = {**_row(c), "suggestion": tip, "position": positions.get(c["id"])}
                 if tip and tip["action"] == "duplicate" and tip.get("duplicate_of"):
-                    item["duplicate_target"] = _duplicate_target(conn, tip["duplicate_of"])
+                    item["duplicate_target"] = _duplicate_target(conn, tip["duplicate_of"], held)
                 groups[tip["action"] if tip else "none"].append(item)
         finally:
             conn.close()

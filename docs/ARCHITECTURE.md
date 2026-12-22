@@ -141,7 +141,7 @@ between snapshots by repointing a symlink, so rollback is repointing it back. A 
 built by different index code is reported as incompatible rather than silently reused.
 
 **Claims are never deleted.** The ledger is bitemporal: a claim has `valid_from`/`valid_to`
-and `recorded_at`. Replacing a fact supersedes the old claim (`superseded_by`), forgetting
+and `recorded_at`. When a value ended and what replaced it are read from the claims of its subject, never stored; forgetting
 sets `valid_to`, and every decision is appended to `ledger_events`. Claim text is immutable
 (a trigger enforces it); an edit creates a new claim. Any decision can be traced and undone.
 

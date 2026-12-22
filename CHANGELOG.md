@@ -7,9 +7,21 @@ the `v*` tags.
 
 ### Upgrade
 
+- **Back up `ledger.db` first: migration 0007 is one way.** It clears the ends and successors stored on accepted
+  memories, which are now read from the memory's subject. The current memories stay the same; a past value may show
+  another end than before (a value corrected to an earlier one now ends the day it began).
+- **Stop the sidecar before `install-release.sh --activate`**, and run no `quoth ledger` command until the new one is
+  up: the first one upgrades `ledger.db`, and an old sidecar still running on it then serves past values as current
+  and fails each time it would replace or end a memory. Restart `quoth-control` too: it reads the same file.
 - **Move permissions out of memory first.** Accepted `consent` memories leave the core when the new sidecar starts.
   Look for them in the core (`/quoth core`) and among the pending ones, and record those the assistant relies on
   in its skills.
+- **Update the plugin and its skills with the sidecar.** `propose_claim` has no `agreement_quote` (an agreed
+  recommendation is an ordinary proposal that waits for review), and `review_claims` no `undo_auto`, nor `quoth
+  ledger` an `undo-auto` (`reject` drops an auto-added memory, `undo` takes a review back). Old events with these
+  names stay in the history.
+- **`quoth ledger` has no `--via`**, and a dropped memory no longer drops a copy that is back in review. Copies a
+  release before 0.18.1 returned to review, and that still wait there, are dropped one by one.
 - **`refresh-nightly` takes only `--suite` (breaking).** The legacy gate is removed: `--gate-set`,
   `--private-runner` and `--quality-set` are now usage errors and `--suite` is required, so a scheduled job that
   still passes them fails until it is changed. Instead: convert the runner's set with `quoth eval convert --from
@@ -19,12 +31,48 @@ the `v*` tags.
   ([docs/EVAL.md](docs/EVAL.md#the-nightly-suite-gate)). A job that already passes `--suite` changes nothing. The
   daily serving-quality measurement went with the legacy gate (receipts keep `serving_quality: not_measured`).
 - **Snapshot bundles are removed (breaking).** `quoth bundle export|validate|import` and `docs/BUNDLES.md` are
-  gone. To copy a snapshot, copy its frozen `.db` and `.manifest.json` together and
-  open the copy with `--db`; to serve one through a pointer, build it in place with `quoth snapshot`. There is no one-scope export: to
-  keep notes out of a snapshot, list them in the vault's `.quothignore` and build one with `quoth snapshot`.
+  gone. To copy a snapshot, copy its frozen `.db` and `.manifest.json` together and open the copy with `--db`; to
+  serve one through a pointer, build it in place with `quoth snapshot`. There is no one-scope export: to keep notes
+  out of a snapshot, list them in the vault's `.quothignore` and build one with `quoth snapshot`.
 
 ### Memory
 
+- **A reply approves only what the owner had seen.** A chat decision on a memory, or on a suggestion, recorded
+  after the approving message is refused whole (`recorded_after_approval`); an old "ok" that a Hermes compaction
+  puts back as the newest message approves nothing. A second's rounding of Telegram's times is allowed for.
+- **A live "ok" survives every compaction of its turn.** The owner's message is read as it was first stored, never from a
+  row a compaction wrote (told by Hermes's `message_uid`), so Hermes's todo list, a restated task or an unanswered message
+  joined to it change nothing. **This needs a Hermes with `message_uid` (added in late September 2026)**: on an older one no
+  chat approval works.
+- **A forget takes only a memory the message names.** "forget #12", "#12: forget" and "забудь #12" forget memory 12 and no
+  other, whatever the words beside the number. A message without a `#` number works as before.
+- **An edit is the owner's own text.** `edit` needs their "3: text" or "#12: text" and takes that text only; a
+  bare "ok" or a quoted sentence no longer edits. The whole reply may be quoted, however long the new text is.
+- **More plain replies work.** "3: не курю" and "3: no sugar in coffee" are new texts, "да, всё верно" and "yes, all
+  correct" are assents, "да, но удали 2" drops 2, "отмени пожалуйста" undoes. "ok, but 3: …" approves the round and
+  edits 3; other words before an edit ("update 3: …", "ok, except 3: …") approve the edit alone. A bare "no" or "3: no"
+  still approves nothing, and refuses the whole reply. Whether "3: not relevant" is a fact or a remark is the
+  assistant's to judge: the review skill has it leave the item and ask.
+- **An auto-add never replaces a value the owner reviewed**: it waits (`reviewed_value`). One dated before that
+  value is still added as its history.
+- **Credentials stay out.** A proposal, rewrite or edit whose text or quote holds a password, key, IBAN or card number is
+  refused (`credential`), and `quoth ledger seed` leaves such rows out (`refused_credential`). Ordinary words after a
+  label ("a password manager"), phone numbers and dates are not credentials. A long run of numbers is checked quickly.
+- **One source for when a memory held.** The core, recall, the review card, the past values and the memory page read
+  it from the same place, so a value never shows an end inside the value that corrected it. The review card's date
+  range does too.
+- **Days are the server's days.** A message sent at 00:30 shows its own day, not the day before in UTC. An undated
+  note reads "noted on D", no longer "said on D".
+- **A core file cut short blocks nothing.** Each core file is replaced whole, and a `quoth ledger` decision publishes
+  the core beside the ledger again. Set `TZ` for the whole service, not in the sidecar's run script alone.
+- **The core follows every decision.** The sidecar and `quoth ledger` publish it whenever it differs from the ledger,
+  so a failed publish is retried at the next decision, and `core` is in a reply only when the core changed. An undo
+  reply no longer has `core_stale`.
+- **A picked memory that ends gives its place to the reviewed one its subject has now**, whatever ended it. A reviewed
+  value now enters the core at once, instead of after the next nightly pick, when it replaces an unreviewed value that
+  had replaced the pick, or is current again because the pick's "ok" was undone.
+- **A short quote no longer blocks another.** One quote inside another counts as the same (`same_quote`) only from
+  4 words on; equal quotes still do.
 - **Permissions stay out of the core.** An accepted `consent` memory is no longer in every core and the nightly
   pick refuses it (`not_core_kind`): the plugin and the memory-review skill now send what the assistant may or
   may not do to its skills. A `consent` memory still needs the owner's review and is still found by search.

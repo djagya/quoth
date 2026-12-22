@@ -35,6 +35,7 @@ import sqlite3
 from pathlib import Path
 from urllib.parse import quote
 
+from ..ledger import core
 from ..ledger.core import normalize
 from .format import claim_anchors
 
@@ -54,6 +55,7 @@ class Resolver:
         self.lock = lock
         self.owns = owns
         self._by_text: dict[str, list[int]] | None = None
+        self._held: dict | None = None  # when each value held (`core.timeline`), read once like the texts
 
     @classmethod
     def open(cls, path: str | Path) -> "Resolver":
@@ -75,7 +77,9 @@ class Resolver:
             self.conn.close()
 
     def _row(self, claim_id: int):
-        return self.conn.execute("SELECT * FROM claims WHERE id = ?", (claim_id,)).fetchone()
+        if self._held is None:
+            self._held = core.timeline(self.conn)
+        return next(iter(core.claims(self.conn, "id = ?", (claim_id,), held=self._held)), None)
 
     def _ids_by_text(self, text: str) -> list[int]:
         if self._by_text is None:
@@ -101,7 +105,7 @@ class Resolver:
             return "current" if row["valid_to"] is None else "forgotten"
         return row["review_status"]  # pending | rejected | expired
 
-    def _follow(self, claim_id: int, edits_only: bool = False) -> tuple[sqlite3.Row, Counter]:
+    def _follow(self, claim_id: int, edits_only: bool = False) -> tuple[dict, Counter]:
         """The claim at the end of `claim_id`'s supersede chain (with `edits_only`, of its edit
         chain: the last wording of that value), and its steps by kind."""
         steps, seen = Counter(), {claim_id}
@@ -148,9 +152,7 @@ class Resolver:
             how = "text" if starts else None
         if not starts and anchor.get("subject_key") and mode == "current":
             # Only the value that holds the slot now can be found by its slot.
-            current = [r["id"] for r in self.conn.execute(
-                "SELECT * FROM claims WHERE subject_key = ? AND review_status = 'accepted' AND valid_to IS NULL"
-                " AND superseded_by IS NULL ORDER BY id", (anchor["subject_key"],))]
+            current = [c["id"] for c in core.accepted_current(self.conn, "subject_key = ?", (anchor["subject_key"],))]
             if len(current) == 1:
                 return {"ids": current, "how": "subject_key", "steps": {}}
             return {"ids": [], "reason": "ambiguous" if current else "not_found"}

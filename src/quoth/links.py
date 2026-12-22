@@ -32,7 +32,6 @@ _SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
 # links.status: the link points at exactly one indexed note (`target_path` set), at no
 # note, at several notes, or at a note excluded from the index (its path is not stored).
 RESOLVED, MISSING, AMBIGUOUS, EXCLUDED = "resolved", "missing", "ambiguous", "excluded"
-STATUSES = (RESOLVED, MISSING, AMBIGUOUS, EXCLUDED)
 
 
 @dataclass(frozen=True)

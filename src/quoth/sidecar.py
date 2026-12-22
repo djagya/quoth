@@ -60,12 +60,12 @@ import numpy as np
 
 from . import __version__, paths
 from .ledger import core as ledger
-from .ledger.authored import (StateDbVerifier, approval, find_authored, is_assent, is_undo, message_copies,
-                              message_time, owner_message, owner_messages, previous_authored)
+from .ledger.authored import (StateDbVerifier, approval, find_authored, may_forget, message_copies,
+                              message_time, owner_message, owner_messages, previous_authored, reply_key)
 from .claim_index import ClaimIndex
 from .episodes import MAX_QUERY, _wait_quiet
 from .ledger import compile as core_compile
-from .ledger.compile import CORE_BUDGET, compile_core, core_freshness, publish_core, published_core
+from .ledger.compile import CORE_BUDGET, compile_core, publish_stale, published_core
 from . import history
 from . import recall_defaults as D
 from . import relevance
@@ -78,23 +78,21 @@ MAX_BODY = 64 * 1024
 # Recall budgets, counts and floors live in `recall_defaults`; these names are the sidecar's view.
 PREFETCH_CLAIMS = D.PREFETCH_CLAIMS
 PREFETCH_EVIDENCE = D.PREFETCH_EVIDENCE
-PREFETCH_SNIPPET = D.VAULT_SNIPPET
 EVIDENCE_BUDGET = D.EVIDENCE_BUDGET
 VAULT_POOL = D.VAULT_POOL
 CLAIM_POOL = D.CLAIM_POOL
 REVIEW_ACTIONS = ("queue", "summary", "digest", "card", "assist", "suggest", "apply", "accept", "reject",
-                  "edit", "forget", "undo_auto", "undo", "core_input", "core_pick")
+                  "edit", "forget", "undo", "core_input", "core_pick")
 # Only a scheduled job (Hermes cron: agent_context "cron") picks what fills the core.
 CORE_PICK_CONTEXT = "cron"
 CORE_INPUT_PAGE, MAX_CORE_INPUT_PAGE = 100, ledger.BUCKET_CAP  # a page, and the most ids one core_pick takes
 # A button tap on the owner's review card (the plugin's Telegram handler): `tap:<card>:<n>`. It
 # approves one decision instead of `approval_quote`; only the plugin sends it, never a model tool.
 TAP_RE = re.compile(r"^tap:[0-9a-f]{12}:[0-9]{1,6}$")
-# How the owner's message must approve each decision (`turn_approval` modes): the review grammar
-# ("ok, drop 3 5"), an undo word, or a free quote (plus a short whole reply of this kind).
-APPROVAL_MODES = {"apply": ("review", None), "accept": ("review", None), "reject": ("review", None),
-                  "undo": ("undo", None), "edit": ("free", is_assent), "forget": ("free", None),
-                  "undo_auto": ("free", is_undo)}
+# How the owner's message must approve each decision (`approval` modes): the review grammar
+# ("ok, drop 3 5"), the owner's own "N: text", an undo word, or a free quote.
+APPROVAL_MODES = {"apply": "review", "accept": "review", "reject": "review", "edit": "edit", "undo": "undo",
+                  "forget": "free"}
 # Presort assist (read-only): near-duplicates among pending and accepted claims (bge-m3 cosine)
 # and each claim's top vault hit. One call stays within ASSIST_BUDGET seconds (the plugin's tool
 # timeout is 20 s); claim vectors are kept between calls, so a repeated call finishes the picture.
@@ -242,7 +240,7 @@ def _memory_item(c: dict) -> dict:
         out.update(valid_from=c.get("valid_from"), valid_to=c.get("valid_to"),
                    replaced_by=c.get("superseded_by"), label=f"previously ({history.span(c)})")
     else:
-        out.update(since=(c.get("since") or "")[:10] or None,
+        out.update(since=ledger._day(c.get("since")) or None,
                    reviewed=not (c.get("auto_accepted") and not c.get("reviewed_at")))
     return out
 
@@ -273,15 +271,14 @@ def review_card(conn, *, skip: list[int]) -> dict:
     """The review card's data: the unreviewed memories counted by kind, source and date, and the
     oldest one not in `skip` (passed over on the card) with its quote, or None."""
     waiting = ledger.unreviewed(conn)
-    dates, passed = [(c["valid_from"] or "")[:10] for c in waiting], set(skip)
+    dates, passed = [ledger._day(c["since"]) for c in waiting], set(skip)
     nxt = next((c for c in waiting if c["id"] not in passed), None)
     item = None
     if nxt is not None:
-        since, until = ledger.spans(conn, [nxt["id"]])[nxt["id"]]
-        item = {"id": nxt["id"], "text": nxt["text"], "kind": nxt["kind"], "since": since[:10],
+        item = {"id": nxt["id"], "text": nxt["text"], "kind": nxt["kind"], "since": ledger._day(nxt["since"]),
                 "quote": nxt["evidence_quote"], "source": _source(nxt), "locator": nxt["evidence_locator"]}
         if not nxt["current"]:
-            item.update(until=(until or "")[:10], replaced_by=nxt["superseded_by"])
+            item.update(until=ledger._day(nxt["valid_to"]), replaced_by=nxt["superseded_by"])
     return {"unreviewed": len(waiting), "by_kind": dict(Counter(c["kind"] for c in waiting).most_common()),
             "by_source": dict(Counter(_source(c) for c in waiting).most_common()),
             "dates": [min(dates), max(dates)] if dates else [], "item": item}
@@ -347,16 +344,6 @@ class Quoth:
 
     # -------------------------------------------------------------- helpers
 
-    def _owner_locator(self, session_id: str, quote: str | None, field: str) -> str:
-        if not quote:
-            raise SidecarError(f"{field}_required")
-        if self.state_db is None:
-            raise SidecarError("state_db_unconfigured", 503)
-        locator = find_authored(self.state_db, session_id, quote)
-        if locator is None:
-            raise SidecarError(f"{field}_not_found")
-        return locator
-
     def _note_quote(self, path: str, quote: str) -> dict | None:
         if self.evidence is None or not hasattr(self.evidence, "quote_in_note"):
             return None
@@ -366,18 +353,18 @@ class Quoth:
         except SnapshotUnavailable as exc:
             raise SidecarError("evidence_unavailable", 503) from exc
 
-    def _approval(self, session_id: str, quote: str | None, action: str, n_ids: int) -> str:
-        """Locator of the owner's message approving `action` in this turn (`turn_approval` rules)."""
+    def _approval(self, session_id: str, quote: str | None, action: str, ids: list[int], text: str | None) -> str:
+        """Locator of the owner's message approving `action` in this turn (`approval` rules)."""
         if not quote:
             raise SidecarError("approval_quote_required")
         if self.state_db is None:
             raise SidecarError("state_db_unconfigured", 503)
-        mode, short = APPROVAL_MODES[action]
-        got = approval(self.state_db, session_id, quote, mode, short)
+        got = approval(self.state_db, session_id, quote, APPROVAL_MODES[action])
         if got is None:
             raise SidecarError("approval_quote_not_found")
-        locator, reply = got
-        if reply is not None and not _reply_allows(reply, action, n_ids):
+        locator, message, reply = got
+        if not (may_forget(message, reply, ids[0]) if action == "forget" else
+                reply is None or _reply_allows(reply, action, ids, text)):
             raise SidecarError("approval_not_for_action")
         return locator
 
@@ -424,39 +411,26 @@ class Quoth:
             compiled = compile_core(self.conn, self.core_budget)
         return {"source": "live", "file": None, "text": compiled["text"]}
 
-    def _republish_core(self) -> dict | None:
-        """Publish the core again after a review changed accepted memory; None without `core_dir`.
+    def publish_core(self) -> dict | None:
+        """Publish the core when the published one no longer matches the ledger (`publish_stale`): at startup and
+        after every propose, pick and review decision. None without `core_dir`, or when it still matches.
 
-        Same files and budget as `/v1/core` serves (`publish_core`), under the ledger lock.
-        A failure is reported (`{"error": ...}`), never raised: the review decision stands.
+        Same files and budget as `/v1/core` serves, under the ledger lock.
+        A failure is reported (`{"error": ...}`), never raised: the decision stands.
         """
         if self.core_dir is None:
             return None
         try:
             with self.lock:
-                manifest = publish_core(self.conn, self.core_dir, self.core_budget)
+                manifest = publish_stale(self.conn, self.core_dir, self.core_budget)
+            if manifest is None:
+                return None
             out = {"published": manifest["sha256"], "claims": len(manifest["claim_ids"])}
         except Exception as exc:
-            log.warning("core publish after review failed: %s", type(exc).__name__)
+            log.warning("core publish failed: %s", type(exc).__name__)
             out = {"error": "publish_failed", "reason": type(exc).__name__}
         self.last_core_publish = {"at": ledger._now(), **out}
         return out
-
-    def ensure_core_published(self) -> dict | None:
-        """At startup: publish the core when the published one is missing or stale.
-
-        `/v1/core` serves the published file once one exists, so a core left behind by a change
-        outside a review (an operator's CLI accept, an older release) would otherwise be served
-        until the next review. None without `core_dir`, or when the published core is current.
-        """
-        if self.core_dir is None:
-            return None
-        with self.lock:
-            fresh = core_freshness(self.conn, self.core_dir, self.core_budget)
-        if fresh["status"] == "green":
-            return None
-        log.info("core %s at startup: publishing", fresh["reason"])
-        return self._republish_core()
 
     def prefetch(self, body: dict) -> dict:
         """Accepted claims and vault evidence for one turn, judged before the cut.
@@ -609,9 +583,6 @@ class Quoth:
             served = history.interleave([c for c in pool_claims if claim_gate[c["id"]]["passed"]],
                                         past_values, k_claims, D.HISTORY_PER_CLAIM)
             claims = [c for c in served if not c.get("history_of")]
-        with self.lock:  # a current claim's "since" as shown (`ledger.spans`), read for what is injected only
-            shown = ledger.spans(self.conn, [c["id"] for c in claims])
-        served = [c | {"since": shown[c["id"]][0]} if c["id"] in shown else c for c in served]
         note = _vault_note(status, bool(hits_all[:vault_pool]), bool(hits))
         out = {"text": format_recall(served, hits, note, provenance.get("indexed_at")), "claims": len(served),
                "evidence": len(hits), "evidence_status": status}
@@ -767,7 +738,7 @@ class Quoth:
         if self.claim_index is None:
             return 0
         with self.lock:
-            rows = ledger.accepted_current(self.conn)
+            rows = [(c["id"], c["text"]) for c in ledger.accepted_current(self.conn)]
         return self.claim_index.sync(rows, self.evidence.queries.embedder(self.model))
 
     def assist(self, body: dict) -> dict:
@@ -800,7 +771,7 @@ class Quoth:
         suggested = body.get("suggested")
         with self.lock:
             pending = ledger.pending_current(self.conn)
-            accepted = ledger.accepted_current(self.conn)
+            accepted = [(c["id"], c["text"]) for c in ledger.accepted_current(self.conn)]
             if explicit:
                 page = [(c["id"], c["text"]) for c in (ledger.get(self.conn, i) for i in explicit) if c]
             else:
@@ -989,7 +960,6 @@ class Quoth:
     def propose(self, body: dict) -> dict:
         session_id = _opt_str(body, "session_id") or ""
         quote = _opt_str(body, "quote")
-        agreement = _opt_str(body, "agreement_quote")
         reason = _opt_str(body, "reason")
         cited, note_path = _opt_str(body, "locator"), _opt_str(body, "note_path")
         fields = {"text": _opt_str(body, "text") or "", "kind": _opt_str(body, "kind") or "",
@@ -998,8 +968,6 @@ class Quoth:
                   "supersedes": _opt_int(body, "supersedes"),
                   "confidence": _opt_float(body, "confidence"),
                   "auto": bool(_opt_bool(body, "auto"))}
-        if quote and agreement:
-            raise SidecarError("quote_or_agreement")
         if (cited or note_path) and not quote:
             raise SidecarError("quote_required")
         if cited and note_path:
@@ -1011,15 +979,11 @@ class Quoth:
             # A message of any of the owner's chats (from owner_messages); the ledger verifies it.
             locator, origin = cited, "owner_statement"
         elif quote:
-            locator = self._owner_locator(session_id, quote, "quote")
-            origin = "owner_statement"
-        elif agreement:
-            # The assistant's recommendation or commitment that the owner explicitly agreed to:
-            # the agreeing words are verified and recorded, but the claim stays the assistant's,
-            # pending the owner's review.
-            locator = self._owner_locator(session_id, agreement, "agreement_quote")
-            origin, quote = "assistant_proposal", agreement
-            reason = f"The owner agreed ({locator}): {reason or ''}".rstrip(": ")
+            if self.state_db is None:
+                raise SidecarError("state_db_unconfigured", 503)
+            locator, origin = find_authored(self.state_db, session_id, quote), "owner_statement"
+            if locator is None:
+                raise SidecarError("quote_not_found")
         else:
             locator, origin = None, "assistant_proposal"
         # The source is checked by its field: a note against the snapshot, a message in state.db.
@@ -1049,12 +1013,7 @@ class Quoth:
                "claim": _claim_view(result["claim"]), "closest": result["closest"],
                **({"auto_refused": refused} if refused else {}),
                **({"restated": result["restated"]} if "restated" in result else {})}
-        if result["auto_accepted"] or "restated" in result:
-            # Accepted memory, or a core line's date, changed without a review: publish the core.
-            core = self._republish_core()
-            if core is not None:
-                out["core"] = core
-        return out
+        return self._with_core(out)
 
     def review(self, body: dict) -> dict:
         action = body.get("action")
@@ -1107,7 +1066,7 @@ class Quoth:
             with self.lock:
                 out = core_compile.pick(self.conn, ids, _opt_str(body, "stamp"),
                                         actor=_opt_str(body, "proposer") or "assistant")
-            return self._with_core({"action": action, **out}, bool(out["picked"]))
+            return self._with_core({"action": action, **out})
         if action == "suggest":
             # Presort is non-binding, so the assistant (any context) may record it without approval.
             claim_id = _opt_int(body, "id")
@@ -1139,7 +1098,7 @@ class Quoth:
                 raise SidecarError("bucket_stamp_required")
         elif action != "undo" and (not ids or (len(ids) > MAX_IDS and action != "apply")):
             raise SidecarError("ids_required")
-        if action in ("edit", "forget", "undo_auto") and len(ids) != 1:
+        if action in ("edit", "forget") and len(ids) != 1:
             raise SidecarError("single_id_required")
         if action == "apply" and len(ids) > ledger.BUCKET_CAP:
             raise SidecarError("ids_required")
@@ -1148,25 +1107,23 @@ class Quoth:
         if tap is not None:
             locator, target = _tap_approval(tap, action, ids, _opt_str(body, "undo_of"))
         else:
-            locator = self._approval(session_id, _opt_str(body, "approval_quote"), action, len(ids))
+            locator = self._approval(session_id, _opt_str(body, "approval_quote"), action, ids, text)
         if action == "undo":
-            # Undo what the owner's message right before this "undo" decided, nothing older; a
-            # tap's undo names the earlier tap of the same card.
-            target = target if tap is not None else previous_authored(self.state_db, locator)
-            batches = message_copies(self.state_db, target) if target else []  # a tap is its own copy
+            # Undo what the owner's message right before this "undo" decided, nothing older: one they took back
+            # (Hermes's /undo) counts when it decided something. A tap's undo names the earlier tap of the same card.
+            before = [target] if tap is not None else previous_authored(self.state_db, locator)
             with self.lock:
-                out = ledger.undo_batch(self.conn, *batches, via=locator) if target else None
+                target = next((sent for sent in before if ledger.batch_decisions(self.conn, sent)), None)
+                out = ledger.undo_batch(self.conn, target, via=locator) if target else None
             if out is None:
                 raise SidecarError("nothing_to_undo")
-            # Reverted accepts and reviews, and dropped auto-added claims back in memory, leave
-            # the published core stale: `_with_core` publishes it again.
-            stale = any(r["undone"] != "rejected" or r["review_status"] == "accepted" for r in out["results"])
-            reply = {"action": action, "approval_locator": locator, **out, "core_stale": stale}
-            return self._with_core(reply, stale)
+            return self._with_core({"action": action, "approval_locator": locator, **out})
         note = f"approved via {locator}" + (f": {note_extra}" if note_extra else "")
-        copies = message_copies(self.state_db, locator)  # the approval and the cap span every copy of the message
+        # A message approves what was recorded by the second it was sent (Telegram's times have no fraction); a
+        # tap names its memory itself.
+        sent = None if tap is not None else (message_time(self.state_db, locator) or "")[:19]
         with self.lock:
-            used = ledger.batch_used(self.conn, *copies)
+            used = ledger.batch_used(self.conn, locator)
             if used["undone"]:
                 raise SidecarError("approval_spent")  # what was undone is not re-applied on the same words
             if tap is not None and used["decisions"]:
@@ -1177,16 +1134,9 @@ class Quoth:
                     raise SidecarError("bucket_changed")
                 if len(ids) > ledger.BUCKET_CAP:
                     raise SidecarError("bucket_too_large")
-            # A drop also rejects its family's restored copies: they count against the cap too.
-            if action == "reject":
-                dropping = ids
-            elif action == "apply":
-                dropping = [cid for cid in ids if (ledger.current_suggestion(self.conn, cid) or {})
-                            .get("action") in ledger.JUNK_BUCKETS]
-            else:
-                dropping = []
-            family = ledger.family_rejects(self.conn, dropping) - set(ids)
-            if used["decisions"] + len(ids) + len(family) > ledger.BUCKET_CAP:
+            if sent is not None and ledger.last_recorded(self.conn, ids, suggestions=action == "apply")[:19] > sent:
+                raise SidecarError("recorded_after_approval")  # the owner has not seen it: nothing is applied
+            if used["decisions"] + len(ids) > ledger.BUCKET_CAP:
                 raise SidecarError("approval_cap_reached")
             if action == "apply":
                 applied = ledger.apply_suggestions(self.conn, ids, note=note, batch=locator)
@@ -1196,7 +1146,7 @@ class Quoth:
                    "errors": [r for r in applied if "error" in r]}
             if bucket is not None:
                 out["bucket"] = bucket
-            return self._with_core(out, any(r["review_status"] == "accepted" for r in out["results"]))
+            return self._with_core(out)
         results, errors = [], []
         for claim_id in ids:
             try:
@@ -1210,23 +1160,18 @@ class Quoth:
                     elif action == "edit":
                         out = ledger.edit(self.conn, claim_id, text=text, kind=kind, note=note,
                                           batch=locator)
-                    elif action == "forget":
+                    else:
                         out = ledger.forget(self.conn, claim_id, reason=forget_reason or note,
                                             batch=locator)
-                    else:
-                        out = ledger.undo_auto_accept(self.conn, claim_id, batch=locator)
                 results.append(_claim_view(out) | ({"family": out["family"]} if "family" in out else {}))
             except ledger.LedgerRejected as exc:
                 errors.append({"id": claim_id, "error": exc.code})
         out = {"action": action, "approval_locator": locator, "results": results, "errors": errors}
-        # Accept, edit, forget and undo_auto change accepted memory; a reject only when it drops
-        # an auto-added claim (which may bring back the value it replaced).
-        return self._with_core(out, bool(results) and (action != "reject"
-                                                       or any(r["auto_accepted"] for r in results)))
+        return self._with_core(out)
 
-    def _with_core(self, reply: dict, changed: bool) -> dict:
-        """The review reply, plus `core` (the republished core or its error) when memory changed."""
-        core = self._republish_core() if changed else None
+    def _with_core(self, reply: dict) -> dict:
+        """The reply, plus `core` (the republished core or its error) when it changed."""
+        core = self.publish_core()
         return reply | {"core": core} if core is not None else reply
 
     def evidence_bundle(self, body: dict) -> dict:
@@ -1305,9 +1250,7 @@ class Quoth:
         with self.lock:
             views = ledger.servable(self.conn, [cid for cid, _ in dense]) if dense else []
             found = [c for c, _, _ in _claim_candidates(views, lexical, set(scores), {c["id"] for c in lexical})]
-            found = found[:PREFETCH_CLAIMS]
-            shown = ledger.spans(self.conn, [c["id"] for c in found])
-        return [c | {"since": shown[c["id"]][0]} if c["id"] in shown else c for c in found]
+        return found[:PREFETCH_CLAIMS]
 
     def memory_history(self, current: list[dict]) -> dict:
         """`evidence_bundle(include_history=true)`: the past values of the `memories` found, each
@@ -1599,16 +1542,16 @@ def _timed(fn, *args, **kwargs):
     return fn(*args, **kwargs), _ms(t0)
 
 
-def _reply_allows(reply: dict, action: str, n_ids: int) -> bool:
+def _reply_allows(reply: dict, action: str, ids: list[int], text: str | None) -> bool:
     """Whether the owner's review-grammar reply covers this decision: an assent approves apply and
-    accept, "drop N…" rejects at most that many, "N: text" edits that many."""
+    accept, "drop N…" rejects at most that many, "N: text" edits one memory to that text ("#N: text"
+    the memory N)."""
     if action in ("apply", "accept"):
         return reply["assent"]
     if action == "reject":
-        return bool(reply["drop"]) and n_ids <= len(reply["drop"])
-    if action == "edit":
-        return n_ids <= len(reply["edits"]) if reply["edits"] else reply["assent"] and not reply["drop"]
-    return not (reply["edits"] or reply["drop"])  # forget, undo_auto: not by a review reply
+        return bool(reply["drop"]) and len(ids) <= len(reply["drop"])
+    return any(reply_key(words) == reply_key(text or "") for n, words in reply["edits"].items()
+               if isinstance(n, int) or n == f"#{ids[0]}")
 
 
 def _clusters(ids, sims, known: dict, status: dict, min_score: float) -> list[dict]:
@@ -1811,7 +1754,7 @@ def render_view(app: "Quoth", raw: str) -> str:
         if c is None:
             return "No such memory."
         lines = [_line(c), f"origin: {c['origin']}" + (" (quote verified)" if c["quote_verified"] else ""),
-                 f"recorded {c['recorded_at'][:10]}" + (f", valid to {c['valid_to'][:10]}" if c["valid_to"] else "")]
+                 f"recorded {ledger._day(c['recorded_at'])}" + (f", valid to {ledger._day(c['valid_to'])}" if c["valid_to"] else "")]
         for label, key in (("reason", "reason"), ("evidence", "evidence_locator"), ("replaces", "supersedes"),
                            ("replaced by", "superseded_by"), ("review note", "review_note")):
             if c.get(key):
@@ -1822,7 +1765,7 @@ def render_view(app: "Quoth", raw: str) -> str:
                          + (f", in notes: {tip['evidence_locator']}" if tip["evidence_locator"] else ""))
             if tip["rewrite"]:
                 lines.append(f"suggested text: {tip['rewrite']}")
-        lines.append("history: " + "; ".join(f"{e['at'][:10]} {e['action']} by {e['actor']}" for e in events))
+        lines.append("history: " + "; ".join(f"{ledger._day(e['at'])} {e['action']} by {e['actor']}" for e in events))
         return "\n".join(lines)
     if cmd == "find" and arg:
         with app.lock:
@@ -1901,7 +1844,7 @@ def format_recall(claims: list[dict], hits: list[dict], vault_note: str | None =
                 lines.append(f"  - #{c['id']} previously ({history.span(c)}; replaced by #{c['superseded_by']},"
                              f" not current): {c['text']}{tag}")
             else:
-                since = f" ({ledger.dated(c['since'], c['authority'])})" if c.get("since") else ""
+                since = f" ({ledger.dated(c['since'], c['origin'])})" if c.get("since") else ""
                 lines.append(f"- #{c['id']} {c['kind']}{since}: {c['text']}{tag}")
     if hits:
         label = indexed_label(indexed_at)
@@ -1947,12 +1890,8 @@ def format_episodes(hits: list[dict], header: str = EPISODES_HEADER) -> list[str
         text = " ".join(str(h["text"]).split())
         if len(text) > EPISODE_SNIPPET:
             text = text[:EPISODE_SNIPPET - 1].rstrip() + "…"
-        lines.append(f"- {h['locator']} ({h['timestamp'][:10]}): {text}")
+        lines.append(f"- {h['locator']} ({ledger._day(h['timestamp'])}): {text}")
     return lines
-
-
-def add_episodes(text: str, hits: list[dict]) -> str:
-    return add_section(text, format_episodes(hits))
 
 
 def add_section(text: str, body: list[str]) -> str:
@@ -2291,7 +2230,7 @@ def main(argv=None) -> int:
     # A container stop or `s6-svc -d` sends SIGTERM: end it like Ctrl-C so the cleanup below runs.
     signal.signal(signal.SIGTERM, signal.default_int_handler)
     try:
-        app.ensure_core_published()
+        app.publish_core()
         server = SidecarServer(args.socket or default_socket(), app, mode=int(args.mode, 8))
         # The reranker loads in the background after bge-m3's warmup (two large loads at once
         # would compete for the CPU quota); turns keep the cosine gate until it is ready.

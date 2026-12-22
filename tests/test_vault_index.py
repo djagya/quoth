@@ -11,7 +11,7 @@ from quoth.freshness import status
 from quoth.ingest import ingest_vault
 from quoth.links import Resolver, extract_links
 from quoth.refresh import refresh, sha, snapshot
-from quoth.scopes import SCOPES, explicit_scopes, load_config, recall_tier
+from quoth.scopes import SCOPES, explicit_scopes, load_config
 from quoth.vault import IgnoreRules, frontmatter_excluded, ignore_rules_sha256
 
 from test_refresh import FakeEmbedder
@@ -70,10 +70,7 @@ def test_frontmatter_exclude():
 
 # --------------------------------------------------------------------------- recall tiers
 
-def test_recall_tier_helpers():
-    assert recall_tier("general") == "auto" and recall_tier("work") == "auto"
-    assert recall_tier("private") == "explicit"
-    assert recall_tier("not-declared") == "auto"
+def test_explicit_scopes():
     assert explicit_scopes() == frozenset({"private"})
     assert set(SCOPES) == {"general", "work", "private"} == set(load_config().scopes)
 

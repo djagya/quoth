@@ -1,14 +1,5 @@
-"""Synthetic source-diversity counterexamples and the candidate search envelope."""
-from unittest.mock import patch
-
-import pytest
-
-from quoth.embed.backends import get_embedder
-from quoth.embed.store import embed_chunks
-from quoth.evidence import ANSWER_USE, evidence_bundle
-from quoth.ingest import ingest_vault
-from quoth.ranking import diversify, diverse_topk
-from quoth.search import search
+"""Synthetic source-diversity counterexamples."""
+from quoth.ranking import diversify
 
 
 def test_diversity_preserves_order_and_backfills():
@@ -25,33 +16,3 @@ def test_diversity_can_lose_decisive_third_excerpt():
     chosen = diversify(ranked, {1: 'lease', 2: 'lease', 3: 'lease', 4: 'other'}, 3)
     assert 3 not in {cid for cid, _ in chosen}  # decisive appendix correction
     assert 3 in {cid for cid, _ in ranked[:3]}
-
-
-def test_candidate_real_search_envelope_preserves_bounds(conn, vault):
-    ingest_vault(conn, vault)
-    embedder = get_embedder('hash-ngram')
-    embed_chunks(conn, embedder)
-    before = conn.total_changes
-    with patch('quoth.dense.dense_topk', diverse_topk):
-        hits = search(conn, 'tomatoes basil', k=10, retriever='dense', model='hash-ngram',
-                      embedder=embedder)
-    bundle = evidence_bundle(hits)
-    assert bundle['answer_use'] == ANSWER_USE
-    assert sum(len(h['text']) for h in bundle['hits']) <= 18000
-    for h, out in zip(hits, bundle['hits'], strict=True):
-        assert out['text'] == h['snippet'][:1800]
-        assert out['locator'] == f"{h['path']}:{h['line_start']}-{h['line_end']}"
-    assert hits[0]['path'] == 'PROJECTS/Garden.md'
-    assert conn.total_changes == before
-    assert diverse_topk(conn, '', (), 10, 'hash-ngram', embedder) == []
-    assert diverse_topk(conn, 'x', (), 0, 'hash-ngram', embedder) == []
-
-
-def test_candidate_does_not_fallback_from_failed_model(conn, vault):
-    ingest_vault(conn, vault)
-    embed_chunks(conn, get_embedder('hash-ngram'))
-    class Broken:
-        def embed_query(self, text):
-            raise RuntimeError('model unavailable')
-    with pytest.raises(RuntimeError, match='model unavailable'):
-        diverse_topk(conn, 'basil', (), 10, 'hash-ngram', Broken())

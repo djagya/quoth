@@ -1,7 +1,7 @@
 ---
 name: memory-review
 description: "Use when the owner asks to review memory, or answers a memory-review nudge: presort the Quoth queue yourself, then walk the owner through it topic by topic in short numbered rounds and apply exactly what they answer."
-version: 3.11.0
+version: 3.14.0
 author: quoth
 ---
 
@@ -107,23 +107,40 @@ The owner's reply grammar, applied exactly. Their bare numbers are item numbers 
 map each to its `id` from the same digest. A number with a `#` (`#12`) is never an
 item number: it is the memory id 12 (section 4c). The sidecar checks the reply
 against this grammar: an assent ("ok", "yes", "да", "👍", "yes please",
-"да, давай", "go ahead", "ok all"), optionally
-", drop <numbers>", then any "N: text" edits (one per line, or after ";").
-A reply with "not", "no", "нет", "не", "отмена" or similar outside an edit's
-text approves nothing, and each part approves only its own decision: the
-assent applies and accepts, "drop N" rejects those, "N: text" edits. When a
-call fails with `approval_quote_not_found` or `approval_not_for_action`
-("ok but not 3", "drop 2" for an apply), apply nothing and ask them to say
-it in the grammar.
+"да, всё верно", "go ahead", "ok all"), optionally
+", drop <numbers>" ("да, но удали 2" too), then any "N: text" edits (one per
+line, or after ";", "," or a full stop). A reply with "not", "no", "нет", "не", "отмена" or similar
+outside an edit's text approves nothing (only "no, 3: new text" still edits 3),
+and each part approves only its own decision: the
+assent applies and accepts, "drop N" rejects those, "N: text" edits one memory to
+exactly that text. "ok, but 3: …" is an assent and an edit; with any other words
+before it ("update 3: …", "ok, except 3: …") only the edit stands.
+
+The sidecar proves whose words they are and which item they name. **You judge what
+they mean**: call `edit` only when the words after "N:" are a fact about the owner
+("3: не курю"). When they are a remark about the item ("3: not relevant",
+"3: не надо", a question, "3: …, the rest is ok"), don't call `edit`: leave the item
+pending and ask. With an "ok" beside such a remark, apply the rest without that item;
+when the words also hold back other items ("3: tea, leave 4"), leave those out too.
+"#12: forget this one" is a forget, not an edit.
+
+When a call fails with `approval_quote_not_found` ("ok but not 3", "3: no"), the whole
+reply is refused: apply nothing and ask them to say it in the grammar.
+`approval_not_for_action` ("drop 2" for an apply) refuses that decision only: when
+the assent is refused beside a readable edit ("ok, except 3: Lives in Vienna"), make
+the edit and ask about the rest. `recorded_after_approval`: the memory, or its suggestion, was
+recorded after their message, so they have not seen it: nothing was applied; show
+it and wait for a new reply. Never propose or re-suggest something and decide it on
+the same message.
 
 | The owner says | You do (`approval_quote` = their whole reply, verbatim) |
 |---|---|
 | "ok" | `action=apply ids=[ids of every item shown except "your call"]` |
 | "ok, drop 3 5" | first `action=apply` for the rest, then `action=reject ids=[ids of 3 and 5]` (apply first, so a copy of 3 or 5 is confirmed and drops with it) |
-| "3: new text" | `action=edit id=<id of 3> text=<new text> kind=<item kind>`; combine with ok/drop as said |
+| "3: new text" | `action=edit id=<id of 3> text=<new text, as they wrote it> kind=<item kind>`; combine with ok/drop as said (never apply item 3 too) |
 | "skip" | nothing; from now on pass `action=digest topic=<next topic in topics you have not skipped>` |
 | "stop" | nothing; say what remains |
-| "undo" (or "отмени", "верни") | `action=undo`: reverts what their message right before it decided |
+| "undo" (or "отмени", "верни", with or without "please") | `action=undo`: reverts what their message right before it decided |
 
 Several calls for one reply share that reply as `approval_quote`, so one
 "undo" reverts them all. Items with "your call" stay pending under "ok";
@@ -133,7 +150,8 @@ items than one message continues with `action=digest topic=<same>` until it
 is empty.
 
 After each reply, report one line: "Done: 7 remembered, 2 dropped, 1
-edited. 41 left (about 5 rounds)." List refused ids with their error.
+edited. 41 left (about 5 rounds)." Repeat each edited line as it now reads (from
+the result). List refused ids with their error.
 A dropped memory takes its confirmed copies with it: each reject result
 carries `family` (`ids` = its confirmed copies). When `family.ids` is not
 empty, say so: "Dropped #X and its N confirmed copies." Then send the next
@@ -145,8 +163,9 @@ Memories quoted from the owner's own words may have been added at once
 (`auto`); they are recalled already, and enter the core when the nightly
 pick chooses them (marked `[unreviewed]`). Before the first nightly pick (and where no
 nightly job runs), the core holds the reviewed memories. After it, only reviewed
-corrections always go in; the nightly pick chooses the rest, and a reviewed edit of a
-picked memory keeps its place. A `consent` memory never enters the core.
+corrections always go in; the nightly pick chooses the rest, and when a picked memory
+is edited, replaced or dropped, the reviewed one its subject has now takes its
+place. A `consent` memory never enters the core.
 When `digest` shows `unreviewed` N > 0, offer them after the topic rounds
 (or when the owner asks): "N memories were added without review. Go through
 them? (ok / skip)". Where the chat has buttons, also say that `/quoth review`
@@ -178,20 +197,20 @@ time, review round or not, with the owner's message as `approval_quote`:
 | "forget #12" | `action=forget id=12 reason=<their words, or "owner asked">`; then say what was forgotten (read it back from the result) |
 | "#12: new text" | `action=edit id=12 text=<new text>`; then say how the line now reads (from the result) |
 
-If the call refuses (no such id, not current), say so and change nothing. Inside a round
+If the call refuses (no such id, not current), say so and change nothing. A message that
+names memories by `#N` forgets only those. Inside a round
 the same message still means memory 12, not item 12; "forget 12" without `#`
 means item 12 of the round. Do not ask which is meant for a `#`.
 
 ## 5. After the review
 
 The sidecar republishes the core block itself after every decision that
-changes accepted memory (accept, edit, forget, an apply that accepts, an
-undo of accepts): the result carries `core` (`published`, `claims`). Tell
-the owner that new sessions read the updated core. Only when a result
-reports `core.error`, republish with the quoth install's command:
+changes it: the result then carries `core` (`published`, `claims`). Tell
+the owner that new sessions read the updated core. No `core` in a result
+means the core did not change. Only when a result reports `core.error`,
+republish with the quoth install's command:
 `quoth ledger compile-core --publish "$QUOTH_HOME/core"`
-(the ledger defaults to `$QUOTH_HOME/ledger.db`). Without `core` in the
-result, nothing is published and the core is compiled live.
+(the ledger defaults to `$QUOTH_HOME/ledger.db`).
 
 `/quoth queue` in chat shows the same digest read-only; `/quoth queue
 <topic>` lists one group; `/quoth item N` shows one memory in detail.
@@ -200,10 +219,11 @@ result, nothing is published and the core is compiled live.
 
 - `approval_quote` is the owner's reply in this turn, copied verbatim and
   whole: never paraphrased, never an older message, never your words. It
-  must be their newest message, with nothing after it but your tool calls. Apply,
-  accept and reject need the whole reply in the grammar above; undo needs
-  an undo word alone. Edit text and `forget` may quote the owner's own words
-  (8 or more characters); `forget` never takes a bare "ok".
+  must be their newest message, with nothing after it but your tool calls (when it
+  reached you joined to an earlier one you never answered, that last part alone). Apply,
+  accept and reject need the whole reply in the grammar above; edit needs the
+  owner's own "3: text" or "#12: text"; undo needs an undo word alone. `forget`
+  may quote the owner's own words (8 to 500 characters), never a bare "ok".
 - Accepted claims are short, third-person facts about the owner that will
   still be true next month. One-off events, task status and what their
   notes already say are not memory.

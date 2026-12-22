@@ -43,7 +43,9 @@ def state_db(tmp_path):
             parent_session_id TEXT, profile_name TEXT, user_id TEXT);
         CREATE TABLE messages (id INTEGER PRIMARY KEY, session_id TEXT NOT NULL, role TEXT NOT NULL,
             active INTEGER NOT NULL, timestamp REAL NOT NULL, content TEXT, display_kind TEXT,
-            platform_message_id TEXT, compacted INTEGER NOT NULL DEFAULT 0);
+            platform_message_id TEXT, compacted INTEGER NOT NULL DEFAULT 0, message_uid TEXT, absorbed_message_uids TEXT);
+        CREATE TRIGGER messages_message_uid_insert AFTER INSERT ON messages WHEN new.message_uid IS NULL
+        BEGIN UPDATE messages SET message_uid = lower(hex(randomblob(16))) WHERE id = new.id; END;
     """)
     db.executemany("INSERT INTO sessions(id, source) VALUES (?, ?)", [("tg1", "telegram"), ("tg2", "telegram")])
     db.executemany(
@@ -52,7 +54,8 @@ def state_db(tmp_path):
             (2, "tg1", "assistant", 1, 2.0, "Noted. Please accept 1 and 2 for you?"),
             (3, "tg1", "user", 1, 3.0, "yes, accept the Quendorf one and reject the tea one"),
             (4, "tg2", "user", 1, 4.0, "I prefer green tea in the morning."),
-            (5, "tg1", "user", 1, 5.0, "ok, drop 2"),  # a review reply: the turn's approving message
+            # A review reply: the turn's approving message, sent after every claim a test records.
+            (5, "tg1", "user", 1, time.time() + 60, "ok, drop 2"),
         ])
     db.commit()
     db.close()
@@ -564,26 +567,6 @@ def test_memory_command_views(provider, served, monkeypatch):
     assert memory("") == "Quoth sidecar is not reachable right now."
 
 
-def test_agreed_commitment_is_assistants_pending_proposal(provider, served):
-    app, _ = served
-    out = _call(provider, "propose_claim", text="The assistant reviews the memory queue every Sunday.",
-                kind="project_state", reason="The owner agreed to the weekly review", confidence=0.99,
-                agreement_quote="accept the Quendorf one")
-    assert out["decision"] == "add" and not out["auto_accepted"]
-    claim = out["claim"]
-    assert claim["authority"] == "assistant" and claim["review_status"] == "pending"
-    with app.lock:
-        row = core.get(app.conn, claim["id"])
-    assert row["origin"] == "assistant_proposal" and row["evidence_locator"] == "hermes:tg1:3"
-    assert row["reason"].startswith("The owner agreed (hermes:tg1:3)")
-    # Agreement must be the owner's own words in this chat, and it is one or the other.
-    assert _call(provider, "propose_claim", text="x y z", kind="pointer", reason="r",
-                 agreement_quote="words the owner never wrote")["error"] == "agreement_quote_not_found"
-    assert _call(provider, "propose_claim", text="x y z", kind="pointer", reason="r",
-                 quote="moved to Quendorf", agreement_quote="accept the Quendorf one")["error"] == \
-        "quote_or_agreement"
-
-
 def test_prefetch_log_records_turns_and_tool_calls_without_text(provider, served, tmp_path):
     from quoth.evals.online import online
     from quoth.prefetch_log import PrefetchLog, session_hash
@@ -647,8 +630,7 @@ def test_tool_schemas_speak_of_the_owner_and_bound_their_inputs(monkeypatch):
     assert "Telegram" not in text and "the owner" in text
     propose = plugin.PROPOSE_SCHEMA["parameters"]["properties"]
     assert propose["text"]["maxLength"] == core.MAX_CLAIM_CHARS
-    for field in ("quote", "agreement_quote"):
-        assert (propose[field]["minLength"], propose[field]["maxLength"]) == (8, 500)
+    assert (propose["quote"]["minLength"], propose["quote"]["maxLength"]) == (8, 500)
     review = plugin.REVIEW_SCHEMA["parameters"]["properties"]
     assert review["evidence_locator"]["maxLength"] == core.MAX_LOCATOR_CHARS
     assert review["text"]["maxLength"] == core.MAX_CLAIM_CHARS
@@ -1276,7 +1258,7 @@ def test_review_claims_offers_only_the_actions_of_its_context(monkeypatch):
 
     read = ["queue", "summary", "digest", "assist", "suggest"]
     primary, text = actions("primary")
-    assert primary == read + ["apply", "accept", "reject", "edit", "forget", "undo_auto", "undo"]
+    assert primary == read + ["apply", "accept", "reject", "edit", "forget", "undo"]
     assert "approval_quote" in text and "core_pick" not in text
     cron, text = actions("cron")
     assert cron == read + ["core_input", "core_pick"] and "approval_quote" not in text

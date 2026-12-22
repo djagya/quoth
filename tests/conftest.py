@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import sys
 import textwrap
+import time
 from pathlib import Path
 
 import pytest
@@ -16,8 +17,22 @@ os.environ["PYTHONPATH"] = os.pathsep.join(
     [str(ROOT / "src"), str(ROOT)] + [p for p in os.environ.get("PYTHONPATH", "").split(os.pathsep)
                                       if p and p not in (str(ROOT / "src"), str(ROOT))])
 os.environ["PATH"] = os.pathsep.join([str(Path(sys.executable).parent), os.environ.get("PATH", "")])
+os.environ["TZ"] = "UTC"  # days are shown in the server's zone: one zone, whatever machine runs the suite
+time.tzset()
 
 from quoth.db import open_db  # noqa: E402
+
+
+@pytest.fixture
+def zone(monkeypatch):
+    """Sets the server's time zone for one test."""
+    def pin(name):
+        monkeypatch.setenv("TZ", name)
+        time.tzset()
+    yield pin
+    monkeypatch.undo()
+    time.tzset()
+
 
 NOTES = {
     "Vault Conventions.md": """\
@@ -90,7 +105,7 @@ MERGED_DELIMITER = "[END OF PRIOR CONTEXT — COMPACTION SUMMARY BELOW]"
 def hermes_compact(state_db: Path, message_id: int, layout: str = "summary") -> int:
     """Hermes compacts while message `message_id` is the live turn (hermes_state_messages.py): it hides that row
     (active = 0, compacted = 0) and inserts a carrier row holding the summary and the message, with the message's
-    timestamp. `layout`: "summary" (the summary, its end marker, the turn) or "merged" (the turn, the delimiter,
+    timestamp and its `message_uid`, where the fixture has one. `layout`: "summary" (the summary, its end marker, the turn) or "merged" (the turn, the delimiter,
     the summary, its end marker). Returns the carrier's id."""
     import sqlite3
     db = sqlite3.connect(state_db)
@@ -103,6 +118,9 @@ def hermes_compact(state_db: Path, message_id: int, layout: str = "summary") -> 
     carrier_id = db.execute("SELECT max(id) FROM messages").fetchone()[0] + 1
     db.execute("INSERT INTO messages(id, session_id, role, active, compacted, timestamp, content)"
                " VALUES (?, ?, 'user', 1, 0, ?, ?)", (carrier_id, session, ts, carrier))
+    if "message_uid" in {r[1] for r in db.execute("PRAGMA table_info(messages)")}:
+        db.execute("UPDATE messages SET message_uid = (SELECT message_uid FROM messages WHERE id = ?) WHERE id = ?",
+                   (message_id, carrier_id))
     db.commit()
     db.close()
     return carrier_id

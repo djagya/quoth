@@ -9,9 +9,6 @@ import json
 import re
 from datetime import date
 
-from .evidence import evidence_bundle
-from .search import RRF_K, dense_rows, search
-
 _FN = re.compile(r"^(\d{4}-\d{2}-\d{2})")
 _DATE_CACHE: dict = {}
 
@@ -79,23 +76,3 @@ def date_index(conn) -> DateIndex:
 
 def drop_cache(conn) -> None:
     _DATE_CACHE.pop(conn, None)
-
-
-def build_evidence(conn, query, k=10, model="bge-m3", embedder=None, *,
-                   ranked=None, dates=None) -> dict:
-    """Shared MCP/eval route: unchanged dense top-k, plus per-hit date metadata.
-
-    `ranked` ([(chunk_id, cosine)] best-first, exactly dense.dense_topk's output for
-    this query/k) and `dates` (date_index(conn)) let the read-only server reuse its
-    snapshot caches; omitted, both are computed here as before.
-    """
-    if ranked is None:
-        hits = search(conn, query, k=k, retriever="dense", model=model, embedder=embedder)
-    elif k <= 0:
-        hits = []
-    else:
-        # Same rows and scores as search._search's dense branch.
-        rows = dense_rows(conn, query, k, model, embedder, ranked=ranked)
-        hits = [{**r, "score": round(1 / (RRF_K + rank), 6), "retriever": "dense"}
-                for rank, r in enumerate(rows, 1)]
-    return evidence_bundle((date_index(conn) if dates is None else dates).annotate(hits), k=k)

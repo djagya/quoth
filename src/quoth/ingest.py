@@ -35,16 +35,6 @@ class IngestStats:
         }
 
 
-def iter_vault_notes(vault: Path):
-    """Yield (rel_posix_path, abs_path) for every note no path rule excludes.
-
-    Frontmatter (`quoth: exclude`) is checked by the reader, which has the bytes."""
-    rules = IgnoreRules.load(vault)
-    for entry in walk(vault, rules):
-        if not entry.excluded:
-            yield entry.rel, entry.path
-
-
 def read_note(path: Path) -> tuple[bytes, os.stat_result]:
     """The note's bytes and the stat of the very file they were read from."""
     with open(path, "rb") as f:

@@ -45,20 +45,23 @@ Without either, it is the time the claim was proposed (`recorded_at`). It is sto
 `recorded_at` (when memory recorded it) and `evidence_locator`, and an edit keeps it. Recall and the
 core show a date given as a day, or an earlier day the owner's words restated it
 to ("The same fact again"), as "since 2026-12-09" (when the fact began). A date with a time of day
-(a message's send time, or when the claim was proposed) reads "said on 2026-12-09": no date was stated or
-restated, so it is the day the words were said. A claim in words the owner never said
-(`assistant_proposal`, `imported`) reads "noted on 2026-12-09" instead. The review card and
-`digest bucket=unreviewed` give the bare date ("since 2026-12-09" on the card) either way. Earlier releases dated a claim by its acceptance; opening
-such a ledger dates those claims once by when they were proposed (an edit by its original),
-files the values of each instant in the order they stood (the current one last, in `day_place`, a
-column migration 5 adds), then settles each subject it touched by those dates (only
-`valid_from`, `day_place` and the current and past values change); SQLite's `user_version` marks
-that it ran. The upgrade is one way: back up the ledger first, because 0.19 does not open it again.
-Every upgrade is one way (an older release never opens a ledger a newer one migrated, and there is
+(a message's send time, or when the claim was proposed) reads "said on 2026-12-09" for the owner's chat words
+(`owner_statement`), the day they were said, and "noted on 2026-12-09" for anything else (an undated note, the
+assistant's own words, an import). A day shown is the day in the server's time zone: a message sent at 00:30 shows
+the day it was sent, and a date given as a day is that day everywhere. The review card and
+`digest bucket=unreviewed` give the bare date ("since 2026-12-09" on the card) either way.
+
+**Upgrades.** Every upgrade is one way (an older release never opens a ledger a newer one migrated, and there is
 no rollback): back up `ledger.db` before each deploy, with SQLite's backup API (`sqlite3 ledger.db
-".backup ledger-<date>.db"`) or a file copy while quoth is stopped.
-Joined subjects keep one current value: that settle can retire values 0.19 kept current side by
-side where links join them.
+".backup ledger-<date>.db"`) or a file copy while quoth is stopped. Migration 7 clears the ends and successors
+earlier releases stored on accepted claims (an end the owner made by forgetting stays): the upgraded ledger has the
+same current values, and its past values show the ends their subject gives them (below). It also drops
+`superseded_at`, so a sidecar of an earlier release still running on the file serves past values as current and fails
+when it stores an end: stop it before the new release opens the ledger. A read-only reader refuses a ledger not upgraded yet ("ledger is older than
+this code"); the new sidecar upgrades it when it starts (`quoth ledger health` does too, when no sidecar runs). A ledger 0.19 left is also
+dated once: its claims by when they were proposed instead of accepted (an edit by its original), and the values of
+each instant filed in the order they stood, the current one last (`day_place`). SQLite's `user_version` marks that
+it ran. Subjects that links join keep one current value, so that can end values 0.19 kept current side by side.
 
 A claim belongs to a **subject**: the claims sharing its `subject_key`, plus any linked by
 `supersedes` (an explicit replacement joins its target's subject, and keeps its own
@@ -66,18 +69,20 @@ A claim belongs to a **subject**: the claims sharing its `subject_key`, plus any
 its subject). Only claims that stand join subjects together: accepted ones the owner has not
 forgotten, and a pending claim the owner's accepted edit rewords. A pending claim's link waits
 for the owner, and a dropped, expired or forgotten claim joins nothing, so removing a
-replacement that linked two subjects leaves each settled on its own. A subject's current value and past values follow from one source, its accepted
-claims ordered by `valid_from` (a date is its midnight, UTC: "2026-12-09" comes before
+replacement that linked two subjects leaves each on its own. A subject's current value and past values are read from
+one source each time they are shown and never stored (`ledger.core.timeline`): its accepted claims ordered by `valid_from` (a date is its midnight, UTC: "2026-12-09" comes before
 "2026-12-09T14:32", and two values dated "2026-12-09" are one instant, a tie), then by their place
-among that instant's values, and are rewritten from it after every change (accept, drop, edit, undo):
+among that instant's values:
 
-- the newest value is current; each older one is a past value whose `valid_to` is the start of
-  the next value dated at or after it and whose `superseded_by` is the next value's first wording;
+- the newest value is current; each older one is a past value that ended where the first of the values after it is
+  shown to start, never before its own start, and was replaced by the next one. Every reader gets these as the
+  claim's `valid_to` and `superseded_by`; the stored columns hold only the end of a claim the owner forgot and
+  the claim that expired a pending one;
 - an owner's edit rewords a value: the old wording is not a value of its own;
 - a value that a standing value (accepted, not forgotten) names in `supersedes` (any wording of it) is
   placed just before it when that one is placed at or before the named value's date: a correction
-  ("I moved to Berlin in March", dated before a value 0.19 left) replaces what it names, and ends it
-  when the correction was made (never before the value began). A correction dated after what it names
+  ("I moved to Berlin in March", dated before the value it names) replaces what it names, which then never held: it
+  is shown ending the day it began. A correction dated after what it names
   places nothing: both sort by date, so a backfilled value dated between them lands between them
   (0.19 linked each value of a key to the one before it). An older date with no link is history. A
   correction dated before what it names is never added unreviewed (`dated_before_named`): the owner
@@ -105,7 +110,7 @@ only when it names the first in `supersedes`; otherwise it waits for review (bel
 ### The same fact again
 
 `propose` looks a proposal up once, among all claims with the same words (case, whitespace and
-final punctuation folded) or a quote that overlaps its quote (every word of the shorter quote, or five
+final punctuation folded) or a quote that overlaps its quote (every word of the shorter quote when it has at least four, or five
 words in a row that make up 60% of the shorter quote's words, or eight words in a row; case and punctuation
 folded; any source), whatever their status:
 
@@ -118,7 +123,7 @@ folded; any source), whatever their status:
   backfilled morning page saying again what a later chat said): still `noop_duplicate`, and the
   claim's dates, its review status and which value is current stay exactly as they were. One
   `restated` event on the claim records the earlier date, the proposal's `evidence_locator` and its
-  origin; the reply carries `restated` (that date), and the sidecar publishes the core again. It takes what an auto-add takes: an
+  origin; the reply carries `restated` (that date), and the core shows it. It takes what an auto-add takes: an
   `owner_statement`, or an `owner_note` whose quote was verified, and words, a quote and a source with
   no history but live values (below). Anything else (an inference, an import, an unverified note, a
   note of the explicit recall tier in the sidecar, the same or a later date, words the owner dropped
@@ -129,10 +134,10 @@ folded; any source), whatever their status:
   value **since** the earliest of its own date and the dates it was restated to (through the owner's
   edits) that no other value of its subject reaches: none dated before it, or of its instant and
   filed under it, starts at or after that date. A past value is shown until the next value is shown
-  to start, when that is before its stored end. This is read each time and never stored, so a value
+  to start. This is read each time and never stored, so a value
   that arrives later between a restated date and the value's start just moves the shown "since" to
   the first restated date after it.
-- **A quote that overlaps a live claim's quote**, in other words (a message Hermes copied when it
+- **A quote that overlaps a live claim's quote** (equal, held whole when it has at least 4 words, or a long shared run), in other words (a message Hermes copied when it
   compacted the chat, a message sent again, a note and a message saying it alike): stored, pending
   (`same_quote`); it expires no pending proposal. The owner tells whether it is the same fact.
 - **Words, a quote or a source with any other history** (a claim with the same words, an
@@ -149,7 +154,7 @@ folded; any source), whatever their status:
   explicit `supersedes` it is a new value like any other. The instant is compared by day
   ("2026-12-09" and "2026-12-09T14:32" are one instant).
 - **Another value of the subject dated at the same instant as its current value, or on the same
-  UTC day when either is only a date** (any source: a morning page's date and a chat message of
+  day (in the server's time zone) when either is only a date** (any source: a morning page's date and a chat message of
   that day, for one), and the proposal names no `supersedes` for it: stored, pending
   (`same_date`). Which of the two is later is not in the dates (a date is its midnight, so a
   message at 00:30 would otherwise beat the page by a rounding), so arrival order never
@@ -170,7 +175,8 @@ even without `auto` when the caller can check notes (the sidecar; the CLI record
 `auto_refused`, when it is a `consent` claim or its subject's current value is one
 (`consent_needs_review`: a consent memory grants permission to act), for `has_history`,
 `same_quote`, `same_source` and `same_date` (see "The same fact again"), for `dated_before_named` (it names
-in `supersedes` a claim dated after it: the owner confirms the correction), or, in the sidecar, when the
+in `supersedes` a claim dated after it: the owner confirms the correction), for `reviewed_value` (it would
+replace a value the owner reviewed; one dated before that value is added as its history), or, in the sidecar, when the
 note is of the explicit recall tier (`private_note`). The sidecar refuses `auto` for a cited
 note without a checked date unless `valid_from` is given (`valid_from_required`). Duplicates
 go through the reconcile below first. When `auto` was asked for, the claim's `proposed` event records the outcome:
@@ -182,14 +188,16 @@ serves it at once, with its date; the core block carries it only when the schedu
 it, marked `[unreviewed]` (see Compile), or once the owner reviews it before the first pick.
 The owner's `accept` marks it reviewed (event `reviewed`; `undo` makes it unreviewed again);
 the owner's `reject` drops it (`rejected` with `was_auto`; `undo` puts it back, unreviewed),
-and its subject is settled again; an `edit` rewords it in the owner's words, reviewed (`undo`
-of the edit brings back the original, still unreviewed). `undo-auto` still returns it to
-pending. Recall marks an unreviewed memory `[unreviewed]`. Claims auto-accepted by earlier releases carry `reviewed_at`
+and what it replaced stands again; an `edit` rewords it in the owner's words, reviewed (`undo`
+of the edit brings back the original, still unreviewed). Recall marks an unreviewed memory `[unreviewed]`. Claims auto-accepted by earlier releases carry `reviewed_at`
 and stay in the core. Health counts `unreviewed`.
 
 ## Write-time reconcile
 
-`propose` decides before inserting:
+`propose` refuses a text or quote that holds a credential, and `suggest` and `edit` such a rewrite (`credential`:
+`quoth.redact`'s patterns, an IBAN included, where the value looks like a secret: a plain word after a label, as in
+"password manager" or "the password is long", passes unless a ":" or "=" gives it as the value or it is quoted, and digits count only as a card number, by its start, length and check digit), since nothing in the ledger is ever deleted; `seed` leaves
+such rows out and counts them. Then it decides before inserting:
 
 | Decision | When |
 |---|---|
@@ -203,8 +211,8 @@ or the reviewer can supersede or merge instead of duplicating.
 
 ## Nothing is deleted
 
-Claims are bitemporal (`valid_from`, `valid_to`, `recorded_at`). Superseding, forgetting
-and expiring set fields; triggers refuse `DELETE` on claims, any change to a claim's
+Claims are bitemporal (`valid_from`, `valid_to`, `recorded_at`). Forgetting
+and expiring set fields, and replacing a value sets none; triggers refuse `DELETE` on claims, any change to a claim's
 content, and any update or delete of `ledger_events`. An edit creates a new accepted claim
 that supersedes the old one. Every decision is appended to `ledger_events`.
 
@@ -228,31 +236,40 @@ The `memory-review` skill has the assistant do the sorting and the owner answer 
 grammar: "ok", "ok, drop 3 5", "3: new text", "skip", "stop", "undo".
 
 **Approvals are bound to the turn.** Every decision (`apply`, `accept`, `reject`, `edit`,
-`forget`, `undo_auto`, `undo`) needs `approval_quote` from the owner's message that opened
-the current turn: the session's newest user row must be owner-authored (an injected row
-makes it fail), with no completed assistant reply after it. What that message must say:
+`forget`, `undo`) needs `approval_quote` from the owner's message that opened
+the current turn: the chat's newest message, which must be the owner's own (an injected one makes it fail) and have no
+completed reply after it. A message is read from the first row that holds it, as it was sent: its words, its time and its
+place. The rows a compaction writes are never read, however often it runs, for Hermes gives a message one `message_uid` and
+keeps it in every copy. So a message that got no reply and the next one, which Hermes joins into one row, stay two, and
+only the last is current; quote that one alone. A Hermes without `message_uid` (from before late
+September 2026) approves nothing by chat: update it first. And a message approves only what was recorded by the second it was sent: a decision on a
+claim (or, for `apply`, a suggestion) recorded later is refused whole (`recorded_after_approval`), so the
+assistant cannot propose something and accept it on the same "ok".
+
+The guard proves whose words they are and which item they name; the assistant judges what they mean ("3: not relevant" is a
+remark, and the skill has it ask). So an assent or a drop, which reaches items the owner did not type, is refused on
+any word it does not know, and the text of an edit is taken as written. What the message must say:
 
 | Decision | The message must be |
 |---|---|
-| `apply`, `accept`, `reject` | the whole reply, parsing as the grammar: an assent word ("ok", "yes", "go ahead", 👍, …), optionally ", drop N …", then any "N: text" edits. A negation anywhere outside an edit's text ("no", "not", "don't", "stop", "skip", …) approves nothing. `apply` and `accept` need the assent; `reject` needs "drop N" with no more ids than numbers; a reply of only "N: text" edits approves only edits |
-| `undo` | an undo word alone ("undo", …) |
-| `edit`, `forget`, `undo_auto` | a quote of 8 to 500 characters from the message, or a short whole reply (an assent for edit, an undo word for undo_auto) |
+| `apply`, `accept`, `reject` | the whole reply, parsing as the grammar: an assent word ("ok", "yes", "go ahead", "да, всё верно", 👍, …), optionally ", drop N …" ("but drop N" too), then any "N: text" edits. A negation anywhere outside an edit's text ("no", "not", "don't", "stop", "skip", …) approves nothing, except "no, 3: new text", which edits 3. Before an edit, an assent or a drop counts when at most a "but" or an "and" follows it ("да, но 3: …"); with any other words ("ok, except 3: …", "ok, change 3: …", "ok, all but 3: …") the reply approves the edit alone. `apply` and `accept` need the assent; `reject` needs "drop N" with no more ids than numbers; a reply of only "N: text" edits approves only edits |
+| `edit` | in the same grammar, with the owner's own "N: text" (item N of the round) or "#N: text" (memory N); the new text must be theirs (case, spacing and outer punctuation aside). Any words may stand before it ("update 3: …") but a refusal, or a word that drops, forgets or undoes. Edits are parted by a line, ";", "," or a full stop. A text of review words alone ("3: no", "3: ok", "3: удали это"), or with a clause of them that refuses or drops ("3: tea, not 4", "3: tea; drop 4"), refuses the whole reply; "not 2018" is part of the fact. "8:30" is a time, never item 8 |
+| `undo` | an undo word alone ("undo", "отмени пожалуйста", …) |
+| `forget` | a quote of 8 to 500 characters from the message. When the message names any memory by "#N", only one of those ("forget #12", "#12: forget", "забудь #12"). Any words may stand beside the number; the assistant judges what they mean. In a reply with a round's numbers alone, one text must drop or forget ("1: forget this one") |
 
 Assent, drop, negation and undo words are listed in `ledger/authored.py` (English and
 Russian). An assistant text row written in the middle of a turn makes later decisions in that turn
 stale (fail closed).
 
 **One message, many rows.** Hermes keeps a message's timestamp when it compacts: it hides the row and
-carries the message into a new one, and it can keep copies. A message is its timestamp and the owner's words
-(`authored.message_copies`, hidden rows included: a copy only names the message, it grants nothing). Every
-row of a message counts as one: a proposal's source (`has_history`, `same_source`), `cited_by`, an approval's
-decisions and its cap, and `undo`, which reaches the message right before it (the latest earlier one by time, with other
-words or another time). Nothing is stored for this, so a claim citing any copy keeps its links.
-A task Hermes restates after a compaction (behind its "[STILL IN PROGRESS" header) is not a
-copy: it holds no owner words, and the original row, archived, still carries the
-approval and the quotes. The todo list Hermes appends to a message at a compaction is not the owner's words either: it
-is cut, and a whole-message answer ("ok", "undo") carrying it approves nothing (the compaction may have re-inserted
-an old one). `owner_messages` lists a message once, by the lowest id among its visible rows.
+carries the message into a new one, and it can keep copies. For a memory's source a message is its timestamp and the owner's
+words (`authored.message_copies`, hidden rows included: a copy only names the message, it grants nothing). Every row of a
+message counts as one: a proposal's source (`has_history`, `same_source`) and `cited_by`. Nothing is stored for this, so a
+claim citing any copy keeps its links. A decision is recorded under the approving message's first row, and its cap counts there. `undo` reaches the
+message sent right before it in the chat, also across a Hermes `/branch` or `/new`, by its first copy. A message
+taken back with Hermes's `/undo` is passed over unless it decided something. The todo list Hermes appends to a message at a
+compaction is cut: it is not the owner's words. `owner_messages` lists a message once, by the lowest id among its visible
+rows.
 
 **Presort assist** (`action=assist`, read-only): near-duplicate clusters among pending and
 accepted claims (BGE-M3 cosine ≥ 0.85) and, per claim, its top vault hit (locator, score,
@@ -269,19 +286,11 @@ rounds of 10), each junk bucket's `count` and `stamp`, and one group of numbered
 accepted and current, or pending with a current `accept` suggestion; otherwise it stays pending
 (`duplicate_target_not_kept`).
 
-**Dropping a claim drops its confirmed copies.** When the owner rejects a claim (`reject`, or
-`apply` of a junk suggestion), its family goes with it in the same transaction and under the
-same approval, with no extra review round. The family is every claim confirmed as a copy of it,
-transitively: a claim whose latest decision is a rejection as a duplicate of a family member.
-Copies already rejected stay as they are, with no new event. A copy that is pending only
-because the system restored it (`restored` with `target_dropped` in the family, and no decision
-by the owner since) is rejected again: a `rejected` event with `duplicate_of` (its original
-target), `family_of` (the dropped claim) and the same `batch`, so `undo` returns it to pending
-together with the claim. A claim with only a pending `duplicate` suggestion, a copy the owner
-decided again after a restore (accepted, edited, undone, or dropped for another reason) and
-every accepted claim are left alone. Each reject result carries `family: {root, ids,
-rejected_now, already_rejected}`, and the re-rejects count toward the approval cap. A repeat
-of the same reject is refused per id (`not_pending`) and writes nothing.
+**Dropping a claim drops its confirmed copies.** They were rejected when the owner confirmed them (`duplicate_of` in
+the event) and stay so: only the claim's own rejection is written. Each reject result carries `family: {ids}`, the
+claims rejected as a duplicate of it or, transitively, of one of those. A copy that is pending is a claim of its own and
+is dropped by itself: one that only has a `duplicate` suggestion, and one a release before 0.18.1 returned to review. A
+repeat of the same reject is refused per id (`not_pending`) and writes nothing.
 
 **A replaced original restores copies.** When a pending original ends without the owner's decision
 (replaced by a newer proposal for its slot, latest-wins), its rejected copies return
@@ -293,26 +302,25 @@ bucket_stamp=…`) applies exactly the bucket the owner saw: the stamp must stil
 (`bucket_changed`), a bucket over 200 is refused (`bucket_too_large`), and buckets that add
 memory (`accept`, `keep`) cannot be applied blind. A bigger bucket goes by `ids`, a page per
 reply. One approving message
-decides at most 200 claims (`approval_cap_reached`), family re-rejects included.
+decides at most 200 claims (`approval_cap_reached`).
 
 **Batches and undo.** Every decision records its batch, the locator of the approving
 message (or a review-card tap, `tap:<card>:<n>`). `action=undo` reverts only the batch of the owner's message right before the
 "undo", so one reply that led to several calls is undone as a whole. Rejected and accepted
 claims return to pending (pending claims an accept expired come back; a dropped auto-added
 claim returns to memory, unreviewed); a claim an edit created is rejected and the claim it
-reworded stands again. Each time the subject is settled again by date. A batch holding a
-`forget` or `undo_auto` is refused (`not_undoable`); a claim the owner forgot or edited since
+reworded stands again. A batch holding a
+`forget` is refused (`not_undoable`); a claim the owner forgot or edited since
 is left alone (`changed_since`); a second undo finds `nothing_to_undo`; an undone message
-cannot approve again (`approval_spent`). When accepts, edits, reviews or dropped auto-added
-claims were reverted the reply says `core_stale: true`.
+cannot approve again (`approval_spent`).
 
-**The sidecar republishes the core.** With `--core-dir`, every review decision that changes
-accepted memory (`accept`, `edit`, `forget`, `undo_auto`, an `apply` that accepts, an `undo`
-with `core_stale`) ends with `publish_core` under the sidecar's ledger lock, at the budget
-`/v1/core` serves. The reply carries `core: {"published": <sha256>, "claims": <n>}`, or
-`core: {"error": "publish_failed", "reason": <exception class>}` when publishing failed; the
-decision stands either way. Rejects and reads publish nothing. Health shows the last attempt
-(`core_publish`). Without `--core-dir` the core is compiled live and nothing is published.
+**The sidecar republishes the core.** With `--core-dir`, the sidecar compares the published core with the ledger
+(see [Core freshness](#health)) when it starts and after every proposal, core pick, review decision and undo, and
+publishes it again when they differ, at the budget `/v1/core` serves. The reply then carries
+`core: {"published": <sha256>, "claims": <n>}`, or `core: {"error": "publish_failed", "reason": <exception class>}`
+when publishing failed: the decision stands, and the next one tries again. No `core` in the reply means the core did
+not change. Health shows the last attempt (`core_publish`). Without `--core-dir` the core is compiled live and
+nothing is published.
 
 ### Unreviewed memories in bulk
 
@@ -336,7 +344,7 @@ memory) and puts claims at cosine ≥ 0.5 first, then word matches.
 ### Past values ("what was it before")
 
 A **past value** is an accepted value of a subject dated before its current one (see above),
-so it has a `valid_to` and a `superseded_by`.
+so it has an end and a value that replaced it.
 Recall serves past values only on a turn that asks about the past, and only under the
 current claim that replaced them (`ledger.core.history`, `quoth.history`):
 
@@ -352,10 +360,8 @@ current claim that replaced them (`ledger.core.history`, `quoth.history`):
   Weak words ("before", "earlier", "раньше", "früher", "vorher") count only next to a
   past-tense verb in the same sentence, so "Before I go, where do I live?" is not a past
   question. Callers override it with `include_history` (true forces, false turns it off).
-- **How.** One recursive SQL query back over the `superseded_by` links of the turn's pool
-  claims, run only on a past turn (every turn reads the shown "since" of the claims it injects,
-  one subject lookup each, about 1 ms for six on a 2,000-claim ledger). Past values are ordered
-  by `valid_from`, and each one's end is when the next newer value began. A past value shares its current
+- **How.** Read from the subjects of the turn's pool claims (`timeline`), only on a past turn. Past values are
+  ordered by `valid_from`, and each one's end is when the next newer value began. A past value shares its current
   claim's gate verdict and counts toward the same claims cap (6), right after its current
   claim, newest first, at most 3 per claim.
 - **Shown as past.** An indented `previously (from 2026-03-01 until 2026-10-01; replaced by
@@ -377,15 +383,13 @@ assistant's skills. A `consent` claim still waits for the owner's review and is 
 found by search.
 
 Picks are added one by one against the limit: a pick that does not fit is skipped
-(`dropped_ids`), and a later, shorter pick may still go in. A picked claim that the owner
-edits, or that a newer value the owner reviewed replaces, stays picked through its successor
-(the edit, or the new value) while that is accepted and current; an unreviewed replacement
-waits for the next nightly pick, and the old value leaves meanwhile. A claim that is rejected,
-forgotten or has its auto-add undone leaves the core at the next compile. Unreviewed claims
-carry `[unreviewed]`, the assistant's reviewed inferences `[inferred]`. `--publish DIR` writes immutable `core-<sha12>.md` and `.json` (mode 0444),
-atomically repoints `core.md` and `core.json`, and records the version in `core_versions`. The
-sidecar serves `core.md` from `--core-dir` and republishes it after a review changes accepted
-memory, after an auto-add or a restatement, and after a pick.
+(`dropped_ids`), and a later, shorter pick may still go in. A picked claim that is no longer
+current, whatever ended it (an edit, a newer value, a drop, a forget, an undo), leaves the core, and the newest
+reviewed value its subject has now, if any, takes its place; an unreviewed one waits for the next
+nightly pick. Unreviewed claims carry `[unreviewed]`, the assistant's reviewed inferences `[inferred]`. `--publish DIR` writes `core-<sha12>.md` and `.json` (mode 0444), each
+as a temporary file renamed into place (a write cut short changes nothing and blocks no later publish),
+repoints `core.md` and `core.json`, and records the version in `core_versions`. The
+sidecar serves `core.md` from `--core-dir` and republishes it whenever it no longer matches the ledger.
 
 **Core picks.** Which memories fill the core is picked by a scheduled job (the assistant's
 nightly memory job), never by hand and never in a chat; quoth only renders what was stored.
@@ -416,14 +420,14 @@ claims. The sidecar's `/v1/health` uses the same rule.
 
 **Core freshness.** With `--core-dir DIR` (and in the sidecar whenever it runs with
 `--core-dir`), health compiles the core in memory, writing nothing, and compares it with the
-published manifest (`DIR/core.json`):
+published one (`DIR/core.md` and its manifest `DIR/core.json`):
 
 ```json
 "core": {"status": "red", "reason": "core_stale", "published_sha": "<sha256>",
          "missing": 1, "extra": 0, "compiled_at": "2026-11-06T09:00:00.000Z"}
 ```
 
-The core is stale when the compiled text's sha256 differs from the manifest's (the text holds
+The core is stale when `core.md` is not the compiled text, or the manifest names another sha256 (the text holds
 nothing that varies with the clock, so this also catches a pick that was never republished, a
 budget change and a changed date or header). `missing` counts the claims the core would carry
 now that the published core does not; `extra` counts the claims it carries that it would no
@@ -432,13 +436,13 @@ still stale. Counts only, never claim text. A red core adds its reason to `reaso
 
 | Reason | When |
 |---|---|
-| `core_stale` | the compiled core's sha256 differs from the published one |
+| `core_stale` | the compiled core differs from the published one |
 | `core_unpublished` | nothing is published in `DIR` while accepted core claims exist |
-| `core_unreadable` | `DIR/core.json` cannot be read as a manifest |
+| `core_unreadable` | one of `DIR/core.md` and `DIR/core.json` is missing, or cannot be read |
 
 The budget compared is `--core-budget` (in the sidecar, the budget it serves), else the
-published manifest's. Publishing again (`compile-core --publish DIR`, or a review through
-the sidecar that changes accepted memory) turns it green.
+published manifest's. Publishing again (`compile-core --publish DIR`, or the next decision by `quoth ledger` or
+through the sidecar) turns it green.
 
 **Core picks health.** Health always reports the stored pick (counts and times only):
 
@@ -487,14 +491,15 @@ Claim records and reports print as JSON.
 | `accept ID [--note N]`, `reject ID [--note N]` | decide one claim |
 | `edit ID [--text T] [--kind K] [--note N]` | replace a claim with new wording (accepted) |
 | `forget ID --reason R` | end an accepted claim's validity |
-| `undo-auto ID` | undo an auto-accept |
 | `health [--max-pending 40] [--max-age-days 14] [--core-dir DIR] [--core-budget N]` | queue size, age and churn; with `--core-dir`, whether the published core is stale |
 | `seed --file FILE` | import JSONL `{"text", "kind"?, "reason"?}` as pending `imported` claims |
 | `nudge` | print one review reminder when claims wait, nothing otherwise (read-only) |
 | `compile-core [--budget 6000] [--headroom 0.2] [--publish DIR]` | print, or publish, the core block |
 
-`accept`, `reject`, `edit` and `forget` take `--via LOCATOR`, the owner's approving
-message: it is recorded as the decision's batch, so `undo` reverts one message's decisions together.
+`propose`, `accept`, `reject`, `edit` and `forget` publish the core again, at its budget, when one published in
+`core/` beside the ledger no longer matches it. When that fails the decision stands: the reason is on stderr
+(`core_publish_failed`), exit 1, and the next decision tries again. Run them with the sidecar's `TZ`: the days the
+core shows are the days of the process that publishes it.
 
 Exit codes: 0 ok, 1 runtime failure or a red health check, 2 usage error, 3 the ledger
 refused the action (`{"error": code}` on stderr).

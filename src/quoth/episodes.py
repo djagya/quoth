@@ -123,20 +123,6 @@ _MIGRATIONS = (
 )
 
 _THINK_RE = re.compile(r"<think>.*?</think>", re.S | re.I)
-# Bare key ids that `redact.redact` (label and prefix based) misses.
-_EXTRA_REDACTIONS = (
-    ("aws_key_id", re.compile(r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b")),
-    ("google_api_key", re.compile(r"\bAIza[0-9A-Za-z\-_]{35}\b")),
-    ("op_ref_secret", re.compile(r"\bops_[A-Za-z0-9]{20,}\b")),
-)
-
-
-def _redact(text: str) -> tuple[str, int]:
-    text, hits = redact(text)
-    for label, pat in _EXTRA_REDACTIONS:
-        text, n = pat.subn(f"[REDACTED:{label}]", text)
-        hits += n
-    return text, hits
 _BLANKS_RE = re.compile(r"\n{3,}")
 
 
@@ -151,7 +137,7 @@ def clean_assistant(content) -> tuple[str, int]:
     if len(text) < MIN_CHARS or any(text.startswith(p) for p in SYNTHETIC_PREFIXES):
         return "", 0
     text = _BLANKS_RE.sub("\n\n", text)
-    return _redact(text)
+    return redact(text)
 
 
 def clean_user(content, source: str) -> tuple[str, int]:
@@ -171,7 +157,7 @@ def clean_user(content, source: str) -> tuple[str, int]:
     authored = re.sub(r"(?m)^\[image attachment\]\s*$", "", authored).strip()
     if len(authored) < MIN_CHARS or authored == "[non-text attachment]":
         return "", 0
-    return _redact(_BLANKS_RE.sub("\n\n", authored))
+    return redact(_BLANKS_RE.sub("\n\n", authored))
 
 
 def chunk_text(text: str, size: int = CHUNK_CHARS, overlap: int = CHUNK_OVERLAP) -> list[str]:

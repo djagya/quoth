@@ -135,7 +135,7 @@ def test_every_memory_route_requires_access(control):
 
 def test_no_write_routes_exist(control):
     app, ids, _ = control
-    for action in ("accept", "reject", "edit", "forget", "apply", "suggest", "undo_auto", "review"):
+    for action in ("accept", "reject", "edit", "forget", "apply", "suggest", "undo", "review"):
         for method in ("POST", "DELETE", "PUT"):
             for route in (f"/memory/{action}", f"/memory/claims/{ids['tea']}/{action}"):
                 assert call(app, PREFIX + route, method, {})[0]["status"] == 404
@@ -312,6 +312,17 @@ def test_ledger_is_opened_read_only_and_never_blocks_the_writer(control, ledger_
              conn.execute("SELECT max(id) FROM ledger_events").fetchone()[0],
              conn.execute("PRAGMA data_version").fetchone()[0])
     assert before == after
+
+
+def test_a_ledger_not_upgraded_yet_is_unavailable(ledger_db):
+    path, conn, _ = ledger_db
+    conn.execute("DELETE FROM ledger_migrations WHERE version = 7")
+    conn.commit()
+    app = ControlApp()
+    app.memory.ledger_path = path
+    for method, route, body in ROUTES[:3]:  # the views read from the file
+        headers, out = call(app, PREFIX + route, method, body)
+        assert headers["status"] == 503 and out["error"]["code"] == "ledger_unavailable", route
 
 
 def test_unconfigured_sources_say_so(tmp_path):

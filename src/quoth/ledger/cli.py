@@ -8,13 +8,14 @@ from __future__ import annotations
 
 import argparse
 import json
+import sqlite3
 import sys
 from pathlib import Path
 
 from .. import paths
 from . import core
 from .authored import StateDbVerifier, message_copies, message_time
-from .compile import CORE_BUDGET, compile_core, publish_core
+from .compile import CORE_BUDGET, compile_core, publish_core, publish_stale
 
 EXIT_REFUSED = 3
 
@@ -37,8 +38,6 @@ def nudge_line(health: dict) -> str:
 
 def _nudge(ledger_path: str) -> int:
     """Read-only (mode=ro + query_only): the cron never creates, migrates or writes the ledger."""
-    import sqlite3
-
     from ..control.memory import connect_ro
     path = Path(ledger_path)
     if not path.is_file():
@@ -50,11 +49,25 @@ def _nudge(ledger_path: str) -> int:
             line = nudge_line(core.health(conn))
         finally:
             conn.close()
-    except sqlite3.Error:
-        print(json.dumps({"error": "ledger_unavailable"}), file=sys.stderr)
+    except (sqlite3.Error, RuntimeError) as exc:
+        print(json.dumps({"error": "ledger_unavailable", "reason": str(exc)}), file=sys.stderr)
         return 1
     if line:
         print(line)
+    return 0
+
+
+def _decided(conn, ledger_path: Path, result: dict) -> int:
+    """Print a decision, then publish the core again when one published beside the ledger (`core/`, where the
+    sidecar's run script keeps it) no longer matches it, at the budget it was published at."""
+    _print(result)
+    core_dir = Path(ledger_path).parent / "core"
+    if (core_dir / "core.md").exists() or (core_dir / "core.json").exists():
+        try:
+            publish_stale(conn, core_dir)
+        except (OSError, sqlite3.Error) as exc:  # the decision stands
+            print(json.dumps({"error": "core_publish_failed", "reason": type(exc).__name__}), file=sys.stderr)
+            return 1
     return 0
 
 
@@ -85,8 +98,6 @@ def main(argv=None) -> int:
 
     decide = argparse.ArgumentParser(add_help=False)
     decide.add_argument("id", type=int)
-    decide.add_argument("--via", help="locator of the owner's message that approved this decision (recorded as its"
-                                      " batch: `undo` reverts the decisions of one message together)")
     for name, text in (("accept", "accept a pending claim"), ("reject", "reject a pending claim")):
         sub.add_parser(name, help=text, parents=[decide]).add_argument("--note")
     pe = sub.add_parser("edit", help="replace a claim with the owner's wording (accepted)", parents=[decide])
@@ -95,8 +106,6 @@ def main(argv=None) -> int:
     pe.add_argument("--note")
     pf = sub.add_parser("forget", help="end an accepted claim's validity (it stays in history)", parents=[decide])
     pf.add_argument("--reason", required=True)
-    pu = sub.add_parser("undo-auto", help="return an auto-accepted claim to pending review")
-    pu.add_argument("id", type=int)
     pq = sub.add_parser("queue", help="oldest pending claims for review")
     pq.add_argument("--limit", type=int, default=20)
     ph = sub.add_parser("health", help="queue size/age and churn; exit 1 when red")
@@ -127,21 +136,19 @@ def main(argv=None) -> int:
             # As the sidecar does: one message however many rows hold it, and no date given means when it was written.
             copies = message_copies(state_db, a.locator)[1:] if a.locator else ()
             valid_from = a.valid_from or (message_time(state_db, a.locator) if a.locator else None)
-            _print(core.propose(conn, text=a.text, kind=a.kind, origin=a.origin, proposer=a.proposer,
-                                reason=a.reason, evidence_quote=a.quote, evidence_locator=a.locator,
-                                confidence=a.confidence, subject_key=a.subject_key,
-                                supersedes=a.supersedes, verifier=verifier,
-                                valid_from=valid_from, auto=a.auto, copies=copies))
+            return _decided(conn, ledger_path, core.propose(
+                conn, text=a.text, kind=a.kind, origin=a.origin, proposer=a.proposer, reason=a.reason,
+                evidence_quote=a.quote, evidence_locator=a.locator, confidence=a.confidence,
+                subject_key=a.subject_key, supersedes=a.supersedes, verifier=verifier, valid_from=valid_from,
+                auto=a.auto, copies=copies))
         elif a.cmd == "accept":
-            _print(core.accept(conn, a.id, note=a.note, batch=a.via))
+            return _decided(conn, ledger_path, core.accept(conn, a.id, note=a.note))
         elif a.cmd == "reject":
-            _print(core.reject(conn, a.id, note=a.note, batch=a.via))
+            return _decided(conn, ledger_path, core.reject(conn, a.id, note=a.note))
         elif a.cmd == "edit":
-            _print(core.edit(conn, a.id, text=a.text, kind=a.kind, note=a.note, batch=a.via))
+            return _decided(conn, ledger_path, core.edit(conn, a.id, text=a.text, kind=a.kind, note=a.note))
         elif a.cmd == "forget":
-            _print(core.forget(conn, a.id, a.reason, batch=a.via))
-        elif a.cmd == "undo-auto":
-            _print(core.undo_auto_accept(conn, a.id))
+            return _decided(conn, ledger_path, core.forget(conn, a.id, a.reason))
         elif a.cmd == "queue":
             _print(core.review_queue(conn, a.limit))
         elif a.cmd == "health":

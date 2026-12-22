@@ -122,13 +122,11 @@ def _run_entity(conn, ents: list[str], limit: int):
     return out
 
 
-def lexical_search(conn: sqlite3.Connection, query: str, k: int = 10) -> list[dict]:
-    """Two-list baseline (bm25+trigram) without the entity signal."""
-    return _search(conn, query, k=k, use_entities=False)
-
-
-def _search(conn, query, k, use_entities, retriever: str = "lexical", model: str | None = None,
-            embedder=None):
+def search(
+    conn: sqlite3.Connection, query: str, k: int = 10,
+    retriever: str = "lexical", model: str | None = None, embedder=None,
+) -> list[dict]:
+    """Full retrieval over every scope; scope labels never filter results."""
     if retriever not in RETRIEVER_MODES:
         raise ValueError(f"unknown retriever {retriever!r}")
     if k <= 0:
@@ -160,24 +158,14 @@ def _search(conn, query, k, use_entities, retriever: str = "lexical", model: str
             continue
         add(_run(conn, table, match, max(CANDIDATES, k)), name)
 
-    if use_entities:
-        from .entities import query_entities
+    from .entities import query_entities
 
-        ents = query_entities(query)
-        if ents:
-            add(_run_entity(conn, ents, max(CANDIDATES, k)), "entity")
+    ents = query_entities(query)
+    if ents:
+        add(_run_entity(conn, ents, max(CANDIDATES, k)), "entity")
 
     ranked = sorted(fused.values(), key=lambda h: (-h["score"], h["chunk_id"]))[:k]
     for h in ranked:
         h["score"] = round(h["score"], 6)
         h["retriever"] = "+".join(h.pop("_retrievers"))
     return ranked
-
-
-def search(
-    conn: sqlite3.Connection, query: str, k: int = 10,
-    retriever: str = "lexical", model: str | None = None, embedder=None,
-) -> list[dict]:
-    """Full retrieval over every scope; scope labels never filter results."""
-    return _search(conn, query, k=k, use_entities=True, retriever=retriever, model=model,
-                   embedder=embedder)
