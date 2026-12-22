@@ -8,11 +8,11 @@ import time
 import numpy as np
 import pytest
 
-from quoth import nightly, quality
+from quoth import nightly
 from quoth.cli import main
 from quoth.freshness import successor
 from quoth.refresh import sha
-from test_nightly import setup, scores
+from test_nightly import setup, suite_eval, suite_file
 from test_refresh import FakeEmbedder
 from conftest import gate_set
 
@@ -25,79 +25,53 @@ class QueryFake(FakeEmbedder):
 
 
 def corpus(tmp_path, paths):
+    """A one-set suite of 40 synthetic rows (row i's gold is `paths(i)`)."""
     rows = [{'id': f'q{i}', 'question': f'SYNTHETIC SECRET question {i}', 'kind': 'ordinary',
              'expected_paths': paths(i)} for i in range(40)]
     golden = gate_set(tmp_path / 'golden.jsonl', rows)
-    payload = ''.join(json.dumps(q) + '\n' for q in rows)
-    (tmp_path / 'real-questions-v2.jsonl').write_text(payload)
-    runner = tmp_path / 'runner.py'
-    runner.write_text('''def validate(rows):
-    assert 30 <= len(rows) <= 50
-    assert len({q['id'] for q in rows}) == len(rows)
-def metrics(h5, h10, expected):
-    ranks = [i for i, h in enumerate(h10, 1) if h['path'] in expected]
-    return {'hit@10': int(bool(ranks)), 'mrr@10': 1/ranks[0] if ranks else 0}
-''')
-    return golden, runner
+    return suite_file(tmp_path, [{'id': 'guard', 'path': golden.name, 'role': 'regression'}], fixture='tests')
 
 
-def test_real_pair_symmetric_rename_and_deletion_then_daily_cache(tmp_path, monkeypatch):
+def test_real_pair_rename_and_deletion_resolve_on_the_suite_gate(tmp_path):
     src, vault, pointer = setup(tmp_path)
     (vault / 'deleted.md').rename(vault / 'renamed.md')
-    golden, runner = corpus(tmp_path, lambda i: ['a.md', 'deleted.md'])
-    inputs = [golden, runner, tmp_path / 'real-questions-v2.jsonl']
-    before = [sha(p) for p in [src, *inputs]]
+    suite = nightly.gate_suite(corpus(tmp_path, lambda i: ['a.md', 'deleted.md']), 'tests')[0]
+    before = sha(src)
     target = tmp_path / 'candidate.db'
     successor(src, target, vault, embedder=QueryFake())
-    monkeypatch.setattr(nightly, 'get_embedder', lambda *a, **kw: QueryFake())
-    monkeypatch.setattr(quality, 'get_embedder', lambda *a, **kw: QueryFake())
-    a, b, evidence = nightly.evaluate_pair(src, target, golden, runner)
-    assert nightly.gate(a, b)[0] == []
-    assert a['private']['recall@10'] == b['private']['recall@10'] == 1
+
+    def evaluate(current, candidate, run):
+        return nightly.evaluate_suite_pair(current, candidate, suite, tmp_path / run,
+                                           run_embedder=QueryFake)
+
+    comparison, evidence = evaluate(src, target, 'first')
+    assert comparison['exit'] == 0
+    drift = {'renamed': 40, 'stale': 0, 'ids': sorted(f'q{i}' for i in range(40))}
+    assert evidence['gold_drift'] == drift
     # Once the renamed snapshot serves, frozen gold must still resolve next night
     # using its retained old identity, not turn into newly stale gold.
-    served_a, served_b, served_evidence = nightly.evaluate_pair(target, target, golden, runner)
-    assert served_evidence['gold_drift'] == evidence['gold_drift']
-    assert nightly.gate(served_a, served_b)[0] == []
-    assert evidence['gold_drift'] == {'renamed': 80, 'stale': 0, 'ids': [f'q{i}' for i in sorted(range(40), key=lambda i: f'q{i}')]}
-    receipts = tmp_path / 'receipts'
-    receipts.mkdir()
-    first = quality.daily(target, sha(target), receipts, golden, runner)
-    assert first['status'] == 'measured' and first['gold_drift']['renamed'] == 80
-    assert first['metrics']['private']['recall@10'] == 1
-    (receipts / 'first.json').write_text(json.dumps({'schema': 'quoth-nightly/v1', 'serving_quality': first}))
-    assert quality.daily(target, sha(target), receipts, golden, runner)['status'] == 'cached'
-    # Source deletion and updated synthetic gold: one entire item is removed from BOTH sides.
-    golden, runner = corpus(tmp_path, lambda i: ['renamed.md'] if i == 0 else ['a.md'])
+    comparison, evidence = evaluate(target, target, 'served')
+    assert comparison['exit'] == 0 and evidence['gold_drift'] == drift
+    # A deleted gold note makes the whole row stale.
+    suite = nightly.gate_suite(corpus(tmp_path, lambda i: ['renamed.md'] if i == 0 else ['a.md']), 'tests')[0]
     (vault / 'renamed.md').unlink()
     changed = tmp_path / 'changed.db'
     successor(src, changed, vault, embedder=QueryFake())
-    a, b, evidence = nightly.evaluate_pair(src, changed, golden, runner)
-    assert evidence['gold_drift'] == {'renamed': 0, 'stale': 2, 'ids': ['q0']}
-    for dataset in ('private', 'synthetic'):
-        assert a[dataset]['n'] == b[dataset]['n'] == 39
-        assert set(a[dataset]['items']) == set(b[dataset]['items'])
-        assert 'q0' not in a[dataset]['items']
-    assert nightly.gate(a, b)[0] == []
-    second = quality.daily(target, sha(target), receipts, golden, runner)
-    assert second['status'] == 'measured' and not second['cached']
-    assert second['gold_drift']['stale'] == 2
-    assert second['context_sha256'] != first['context_sha256']
-    assert 'SYNTHETIC SECRET' not in json.dumps(second) and 'renamed.md' not in json.dumps(second)
-    assert sha(src) == before[0] and pointer.resolve() == src
-    assert not (tmp_path / '__pycache__').exists()
+    comparison, evidence = evaluate(src, changed, 'deleted')
+    assert evidence['gold_drift'] == {'renamed': 0, 'stale': 1, 'ids': ['q0']}
+    assert sha(src) == before and pointer.resolve() == src
 
 
-def test_excessive_drift_fail_receipt_and_daily_same_reason(tmp_path, monkeypatch):
+def test_excessive_drift_fails_the_run_with_an_ids_only_receipt(tmp_path, monkeypatch):
     src, vault, pointer = setup(tmp_path)
     (vault / 'deleted.md').unlink()
-    golden, runner = corpus(tmp_path, lambda i: ['deleted.md'] if i < 5 else ['a.md'])
+    suite = corpus(tmp_path, lambda i: ['deleted.md'] if i < 5 else ['a.md'])
+    monkeypatch.setattr(nightly, 'get_embedder', lambda *a, **kw: QueryFake())
     result = nightly.run(pointer, vault, tmp_path / 'stage', tmp_path / 'receipts',
-                         golden, runner, embedder=QueryFake())
+                         suite=suite, suite_fixture='tests', embedder=QueryFake())
     assert result['outcome'] == 'FAIL' and result['reasons'] == ['gold_drift_excessive']
     saved = json.loads(Path(result['receipt']).read_text())
-    assert saved['gold_drift'] == {'renamed': 0, 'stale': 10, 'ids': [f'q{i}' for i in range(5)]}
-    assert saved['serving_quality']['reason'] == 'gold_drift_excessive'
+    assert saved['gold_drift'] == {'renamed': 0, 'stale': 5, 'ids': [f'q{i}' for i in range(5)]}
     assert pointer.resolve() == src
     assert 'SYNTHETIC SECRET' not in json.dumps(saved) and 'deleted.md' not in json.dumps(saved)
 
@@ -115,14 +89,13 @@ def test_cli_deadline_receipt_checkpoint_committed_batch_and_resume(tmp_path, mo
     original = nightly.run
     def configured(*a, **kw):
         return original(*a, **kw, embedder=embedder, batch_size=1,
-            evaluate=lambda *a: (scores(), scores(), {}),
+            suite_evaluate=suite_eval(),
             self_check=lambda *a: {'synthetic': True})
     monkeypatch.setattr(nightly, 'run', configured)
     staging, receipts = tmp_path / 'stage', tmp_path / 'receipts'
     args = ['refresh-nightly', '--pointer', str(pointer), '--vault', str(vault),
             '--staging', str(staging), '--receipts', str(receipts),
-            '--gate-set', str(tmp_path / 'golden.jsonl'),
-            '--private-runner', str(tmp_path / 'runner'), '--deadline-seconds', '0.5']
+            '--suite', str(suite_file(tmp_path)), '--deadline-seconds', '0.5']
     handler = signal.getsignal(signal.SIGALRM)
     before = sha(src)
     # INCOMPLETE is non-zero so the scheduler cannot report a stuck refresh as ok.
@@ -161,32 +134,29 @@ def test_cli_deadline_receipt_checkpoint_committed_batch_and_resume(tmp_path, mo
     print('synthetic cold/resumed seconds:', json.dumps({'cold': cold['seconds'], 'resumed': resumed['seconds']}))
 
 
-@pytest.mark.parametrize('phase', ['eval', 'quality', 'self_check'])
+@pytest.mark.parametrize('phase', ['eval', 'self_check'])
 def test_deadline_outside_build_still_receipts_and_safe_pointer(tmp_path, phase):
     src, vault, pointer = setup(tmp_path)
     def slow(*a, **kw):
         time.sleep(2)
-    settings = dict(evaluate=lambda *a: (scores(), scores(), {}),
-                    self_check=lambda *a: {}, quality_evaluate=lambda *a, **kw: ({}, {}))
-    settings[{'eval': 'evaluate', 'quality': 'quality_evaluate', 'self_check': 'self_check'}[phase]] = slow
-    result = nightly.run(pointer, vault, tmp_path / 'stage', tmp_path / 'receipts',
-        tmp_path / 'gold', tmp_path / 'runner', embedder=QueryFake(), deadline_seconds=.5, **settings)
+    settings = dict(suite_evaluate=suite_eval(), self_check=lambda *a: {})
+    settings[{'eval': 'suite_evaluate', 'self_check': 'self_check'}[phase]] = slow
+    args = (pointer, vault, tmp_path / 'stage', tmp_path / 'receipts')
+    result = nightly.run(*args, suite=suite_file(tmp_path), embedder=QueryFake(), deadline_seconds=.5,
+                         **settings)
     assert Path(result['receipt']).is_file()
     assert result['seconds']['total'] < 1.5
-    if phase == 'quality':
-        assert result['outcome'] == 'SWITCH' and result['serving_quality']['status'] == 'deferred'
-    else:
-        assert result['outcome'] == 'INCOMPLETE' and pointer.resolve() == src
-        if phase == 'self_check':
-            assert result['rollback'] == 'restored_previous'
-        candidate = Path(result['candidate'])
-        frozen_before = sha(candidate)
-        resumed = nightly.run(pointer, vault, tmp_path / 'stage', tmp_path / 'receipts',
-            tmp_path / 'gold', tmp_path / 'runner', embedder=QueryFake(),
-            evaluate=lambda *a: (scores(), scores(), {}), self_check=lambda *a: {})
-        assert resumed['outcome'] == 'SWITCH'
-        assert resumed['reused_frozen_from'] == str(candidate)
-        assert pointer.resolve() == candidate and sha(candidate) == frozen_before
+    assert result['outcome'] == 'INCOMPLETE' and pointer.resolve() == src
+    assert result['serving_quality'] == {'status': 'deferred', 'reason': 'internal_deadline'}
+    if phase == 'self_check':
+        assert result['rollback'] == 'restored_previous'
+    candidate = Path(result['candidate'])
+    frozen_before = sha(candidate)
+    resumed = nightly.run(*args, suite=suite_file(tmp_path), embedder=QueryFake(),
+                          suite_evaluate=suite_eval(), self_check=lambda *a: {})
+    assert resumed['outcome'] == 'SWITCH'
+    assert resumed['reused_frozen_from'] == str(candidate)
+    assert pointer.resolve() == candidate and sha(candidate) == frozen_before
 
 
 def test_frozen_reuse_ignores_symlinks_bad_contract_and_stale_source(tmp_path):
@@ -206,8 +176,7 @@ def test_frozen_reuse_ignores_symlinks_bad_contract_and_stale_source(tmp_path):
 def test_successful_receipt_drift_report_is_ids_only(tmp_path):
     from test_nightly import run
     report = {'renamed': 1, 'stale': 0, 'ids': ['q1'], 'paths': ['SECRET/private.md']}
-    result, src, pointer = run(tmp_path,
-        evaluate=lambda *a: (scores(), scores(), {'gold_drift': report}))
+    result, src, pointer = run(tmp_path, suite_evaluate=suite_eval(evidence={'gold_drift': report}))
     saved = json.loads(Path(result['receipt']).read_text())
     assert saved['outcome'] == 'SWITCH'
     assert saved['gold_drift'] == saved['eval']['gold_drift'] == {'renamed': 1, 'stale': 0, 'ids': ['q1']}

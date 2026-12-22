@@ -1,11 +1,11 @@
 """Converters from the pre-v1 formats into eval set v1, and back to their expected paths.
 
 - ``golden-v1``: ``{id, question, lang, expected_paths, scope, kind}`` (eval/golden.jsonl and
-  a private golden-v1.jsonl, used by the nightly gate's ``--golden``).
+  a private golden-v1.jsonl).
 - ``golden-v3``: the frozen private-v3 package rows (``V3_KEYS``).
 - ``ledger-updates``: knowledge-update steps plus ``query``, ``current`` and ``stale``; the
   steps become a ledger seed for the fixture, the query a ``knowledge_update`` row.
-- ``private-v2``: the private gate runner's ``real-questions-v2.jsonl`` (``{id, question,
+- ``private-v2``: the former private gate runner's ``real-questions-v2.jsonl`` (``{id, question,
   expected_paths}`` plus optional ``kind``, ``lang``, ``origin``, ``asked_at`` and anything
   else, kept under ``meta``). Rows are the owner's real questions: origin ``real_user``
   unless a row records its own, provenance author ``owner``. Rows without expected paths, or
@@ -185,17 +185,11 @@ def _v3_package_check(path: Path, raw: bytes) -> None:
             raise ConvertError("golden-v3 input does not match its package manifest sha256")
 
 
-def read_jsonl(path: str | Path) -> list[dict]:
-    """Rows of a pre-v1 JSONL file (golden-v1, the private v2 set); replaces `eval.load_golden`."""
-    return _read_jsonl(Path(path))[0]
-
-
 def convert_in_memory(fmt: str, src: str | Path, *, origin: str | None = None):
     """Convert a golden-v1/golden-v3 file into an `EvalSet` without writing anything.
 
-    For the nightly gate's deprecated ``--golden`` / ``--quality-golden-v3`` flags: the set
-    is validated as eval set v1 and its manifest records the source format and sha256, as
-    `eval convert` would write it. Private by definition (the owner's own data).
+    The set is validated as eval set v1 and its manifest records the source format and
+    sha256, as `eval convert` would write it. Private by definition (the owner's own data).
     """
     from .format import EvalSet, EvalSetError, _set_errors, build_manifest, dumps_rows, row_errors
 

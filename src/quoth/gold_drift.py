@@ -8,7 +8,7 @@ from pathlib import Path
 import re
 
 from .db import connect_read_only
-from .refresh import db_inventory, inventory
+from .refresh import db_inventory
 
 TOKEN = re.compile(r'[A-Za-z0-9._-]{1,128}')
 
@@ -81,18 +81,6 @@ def resolve(datasets, old, candidate):
     return anchored, aliases, report
 
 
-def canonical_hits(hits, aliases, identities=None):
-    """Scorer-only copies; preserve order, text, score and evidence consumption."""
-    collisions = set()
-    if identities is not None:
-        collisions = {target for origin, target in aliases.items()
-                      if target in identities and identities[target] != identities.get(origin)}
-    # A rename may replace an unrelated note at its destination. The old
-    # destination is not that identity and cannot earn a hit for the renamed gold.
-    return [{**hit, 'path': ('\0' if hit['path'] in collisions else
-                            aliases.get(hit['path'], hit['path']))} for hit in hits]
-
-
 def snapshot_inventory(db):
     with closing(connect_read_only(db)) as conn:
         return db_inventory(conn)
@@ -109,10 +97,3 @@ def snapshot_identities(db):
             "SELECT s.path, v.content_hash FROM sources s JOIN source_versions v "
             "ON v.source_id=s.id WHERE v.id=(SELECT max(v2.id) "
             "FROM source_versions v2 WHERE v2.source_id=s.id)"))
-
-
-def daily_source(db):
-    """Live candidate source plus identities in the served frozen snapshot."""
-    manifest = json.loads(db.with_suffix('.manifest.json').read_text())
-    vault = Path(manifest['vault_root'])
-    return snapshot_identities(db), inventory(vault), vault
