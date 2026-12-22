@@ -42,8 +42,8 @@ the `v*` tags.
   puts back as the newest message approves nothing. A second's rounding of Telegram's times is allowed for.
 - **A live "ok" survives every compaction of its turn.** The owner's message is read as it was first stored, never from a
   row a compaction wrote (told by Hermes's `message_uid`), so Hermes's todo list, a restated task or an unanswered message
-  joined to it change nothing. On an older Hermes without that id the assistant still asks again when a compaction dates
-  a reply or the message anew.
+  joined to it change nothing. **This needs a Hermes with `message_uid` (added in late September 2026)**: on an older one no
+  chat approval works.
 - **A forget takes only a memory the message names.** "forget #12", "#12: forget" and "забудь #12" forget memory 12 and no
   other, whatever the words beside the number. A message without a `#` number works as before.
 - **An edit is the owner's own text.** `edit` needs their "3: text" or "#12: text" and takes that text only; a

@@ -16,7 +16,7 @@ from quoth.claim_index import ClaimIndex
 from quoth.episodes import TICK_LOCK
 from quoth.ledger import core
 from quoth.ledger.authored import _turn_message, approval, parse_review_reply, previous_authored
-from conftest import SUMMARY_END, hermes_compact
+from conftest import MERGED_DELIMITER, MERGED_HEADER, SUMMARY_END, hermes_compact
 from test_sidecar import REPO, _call, _load_plugin, provider, served, snapshot_db  # noqa: F401 (fixtures)
 
 T0 = "2026-10-01T09:00:00.000Z"
@@ -1240,64 +1240,74 @@ _SUMMARY = "[CONTEXT COMPACTION — REFERENCE ONLY] Earlier.\n" + SUMMARY_END
 _ASK, _QUOTED = "please forget what I said", '[Replying to: "1: Lives in Vienna\n2: Drinks tea"]\n\nmaybe tomorrow'
 _CONTINUE = "Continue from the compressed conversation context above. No human user turn was available."
 # Rows as Hermes writes them, (session, role, message_uid, time, text), after a first row (tg1, id 1): what message is the
-# owner's current one, by its text and its row's id, with `message_uid` and on an older Hermes without that column.
+# owner's current one, by its row's id and its text.
+_ASKS = "Shall I forget #12, the tea?"
 _TURNS = {
-    "live": ([("tg1", "user", "a", 2, "ok")], (2, "ok"), (2, "ok")),
-    "answered": ([("tg1", "user", "a", 2, "ok"), ("tg1", "assistant", "b", 3, "Done.")], None, None),
+    "live": ([("tg1", "user", "a", 2, "ok")], (2, "ok")),
+    "answered": ([("tg1", "user", "a", 2, "ok"), ("tg1", "assistant", "b", 3, "Done.")], None),
     "carried twice": ([("tg1", "user", "a", 2, "ok"), ("tg1", "user", "s", 6, _SUMMARY), ("tg1", "user", "a", 2, "ok"),
-                       ("tg1", "user", "a", 2, _SUMMARY + "\n\nok")], (2, "ok"), (2, "ok")),
+                       ("tg1", "user", "a", 2, _SUMMARY + "\n\nok")], (2, "ok")),
     "an earlier reply carried behind it": (
         [("tg1", "assistant", "r", 1.5, "Clear these?"), ("tg1", "user", "a", 2, "ok"),
-         ("tg1", "assistant", "r", 1.5, "Clear these?"), ("tg1", "user", "a", 2, "ok")], (3, "ok"), (3, "ok")),
+         ("tg1", "assistant", "r", 1.5, "Clear these?"), ("tg1", "user", "a", 2, "ok")], (3, "ok")),
     "an earlier reply carried at a new time": (
         [("tg1", "assistant", "r", 1.5, "Clear these?"), ("tg1", "user", "a", 2, "ok"),
-         ("tg1", "assistant", "r", 6, "Clear these?"), ("tg1", "user", "a", 2, "ok")], (3, "ok"), None),
+         ("tg1", "assistant", "r", 6, "Clear these?"), ("tg1", "user", "a", 2, "ok")], (3, "ok")),
     "answered, then put back": (
-        [("tg1", "user", "a", 2, "ok"), ("tg1", "assistant", "b", 3, "Done."), ("tg1", "user", "a", 2, "ok")], None, None),
+        [("tg1", "user", "a", 2, "ok"), ("tg1", "assistant", "b", 3, "Done."), ("tg1", "user", "a", 2, "ok")], None),
     "a notice's turn, then put back": (
-        [("tg1", "user", "a", 2, "ok"), ("tg1", "user", "n", 3, _NOTICE), ("tg1", "user", "a", 2, "ok")], None, None),
+        [("tg1", "user", "a", 2, "ok"), ("tg1", "user", "n", 3, _NOTICE), ("tg1", "user", "a", 2, "ok")], None),
     "answered, then put back at a new time with the todo list": (
         [("tg1", "user", "a", 2, "ok"), ("tg1", "assistant", "b", 3, "Done."), ("tg1", "user", "a", 6, "ok\n\n" + _TODO)],
-        None, None),
-    "first stored by a compaction, with the todo list": ([("tg1", "user", "a", 2, "ok\n\n" + _TODO)], (2, "ok"), None),
+        None),
+    "first stored by a compaction, with the todo list": ([("tg1", "user", "a", 2, "ok\n\n" + _TODO)], (2, "ok")),
     "restated as the running task": (
         [("tg1", "user", "a", 2, "ok"), ("tg1", "user", "s", 6, _SUMMARY + "\n\n" + _REPLAY + "\nok"),
          ("tg1", "user", "a", 6, _REPLAY + "\nok"), ("tg1", "user", "t", 6, _TODO), ("tg1", "user", "c", 6, _CONTINUE)],
-        (2, "ok"), (2, "ok")),
+        (2, "ok")),
     "joined with an unanswered one": (
         [("tg1", "user", "a", 2, _ASK), ("tg1", "user", "b", 3, "ok"), ("tg1", "user", "a", 2, f"{_ASK}\n\nok")],
-        (3, "ok"), (3, "ok")),
+        (3, "ok")),
     "joined, quoting the assistant's list": (
         [("tg1", "user", "a", 2, _ASK), ("tg1", "user", "b", 3, _QUOTED), ("tg1", "user", "a", 2, f"{_ASK}\n\n{_QUOTED}")],
-        (3, "maybe tomorrow"), (3, "maybe tomorrow")),
+        (3, "maybe tomorrow")),
     "joined with a notice": (
         [("tg1", "user", "a", 2, _ASK), ("tg1", "user", "n", 3, _NOTICE), ("tg1", "user", "a", 2, f"{_ASK}\n\n{_NOTICE}")],
-        None, None),
+        None),
     "the chat split at a compaction": (
-        [("tg1", "user", "a", 2, "ok"), ("B", "user", "s", 6, _SUMMARY), ("B", "user", "a", 2, "ok")], (2, "ok"), (2, "ok")),
+        [("tg1", "user", "a", 2, "ok"), ("B", "user", "s", 6, _SUMMARY), ("B", "user", "a", 2, "ok")], (2, "ok")),
     "answered before the split": (
-        [("tg1", "user", "a", 2, "ok"), ("tg1", "assistant", "b", 3, "Done."), ("B", "user", "a", 2, "ok")], None, None),
-    "two in one second": ([("tg1", "user", "a", 5, "ok"), ("tg1", "user", "b", 5, "wait")], (3, "wait"), None),
+        [("tg1", "user", "a", 2, "ok"), ("tg1", "assistant", "b", 3, "Done."), ("B", "user", "a", 2, "ok")], None),
+    "two in one second": ([("tg1", "user", "a", 5, "ok"), ("tg1", "user", "b", 5, "wait")], (3, "wait")),
     "a branch, with the parent chat going on": (
         [("tg1", "user", "a", 2, "ok"), ("tg1", "assistant", "b", 3, "Done."), ("B", "user", "a", 2, "ok"),
-         ("B", "assistant", "b", 3, "Done."), ("tg1", "user", "d", 7, "yes"), ("B", "assistant", "w", 8, "")], None, None),
+         ("B", "assistant", "b", 3, "Done."), ("tg1", "user", "d", 7, "yes"), ("B", "assistant", "w", 8, "")], None),
+    # A notice's turn is compacted: Hermes folds the summary into the assistant's reply and writes it as a user row.
+    "the assistant's reply carried as a user row": (
+        [("tg1", "user", "o", 2, "ok"), ("tg1", "assistant", "a", 3, _ASKS), ("tg1", "user", "n", 4, _NOTICE),
+         ("tg1", "user", "a", 3, f"{MERGED_HEADER}\n{_ASKS}\n\n{MERGED_DELIMITER}\n{_SUMMARY}"),
+         ("tg1", "user", "n", 4, _NOTICE)], None),
 }
 
 
-@pytest.mark.parametrize("uids", [True, False], ids=["uids", "older-hermes"])
 @pytest.mark.parametrize("case", _TURNS)
-def test_the_turns_message_is_the_newest_one_as_it_was_sent(state_db, case, uids):
-    rows, with_uids, without = _TURNS[case]
+def test_the_turns_message_is_the_newest_one_as_it_was_sent(state_db, case):
+    rows, want = _TURNS[case]
     db = sqlite3.connect(state_db)
     db.execute("INSERT INTO sessions(id, source, parent_session_id) VALUES ('B', 'telegram', 'tg1')")
     db.executemany("INSERT INTO messages(session_id, role, message_uid, timestamp, content, active) VALUES (?, ?, ?, ?, ?, 1)", rows)
-    if not uids:
-        db.executescript("DROP TRIGGER messages_message_uid_insert; ALTER TABLE messages DROP COLUMN message_uid;"
-                         " ALTER TABLE messages DROP COLUMN absorbed_message_uids;")
     db.commit()
     db.close()
-    want = with_uids if uids else without
     assert _turn_message(state_db, rows[-1][0]) == (want and (f"hermes:tg1:{want[0]}", want[1]))
+
+
+def test_a_hermes_without_message_uid_approves_nothing(state_db):
+    say(state_db, "ok")
+    assert _turn_message(state_db, "tg1")
+    db = sqlite3.connect(state_db)
+    db.executescript("DROP TRIGGER messages_message_uid_insert; ALTER TABLE messages DROP COLUMN message_uid;")
+    db.close()
+    assert _turn_message(state_db, "tg1") is None
 
 
 def test_a_joined_ok_applies_what_was_recorded_before_it_was_sent(provider, served, state_db):

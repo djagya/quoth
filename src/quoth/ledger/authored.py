@@ -681,19 +681,19 @@ _CHAT_SQL = ("WITH RECURSIVE chat(id, split) AS (SELECT ?, 9223372036854775807 U
 
 def _as_sent(db: sqlite3.Connection, session_id: str):
     """A chat's user and assistant messages as first written, newest first: (locator, role, content, source, injected,
-    calls tools, uid). Each comes from its first row, so no copy a compaction makes is read, whatever text, time or place it
-    has: Hermes gives a message one `message_uid` and keeps it in every copy (agent/message_metadata.py), or, before
-    that column, only its time. The chat goes on from the session before it (a split, a /branch, a /new), up to there."""
+    calls tools, uid). Each comes from its first row, so no copy a compaction makes is read, whatever role, text, time or
+    place it has: Hermes gives a message one `message_uid` and keeps it in every copy (agent/message_metadata.py). It can
+    fold the assistant's reply into a user row. The chat goes on from the session before it (a split, a /branch, a /new),
+    up to there. A Hermes without the column is an error here, and approves nothing."""
     columns = {r[1] for r in db.execute("PRAGMA table_info(messages)")}
-    uid = "m.message_uid" if "message_uid" in columns else "NULL"
     tools = "coalesce(trim(m.tool_calls), '') NOT IN ('', '[]', 'null')" if "tool_calls" in columns else "0"
     first = db.execute(
         f"{_CHAT_SQL} SELECT min(m.id) FROM chat JOIN messages m ON m.session_id = chat.id AND m.id < chat.split"
-        f" WHERE m.role IN ('user', 'assistant') GROUP BY m.role, coalesce({uid}, m.timestamp) ORDER BY 1 DESC",
+        " WHERE m.role IN ('user', 'assistant') GROUP BY coalesce(m.message_uid, m.id) ORDER BY 1 DESC",
         (session_id,)).fetchall()
     for (message_id,) in first:
         row = db.execute(f"SELECT m.session_id, m.role, m.content, s.source, NOT (1{not_injected_sql(db)}), {tools},"
-                         f" {uid} FROM messages m JOIN sessions s ON s.id = m.session_id WHERE m.id = ?",
+                         " m.message_uid FROM messages m JOIN sessions s ON s.id = m.session_id WHERE m.id = ?",
                          (message_id,)).fetchone()
         if row:
             yield f"hermes:{row[0]}:{message_id}", row[1], _clean_text(row[2]), str(row[3]), *row[4:]
@@ -704,37 +704,27 @@ def _compaction_row(content: str) -> bool:
     return content.startswith(_COMPACTION_ROWS) or content.startswith(_SUMMARY_PREFIXES) and not _live_turn(content)
 
 
-def _shown(db: sqlite3.Connection, session_id: str, locator: str, turn: str, uid: str | None) -> bool:
+def _shown(db: sqlite3.Connection, session_id: str, uid: str | None) -> bool:
     """Whether the chat still shows a message (`_as_sent`): Hermes's /undo hides the newest row that holds it or was joined
-    with it, never the originals a compaction archived. Without uids a visible row of `session_id` from it on must hold
-    its words, and so must every one of its time."""
-    row = int(locator.rsplit(":", 1)[1])
-    if uid:
-        return bool(db.execute(
-            f"{_CHAT_SQL} SELECT m.active = 1 OR m.compacted = 1 FROM chat JOIN messages m ON m.session_id = chat.id"
-            " WHERE m.id >= ? AND m.id < chat.split AND m.role = 'user'"
-            " AND (m.message_uid = ? OR instr(m.absorbed_message_uids, ?)) ORDER BY m.id DESC LIMIT 1",
-            (session_id, row, uid, uid)).fetchone()[0])
-    rows = [(_transport_text(turn) in _transport_text(_clean_text(content)), copy) for content, copy in db.execute(
-        "SELECT content, timestamp = (SELECT timestamp FROM messages WHERE id = ?) FROM messages"
-        " WHERE session_id = ? AND id >= ? AND role = 'user' AND (active = 1 OR compacted = 1)", (row, session_id, row))]
-    return any(holds for holds, _ in rows) and all(holds for holds, copy in rows if copy)
+    with it, never the originals a compaction archived."""
+    newest = db.execute(
+        f"{_CHAT_SQL} SELECT m.active = 1 OR m.compacted = 1 FROM chat JOIN messages m ON m.session_id = chat.id"
+        " WHERE m.id < chat.split AND (m.message_uid = ? OR instr(m.absorbed_message_uids, ?)) ORDER BY m.id DESC LIMIT 1",
+        (session_id, uid, uid)).fetchone()
+    return bool(newest and newest[0])
 
 
 def _turn_message(state_db: str | Path, session_id: str) -> tuple[str, str] | None:
     """(locator, owner-authored text) of the message that opened the session's current turn, as it was sent, or None:
     the newest message (`_as_sent`) must be the owner's, with no completed reply after it. A compaction's own rows are
-    no message; a first row a compaction wrote on (an older Hermes gave the copy a new time) approves nothing. One
-    the owner took back (/undo hides its rows) approves nothing, nor, without uids, one sent in the same second as another."""
+    no message. One the owner took back (/undo hides its rows) approves nothing."""
     try:
         with closing(sqlite3.connect(f"file:{Path(state_db).resolve()}?mode=ro", uri=True)) as db:
             for locator, role, content, source, injected, tools, uid in _as_sent(db, session_id):
                 if _compaction_row(content) or role == "assistant" and (tools or not content):
                     continue  # a row with tool calls is the turn at work
-                turn = _live_turn(content)
-                text = None if role == "assistant" or injected or not uid and turn != content else _authored(content, source)
-                shown = text and _shown(db, session_id, locator, turn, uid)
-                return (locator, text) if shown and LOCATOR_RE.fullmatch(locator) else None
+                text = None if role == "assistant" or injected else _authored(content, source)
+                return (locator, text) if text and _shown(db, session_id, uid) and LOCATOR_RE.fullmatch(locator) else None
     except (sqlite3.Error, ValueError):  # ValueError: a row whose parts cannot be read
         pass
     return None
@@ -790,7 +780,7 @@ def previous_authored(state_db: str | Path, locator: str) -> list[str]:
                 if (role == "user" and int(sent.rsplit(":", 1)[1]) < int(match["message"])
                         and not injected and _authored(content, source)):
                     found.append(min(message_copies(state_db, sent), key=lambda copy: int(copy.rsplit(":", 1)[1])))
-                    if _shown(db, match["session"] if uid else sent.split(":")[1], sent, _live_turn(content), uid):
+                    if _shown(db, match["session"], uid):
                         break
     except (sqlite3.Error, ValueError):
         return []

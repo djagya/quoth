@@ -433,8 +433,9 @@ def _day(moment: str | None) -> str:
 
 def _tie(a: str | None, b: str) -> bool:
     """Two ledger times that cannot be told apart: one instant, or one day when either is only a date
-    (stored as that day's midnight, so a chat message at 00:30 would otherwise beat its day's note)."""
-    return a == b or (_day(a) == _day(b) and _MIDNIGHT in (a[10:], b[10:]))
+    (stored as that day's midnight UTC, so a chat message at 00:30 would otherwise beat its day's note, and so would
+    one of the evening before it, west of UTC)."""
+    return a == b or (_MIDNIGHT in (a[10:], b[10:]) and (_day(a) == _day(b) or a[:10] == b[:10]))
 
 
 def _values(rows) -> tuple[list[tuple[str, int, sqlite3.Row]], dict[int, sqlite3.Row]]:

@@ -241,8 +241,8 @@ the current turn: the chat's newest message, which must be the owner's own (an i
 completed reply after it. A message is read from the first row that holds it, as it was sent: its words, its time and its
 place. The rows a compaction writes are never read, however often it runs, for Hermes gives a message one `message_uid` and
 keeps it in every copy. So a message that got no reply and the next one, which Hermes joins into one row, stay two, and
-only the last is current; quote that one alone. An older Hermes has no uids: there a copy is known by its time, and the
-assistant asks again when a compaction dated a reply or the message anew. And a message approves only what was recorded by the second it was sent: a decision on a
+only the last is current; quote that one alone. A Hermes without `message_uid` (from before late
+September 2026) approves nothing by chat: update it first. And a message approves only what was recorded by the second it was sent: a decision on a
 claim (or, for `apply`, a suggestion) recorded later is refused whole (`recorded_after_approval`), so the
 assistant cannot propose something and accept it on the same "ok".
 

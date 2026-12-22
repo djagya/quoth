@@ -2160,6 +2160,16 @@ def test_a_start_reads_since_a_stated_day_else_said_on_or_noted_on(since, origin
     assert core.dated(since, origin) == shown
 
 
+@pytest.mark.parametrize("order", [1, -1], ids=["note first", "message first"])
+def test_west_of_utc_an_evening_message_never_replaces_the_next_day_s_note(conn, zone, order):
+    # 20:00 on 8 December in New York is already the 9th in UTC, after the note's stored midnight.
+    zone("America/New_York")
+    first, second = [("Works at Fennel.", "2026-12-09"), ("Works at Ember.", "2026-12-09T01:00:00Z")][::order]
+    assert _fact(conn, *first, key="job")["auto_accepted"]
+    assert _fact(conn, *second, key="job")["auto_refused"] == "same_date"
+    assert _accepted_now(conn) == [first[0]]
+
+
 def test_a_message_just_after_midnight_shows_its_own_day_in_the_server_s_zone(conn, zone):
     zone("Europe/Berlin")
     # Written at 00:30 on December 7 in Berlin: still December 6 in UTC. A date given as a day stays that day.
