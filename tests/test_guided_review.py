@@ -4,6 +4,7 @@ turn-bound approvals, the presort assist, the readable /quoth queue and the plug
 Synthetic claims only."""
 from __future__ import annotations
 
+import json
 import sqlite3
 import sys
 import time
@@ -31,7 +32,8 @@ def state_db(tmp_path):
             parent_session_id TEXT, profile_name TEXT, user_id TEXT);
         CREATE TABLE messages (id INTEGER PRIMARY KEY, session_id TEXT NOT NULL, role TEXT NOT NULL,
             active INTEGER NOT NULL, timestamp REAL NOT NULL, content TEXT, display_kind TEXT,
-            platform_message_id TEXT, compacted INTEGER NOT NULL DEFAULT 0, tool_calls TEXT, message_uid TEXT);
+            platform_message_id TEXT, compacted INTEGER NOT NULL DEFAULT 0, tool_calls TEXT, message_uid TEXT,
+            absorbed_message_uids TEXT);
         CREATE TRIGGER messages_message_uid_insert AFTER INSERT ON messages WHEN new.message_uid IS NULL
         BEGIN UPDATE messages SET message_uid = lower(hex(randomblob(16))) WHERE id = new.id; END;
         INSERT INTO sessions(id, source) VALUES ('tg1', 'telegram');
@@ -1045,16 +1047,17 @@ def test_an_edit_takes_only_the_owners_own_text(provider, served, state_db):
 @pytest.mark.parametrize("reply, allowed", [
     ("#1: forget this one", True), ("1: forget this one", True), ("#1: удали это воспоминание", True),
     ("#1: this is wrong, delete it from memory", True), ("Two things. 1: forget that I smoke. 2: Likes tea.", True),
-    # After the memory's own id, words that call it untrue will do too.
+    # After the memory's own id any words will do: the assistant judges what they mean.
+    ("#1: no longer relevant", True), ("#1: get rid of this", True), ("#1: уже не актуально", True),
+    ("#1 #2: удалить", True), ("#1, #2: удалить", True), ("#2 and #1: forget both of these", True),
     ("#1: удалить", True), ("#1: уже неправда, удалите", True), ("#1: no longer true", True),
     ("ok, drop 2, #1: forget this one", True),
     ("#1: удалите", True), ("forget #1", True), ("забудь #1", True), ("forget #1 and #2", True), ("#1: forget", True),
     ("#2: Lives in Vienna. Forget #1", True), ("forget the smoking one", True),
     ("#9: forget this one", False), ("#9: удалить", False), ("1: Lives in Vienna", False), ("ok, drop 1", False),
-    # A message that names memories by "#N" forgets none but those, and a plain edit none at all.
+    # A message that names memories by "#N" forgets none but those.
     ("forget #999", False), ("#4: forget", False), ("забудь #4", False), ("forget #12", False),
-    ("1: forget this one, #4: Likes tea", False), ("#4: forget this one; #1: Likes tea", False),
-    ("#1: Lives in Vienna", False), ("#1: не курю", False), ("#1: Lives in Vienna, 3: no", False), ("#1: wait", False),
+    ("1: forget this one, #4: Likes tea", False), ("#4, #5: удалить", False), ("1: Lives in Vienna; 3: tea", False),
 ])
 def test_a_forget_takes_only_a_memory_the_message_names(provider, served, state_db, reply, allowed):
     app, _ = served
@@ -1105,7 +1108,8 @@ def hermes_archive(state_db, *tail, head=(), todo=None):
     """An in-place compaction (hermes_state_messages.py `archive_and_compact`): every active row leaves the active set
     and the new one is inserted in one go: `head` (early messages kept), the summary, then `tail`.
 
-    A `head` or `tail` item is the content of an active row to carry, or a (role, content) no row held before. A
+    A `head` or `tail` item is the content of an active row to carry, or a (role, content) no row held before, or a list:
+    an unanswered message and the next one, joined into one row (agent/message_metadata.py `record_absorbed_message`). A
     carried row keeps its `message_uid`. A user row keeps its time too; an assistant row the gateway replayed has none,
     so its first copy is dated anew and later copies keep that time. The original of a `tail` row is hidden (compacted
     = 0), every other row archived (compacted = 1). `todo`: Hermes's todo list goes onto the last row ("folded"), onto
@@ -1116,26 +1120,29 @@ def hermes_archive(state_db, *tail, head=(), todo=None):
 
     def carry(item, hide):
         if isinstance(item, tuple):
-            return [*item, None, None]
-        old, role, ts, uid = db.execute("SELECT id, role, timestamp, message_uid FROM messages WHERE active = 1 AND"
+            return [*item, None, None, None]
+        if isinstance(item, list):
+            (role, one, ts, uid, _), (_role, two, _ts, other, _) = (carry(i, hide) for i in item)
+            return [role, f"{one}\n\n{two}", ts, uid, json.dumps([other])]
+        old, role, ts, uid, joined = db.execute("SELECT id, role, timestamp, message_uid, absorbed_message_uids FROM messages WHERE active = 1 AND"
                                         " content = ? ORDER BY id DESC", (item,)).fetchone()
         copied = db.execute("SELECT count(*) FROM messages WHERE message_uid = ?", (uid,)).fetchone()[0] > 1
         if hide:
             db.execute("UPDATE messages SET active = 0, compacted = 0 WHERE id = ?", (old,))
-        return [role, item, ts if role == "user" or copied else None, uid]
+        return [role, item, ts if role == "user" or copied else None, uid, joined]
 
     rows = [carry(item, False) for item in head]
-    rows.append(["user", "[CONTEXT COMPACTION — REFERENCE ONLY] Earlier.\n" + SUMMARY_END, None, None])
+    rows.append(["user", "[CONTEXT COMPACTION — REFERENCE ONLY] Earlier.\n" + SUMMARY_END, None, None, None])
     rows += [carry(item, True) for item in tail]
     if todo == "row":
-        rows.append(["user", _TODO, None, None])
+        rows.append(["user", _TODO, None, None, None])
     elif todo:
         rows[-1][1] += "\n\n" + _TODO
         rows[-1][2] = rows[-1][2] if todo == "folded" else None
     db.execute("UPDATE messages SET active = 0, compacted = 1 WHERE active = 1")
-    db.executemany("INSERT INTO messages(id, session_id, role, active, compacted, content, timestamp, message_uid)"
-                   " VALUES (?, 'tg1', ?, 1, 0, ?, ?, ?)",
-                   [(n + i, role, text, ts or now + i * 1e-6, uid) for i, (role, text, ts, uid) in enumerate(rows, 1)])
+    db.executemany("INSERT INTO messages(id, session_id, role, active, compacted, content, timestamp, message_uid,"
+                   " absorbed_message_uids) VALUES (?, 'tg1', ?, 1, 0, ?, ?, ?, ?)",
+                   [(n + i, role, text, ts or now + i * 1e-6, uid, joined) for i, (role, text, ts, uid, joined) in enumerate(rows, 1)])
     db.commit()
     db.close()
 
@@ -1262,6 +1269,33 @@ def test_an_old_message_put_back_at_a_new_time_forgets_nothing(provider, served,
     hermes_archive(state_db, "forget the tea memory", todo="anchor")
     out = _call(provider, "review_claims", action="forget", id=kept, reason="asked", approval_quote="forget the tea memory")
     assert out.get("error") == "approval_quote_not_found"
+
+
+@pytest.mark.parametrize("second, live", [("forget this memory", True), (_NOTICE, False)], ids=["owner", "notice"])
+def test_a_message_joined_with_an_unanswered_one_approves_until_it_is_answered(state_db, second, live):
+    # The first message got no reply (a restart cut the turn). Hermes then joins it with the next one, under its uid.
+    first = "please forget what I said"
+    say(state_db, first, at=time.time() + 60)
+    say(state_db, second, at=time.time() + 70)
+    joined = f"{first}\n\n{second}"
+    for carried in ([first, second], joined):
+        hermes_archive(state_db, carried)
+        assistant_works(state_db)
+        assert bool(turn_approval(state_db, "tg1", "forget what I said", "free")) == live
+    assistant_replies(state_db)
+    say(state_db, _NOTICE)
+    hermes_archive(state_db, joined)
+    assert turn_approval(state_db, "tg1", "forget what I said", "free") is None
+
+
+def test_an_old_ok_moved_into_the_todo_row_stays_refused_in_its_next_copy(state_db):
+    # In a chat split at each compaction, the reply stays in the parent: only the first copy shows the "ok" was moved.
+    say(state_db, "ok")
+    assistant_replies(state_db)
+    at = time.time() + 90
+    _put_in(state_db, "B", ("user", 1, at, "ok\n\n" + _TODO))
+    _put_in(state_db, "C", ("user", 1, at, "ok"))
+    assert turn_approval(state_db, "C", "ok", "review") is None
 
 
 def test_without_message_uids_a_carried_reply_ends_the_turn(state_db):

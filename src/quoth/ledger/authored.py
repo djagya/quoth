@@ -535,9 +535,6 @@ NEGATION_WORDS = frozenset((
     "пропустить"))
 # Words that drop, forget or undo what they name.
 _OFF_WORDS = frozenset((*DROP_WORDS, *(r.split()[0] for r in UNDO_REPLIES), "delete", "remove", "forget", "забудь"))
-# After a memory's own id these say to forget it too: more forms of the words above, or that it does not hold.
-_FORGET_WORDS = _OFF_WORDS | {"забудьте", "забыть", "удалите", "удалить", "уберите", "убрать",
-                              "true", "untrue", "wrong", "outdated", "правда", "неправда", "неверно", "устарело"}
 # The review's own words: a text of nothing else says nothing of the owner.
 _REVIEW_WORDS = ASSENT_WORDS | ASSENT_FILLERS | NEGATION_WORDS | _OFF_WORDS | {
     "it", "this", "that", "это", "but", "and", "но", "и", "а"}
@@ -652,23 +649,15 @@ def _not_an_edit(text: str) -> bool:
 def may_forget(message: str, reply: dict | None, claim_id: int) -> bool:
     """Whether the owner's message (`reply`: its `parse_review_reply`) lets memory `claim_id` be forgotten.
 
-    When it names any memory by "#N", only one of those. A message with an "N: text" must say so, since undo cannot
-    revert a forget and a plain edit forgets nothing: in a text after a round's number, in one that names the memory,
-    or, after the memory's own "#N:", by calling it untrue ("#12: no longer true")."""
-    def named(text: str) -> set[int]:
-        return {int(n) for n in re.findall(r"#(\d+)", text)}
-
-    def says(words: frozenset[str], text: str) -> bool:
-        return not words.isdisjoint(_words(text))
-
-    if claim_id not in (named(message) or {claim_id}):
-        return False
+    When it names any memory by "#N", only one of those, whatever its words: what they mean is the assistant's to
+    judge. Among a round's numbers one text must drop or forget ("1: forget this one"), for no number shows the id."""
+    named = {int(n) for n in re.findall(r"#(\d+)", message)}
+    if named:
+        return claim_id in named
     if reply is None:
-        return not _EDIT_START_RE.search(message) or says(_FORGET_WORDS, message)
-    if not reply["edits"]:
-        return not reply["drop"]
-    return any(says(_FORGET_WORDS if n == f"#{claim_id}" else _OFF_WORDS, text)
-               for n, text in reply["edits"].items() if isinstance(n, int) or claim_id in named(f"{n} {text}"))
+        return True
+    return (any(not _OFF_WORDS.isdisjoint(_words(text)) for text in reply["edits"].values()) if reply["edits"]
+            else not reply["drop"])
 
 
 def _refusal(message: str) -> bool:
@@ -696,15 +685,26 @@ def _turn_over(db: sqlite3.Connection, copies: list[str]) -> bool:
 
     A compaction writes such rows too, so a row counts unless it is a copy: Hermes gives a message one `message_uid`
     and keeps it in every copy, whatever time or place the copy gets (agent/message_metadata.py). Where rows have
-    none (an older Hermes), only the message's own copies are known, and any other row counts. Rows are read by id: a
-    reply still being written when the owner answered is dated after the answer."""
-    uid = "message_uid" if "message_uid" in {r[1] for r in db.execute("PRAGMA table_info(messages)")} else "NULL"
+    none (an older Hermes), only the message's own copies are known, and any other row counts. Hermes joins an unanswered
+    message with the next one under the first one's uid and lists the other (`absorbed_message_uids`): the turn is then
+    the last joined owner's message's. Rows are read by id: a reply still being written when the owner answered is dated
+    after the answer."""
+    columns = {r[1] for r in db.execute("PRAGMA table_info(messages)")}
+    uid = "message_uid" if "message_uid" in columns else "NULL"
+    joined = "absorbed_message_uids" in columns and db.execute(
+        "SELECT absorbed_message_uids FROM messages WHERE id = ?", (int(copies[0].rsplit(":", 1)[1]),)).fetchone()[0]
     first: dict[str, int] = {}
     for session, message in (c.removeprefix("hermes:").rsplit(":", 1) for c in copies):
         first[session] = min(int(message), first.get(session, int(message)))
     for session, row in first.items():
         row = db.execute(f"SELECT coalesce(min(id), ?) FROM messages WHERE session_id = ? AND {uid} ="
                          f" (SELECT {uid} FROM messages WHERE id = ?)", (row, session, row)).fetchone()[0]
+        for other in json.loads(joined or "[]"):
+            sent = db.execute("SELECT m.id, m.content, s.source FROM messages m JOIN sessions s ON s.id = m.session_id"
+                              f" WHERE m.session_id = ? AND m.role = 'user' AND {uid} = ? ORDER BY m.id LIMIT 1",
+                              (session, other)).fetchone()
+            if sent and _authored(sent[1], str(sent[2])):
+                row = max(row, sent[0])
         if any(f"hermes:{session}:{later}" not in copies and not _from_compaction(content)
                for later, content in db.execute(
                    "SELECT id, content FROM messages WHERE session_id = ? AND id > ?"
@@ -719,8 +719,8 @@ def _turn_message(state_db: str | Path, session_id: str) -> tuple[str, str, bool
     """(locator, owner-authored text, moved) of the message that opened the session's current turn, or None.
 
     The newest user row (injected rows count, a compaction's own todo list does not) must be owner-authored, and its
-    turn still open (`_turn_over`). `moved`: the row carries Hermes's todo list and no other row holds the message at
-    its time, so a compaction may have put an old one back at a new time.
+    turn still open (`_turn_over`). `moved`: the first row that holds the message at its time carries Hermes's todo list,
+    so a compaction may have put an old one back at a new time.
     """
     try:
         db = sqlite3.connect(f"file:{Path(state_db).resolve()}?mode=ro", uri=True)
@@ -735,6 +735,8 @@ def _turn_message(state_db: str | Path, session_id: str) -> tuple[str, str, bool
             copies = message_copies(state_db, locator)
             if _turn_over(db, copies):
                 return None
+            oldest = db.execute("SELECT content FROM messages WHERE id = ?",
+                                (min(int(c.rsplit(":", 1)[1]) for c in copies),)).fetchone()[0]
         finally:
             db.close()
         authored = authored_text(state_db, session_id, newest[0])
@@ -742,7 +744,7 @@ def _turn_message(state_db: str | Path, session_id: str) -> tuple[str, str, bool
         return None
     if authored is None:
         return None  # an injected turn (kanban wake, cron delivery) is not the owner's answer
-    return locator, authored, _TODO_HEADER.strip() in str(newest[1]) and len(copies) == 1
+    return locator, authored, _TODO_HEADER.strip() in str(oldest)
 
 
 def approval(state_db: str | Path, session_id: str, quote: str, mode: str) -> tuple[str, str, dict | None] | None:
