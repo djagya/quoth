@@ -1571,7 +1571,8 @@ def _timed(fn, *args, **kwargs):
 def _reply_allows(reply: dict, action: str, ids: list[int], text: str | None) -> bool:
     """Whether the owner's review-grammar reply covers this decision: an assent approves apply and
     accept, "drop N…" rejects at most that many, "N: text" edits one memory to that text ("#N: text"
-    the memory N). A forget is not said by "drop N" or a new text, but may be said in the words after "N:"."""
+    the memory N). A forget is any words after "#N:", its memory's id; after a round's number
+    they must say so, since undo cannot revert a forget."""
     if action in ("apply", "accept"):
         return reply["assent"]
     if action == "reject":
@@ -1579,7 +1580,9 @@ def _reply_allows(reply: dict, action: str, ids: list[int], text: str | None) ->
     said = [words for n, words in reply["edits"].items() if isinstance(n, int) or n == f"#{ids[0]}"]
     if action == "edit":
         return any(reply_key(words) == reply_key(text or "") for words in said)
-    return not reply["drop"] and (not reply["edits"] or any(map(says_to_drop, said)))
+    if not reply["edits"]:
+        return not reply["drop"]
+    return f"#{ids[0]}" in reply["edits"] or any(map(says_to_drop, said))
 
 
 def _clusters(ids, sims, known: dict, status: dict, min_score: float) -> list[dict]:

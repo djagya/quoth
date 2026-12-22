@@ -1042,7 +1042,10 @@ def test_an_edit_takes_only_the_owners_own_text(provider, served, state_db):
 @pytest.mark.parametrize("reply, allowed", [
     ("#1: forget this one", True), ("1: forget this one", True), ("#1: удали это воспоминание", True),
     ("#1: this is wrong, delete it from memory", True), ("Two things. 1: forget that I smoke. 2: Likes tea.", True),
-    ("#9: forget this one", False), ("1: Lives in Vienna", False), ("ok, drop 1", False),
+    # After the memory's own id any words will do: the assistant judges what they mean.
+    ("#1: удалить", True), ("#1: уже неправда, удалите", True), ("#1: no longer true", True),
+    ("ok, drop 2, #1: forget this one", True),
+    ("#9: forget this one", False), ("#9: удалить", False), ("1: Lives in Vienna", False), ("ok, drop 1", False),
 ])
 def test_a_forget_may_be_said_after_the_items_number(provider, served, state_db, reply, allowed):
     app, _ = served
