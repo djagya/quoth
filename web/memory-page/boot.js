@@ -42,7 +42,8 @@
   const TO_READ = ['accept', 'keep', 'none'];
   const CLEANUP = ['duplicate', 'covered', 'stale', 'reject'];
   const REASONS = {pending_queue_large: 'more than 40 waiting', pending_queue_old: 'oldest waiting over two weeks',
-    core_picks_behind: 'the nightly pick is behind', core_stale: 'the published core is out of date', core_unpublished: 'no core published yet'};
+    core_picks_behind: 'the nightly pick is behind', core_stale: 'the published core is out of date', core_unpublished: 'no core published yet',
+    core_unreadable: 'the published core cannot be read'};
   const ICONS = {
     home: ['M4 11.5 12 5l8 6.5', 'M6 10v9h12v-9', 'M10 19v-5h4v5'],
     quill: ['M19.5 4.5C13 5 8.5 9.5 7 16l-1.5 3.5L9 18c6.5-1.5 10.5-6.5 10.5-13.5Z', 'M7 16.5l5-5'],
