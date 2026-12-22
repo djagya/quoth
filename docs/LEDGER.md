@@ -372,8 +372,8 @@ first), up to `budget × (1 − headroom)` characters (default 6000 × 0.8 = 4,8
 2. the claims a scheduled job picked, in pick order (below); before the first pick, the other
    reviewed claims by (kind, id) instead.
 
-A permission or boundary for the assistant (`consent`) stays out: it belongs in the skill of the
-task it is about, or in the assistant's standing instructions. A `consent` claim still waits for the owner's review and is still
+A permission or boundary for the assistant (`consent`) stays out: it belongs in the
+assistant's skills. A `consent` claim still waits for the owner's review and is still
 found by search.
 
 Picks are added one by one against the limit: a pick that does not fit is skipped

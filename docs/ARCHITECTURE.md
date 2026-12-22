@@ -4,9 +4,9 @@ quoth gives a personal AI assistant two kinds of memory and keeps them apart:
 
 - **evidence**: what the owner's Markdown vault says, served from an immutable snapshot
   with exact provenance (path, heading, line range);
-- **core memory**: facts in a ledger; a short block of them (the owner's permissions and
-  corrections, then the memories a scheduled job picks, each exactly as stored and dated)
-  the assistant loads every session, and a memory search in every `evidence_bundle` query.
+- **core memory**: facts in a ledger; a short block of them (the owner's corrections, then
+  the memories a scheduled job picks, each exactly as stored and dated) the assistant loads
+  every session, and a memory search in every `evidence_bundle` query.
 
 Everything runs locally on CPU. Nothing listens on the network.
 
