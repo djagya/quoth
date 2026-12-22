@@ -84,12 +84,13 @@ def compile_core(conn, budget_chars: int = CORE_BUDGET, headroom: float = 0.2, *
         rest = [r for r in reviewed if not _always(r)]
     else:
         # An edited or replaced pick stays picked through its reviewed successor; an unreviewed replacement waits for
-        # the next pick. A pick the owner dropped leads to what its subject says now.
+        # the next pick. A pick the owner dropped leads to its subject's newest reviewed value.
         after = {c["id"]: c["superseded_by"] for c in claims(conn)}
         for (claim_id,) in conn.execute("SELECT id FROM claims WHERE review_status = 'rejected'").fetchall():
             if claim_id in picked:
                 subject = _subject(_graph(conn, claim_id), claim_id)
-                after[claim_id] = next((r["id"] for r in subject if r["id"] in rows), None)
+                after[claim_id] = next((r["id"] for r in reversed(subject)
+                                        if r["id"] in rows and _reviewed(rows[r["id"]])), None)
         reviewed_ids = {i for (i,) in conn.execute("SELECT id FROM claims WHERE reviewed_at IS NOT NULL")}
         current = []
         for claim_id in picked:

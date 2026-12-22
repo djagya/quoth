@@ -176,6 +176,22 @@ def test_a_reviewed_value_current_again_takes_the_place_of_the_dropped_pick(ledg
     assert compile_core(ledger)["claim_ids"] == [first]
 
 
+@pytest.mark.parametrize("reviewed", [False, True])
+def test_a_dropped_pick_that_linked_two_subjects_leads_to_the_newest_reviewed_value(ledger, reviewed):
+    job = _auto(ledger, "Works at Ember.", "identity", key="job", valid_from="2026-08-01")
+    out = core.propose(ledger, text="Lives in Quendorf.", kind="identity", origin="owner_statement", proposer="t",
+                       evidence_quote="Lives in Quendorf.", evidence_locator="hermes:tg1:9", verifier=lambda loc, q: True,
+                       subject_key="city", supersedes=job, valid_from="2026-09-01", auto=True, now=T0)
+    linked = out["claim"]["id"]
+    _pick(ledger, [linked])
+    new = _auto(ledger, "Lives in Brask.", "identity", key="city", valid_from="2026-09-15")
+    core.accept(ledger, new, now=T0)
+    core.reject(ledger, linked)
+    if reviewed:
+        core.accept(ledger, job, now=T0)
+    assert compile_core(ledger)["claim_ids"] == [new]
+
+
 def test_history_added_after_the_drop_does_not_push_the_reviewed_value_out(ledger):
     old = _auto(ledger, "Lives in Quendorf.", "identity", key="city")
     _pick(ledger, [old])
