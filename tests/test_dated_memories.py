@@ -20,13 +20,14 @@ from quoth.ledger import authored as ep_authored
 from quoth.db import open_db
 from quoth.embed.backends import get_embedder
 from quoth.embed.store import embed_chunks
+from quoth.evals.claims_gold import Resolver
 from quoth.evidence_service import ReadOnlyEvidence
 from quoth.ingest import ingest_vault
 from quoth.ledger import core
 from quoth.ledger.authored import StateDbVerifier, _authored, message_time, not_injected_sql
 from quoth.ledger.cli import main as ledger_cli
 from quoth.ledger.compile import compile_core, core_input
-from quoth.control.memory import MemoryViews
+from quoth.control.memory import MemoryViews, connect_ro
 from quoth.refresh import sha
 from quoth.serving import ServingSnapshot
 from conftest import hermes_compact, write_vault
@@ -713,7 +714,7 @@ def test_auto_propose_health_and_digest_do_not_scan_per_claim(conn):
 
 
 def _row(conn, claim_id):
-    return tuple(conn.execute("SELECT review_status, valid_to, superseded_by, superseded_at, forget_reason, reviewed_at"
+    return tuple(conn.execute("SELECT review_status, valid_to, superseded_by, forget_reason, reviewed_at"
                               " FROM claims WHERE id = ?", (claim_id,)).fetchone())
 
 
@@ -995,9 +996,15 @@ def test_the_owners_edit_of_a_pending_replacement_joins_until_it_is_undone(conn)
     assert _accepted_now(conn) == ["Lives in Brask.", "Works at Grove."]
 
 
+def _before_0007(conn):
+    """The ledger as a release that stored ends and successors has it."""
+    if conn.execute("DELETE FROM ledger_migrations WHERE version = 7").rowcount:
+        conn.execute("ALTER TABLE claims ADD COLUMN superseded_at TEXT")
+
+
 def _as_0_19_left_it(conn):
-    """What the upgrade has not done yet: 0.19 stored ends and successors, and never marked the redate as run."""
-    conn.execute("DELETE FROM ledger_migrations WHERE version = 7")
+    """What the upgrade has not done yet: 0.19 stored ends, and never marked the redate as run."""
+    _before_0007(conn)
     conn.execute("PRAGMA user_version = 0")
 
 
@@ -1417,8 +1424,8 @@ def test_a_value_ends_where_the_correction_after_it_starts_not_where_the_correct
 def test_nothing_a_later_value_did_is_stored_on_the_one_it_replaced(conn):
     old, new = (_fact(conn, f"Lives in {city}.", day)["claim"]["id"] for city, day in (("Brask", "2026-01-01"),
                                                                                     ("Quendorf", "2026-06-01")))
-    stored = "SELECT valid_to, superseded_by, superseded_at FROM claims WHERE id = ?"
-    assert tuple(conn.execute(stored, (old,)).fetchone()) == (None, None, None)
+    stored = "SELECT valid_to, superseded_by FROM claims WHERE id = ?"
+    assert tuple(conn.execute(stored, (old,)).fetchone()) == (None, None)
     assert (core.get(conn, old)["valid_to"], core.get(conn, old)["superseded_by"]) == ("2026-06-01T00:00:00.000Z", new)
     assert core.forget(conn, new, "moved", now=NOW)["valid_to"] == NOW == conn.execute(stored, (new,)).fetchone()[0]
 
@@ -1431,10 +1438,10 @@ def test_an_upgraded_ledger_reads_its_ends_from_its_subjects_and_drops_the_store
     oslo = _fact(old, "Lives in Oslo.", "2026-12-13", accept=True, now="2026-12-13T10:00:00.000Z")["claim"]["id"]
     job = _fact(old, "Works at Ember.", "2026-02-01", key="job")["claim"]["id"]
     core.forget(old, job, "left", now=NOW)
+    _before_0007(old)
     for cid, by in ((quendorf, berlin), (berlin, oslo)):
         old.execute("UPDATE claims SET valid_to = '2026-12-13T00:00:00.000Z', superseded_by = ?, superseded_at = ?"
                     " WHERE id = ?", (by, NOW, cid))
-    old.execute("DELETE FROM ledger_migrations WHERE version = 7")
     old.close()
     conn = core.open_ledger(path)
     assert _current_texts(conn) == ["Lives in Oslo."]
@@ -1442,8 +1449,54 @@ def test_an_upgraded_ledger_reads_its_ends_from_its_subjects_and_drops_the_store
             for h in core.history(conn, [oslo])[oslo]] == [
         (berlin, "2026-03-01", "2026-12-13", oslo), (quendorf, "2026-11-20", "2026-11-20", berlin)]
     assert [tuple(r) for r in conn.execute("SELECT id, valid_to FROM claims WHERE valid_to IS NOT NULL"
-                                           " OR superseded_by IS NOT NULL OR superseded_at IS NOT NULL")] == [(job, NOW)]
+                                           " OR superseded_by IS NOT NULL")] == [(job, NOW)]
     assert core.get(conn, job)["forget_reason"] == "left" and not core.get(conn, job)["current"]
+    conn.close()
+
+
+@pytest.mark.parametrize("write", [  # every statement with which 0.21 stores or clears an end (its core.py)
+    "UPDATE claims SET superseded_by = 2, valid_to = '2026-06-01T00:00:00.000Z', superseded_at = '{now}' WHERE id = 1",
+    "UPDATE claims SET review_status = 'expired', superseded_at = '{now}', superseded_by = 2 WHERE id = 1",
+    "UPDATE claims SET review_status = 'accepted', valid_to = NULL, superseded_at = NULL, superseded_by = NULL WHERE id = 1"])
+def test_a_sidecar_of_the_release_before_fails_when_it_stores_an_end_on_an_upgraded_ledger(tmp_path, write):
+    # `quoth ledger health` of the new release upgrades the file while the old sidecar still has it open.
+    path = tmp_path / "ledger.db"
+    old = core.open_ledger(path)
+    first, second = (_fact(old, f"Lives in {c}.", d)["claim"]["id"] for c, d in (("Brask", "2026-01-01"), ("Quendorf", "2026-06-01")))
+    assert (first, second) == (1, 2)
+    _before_0007(old)
+    old.execute(write.format(now=NOW))  # as it did all along
+    old.execute("UPDATE claims SET review_status = 'accepted' WHERE id = 1")
+    new = core.open_ledger(path)
+    seen = core.claims(new)
+    with pytest.raises(sqlite3.OperationalError, match="superseded_at"):
+        old.execute(write.format(now=NOW))
+    assert core.claims(new) == seen and [c["current"] for c in seen] == [False, True]
+    old.close()
+    new.close()
+
+
+def test_a_read_only_open_of_a_ledger_not_upgraded_yet_is_refused_by_name(tmp_path, capsys):
+    path = tmp_path / "ledger.db"
+    old = core.open_ledger(path)
+    first = _fact(old, "Lives in Brask.", "2026-01-01")["claim"]["id"]
+    _fact(old, "Lives in Quendorf.", "2026-06-01")
+    _before_0007(old)
+    old.close()
+    conn = connect_ro(path)
+    for read in (lambda: core.get(conn, first), lambda: core.accepted_current(conn), lambda: core.timeline(conn),
+                 lambda: core.health(conn), lambda: core.history(conn, [first])):
+        with pytest.raises(RuntimeError, match="quoth ledger health"):
+            read()
+    conn.close()
+    resolver = Resolver.open(path)
+    with pytest.raises(RuntimeError, match="quoth ledger health"):
+        resolver._row(first)
+    resolver.close()
+    assert ledger_cli(["--ledger", str(path), "nudge"]) == 1 and "quoth ledger health" in capsys.readouterr().err
+    core.open_ledger(path).close()  # what `quoth ledger health` does first
+    conn = connect_ro(path)
+    assert not core.get(conn, first)["current"]
     conn.close()
 
 

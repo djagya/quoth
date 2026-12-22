@@ -50,8 +50,8 @@ def _nudge(ledger_path: str) -> int:
             line = nudge_line(core.health(conn))
         finally:
             conn.close()
-    except sqlite3.Error:
-        print(json.dumps({"error": "ledger_unavailable"}), file=sys.stderr)
+    except (sqlite3.Error, RuntimeError) as exc:
+        print(json.dumps({"error": "ledger_unavailable", "reason": str(exc)}), file=sys.stderr)
         return 1
     if line:
         print(line)
