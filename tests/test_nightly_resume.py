@@ -9,7 +9,7 @@ import pytest
 from quoth import nightly
 from quoth.freshness import successor
 from quoth.refresh import sha
-from test_nightly import scores, setup
+from test_nightly import setup, suite_eval, suite_file
 from test_refresh import FakeEmbedder
 from conftest import gate_set
 
@@ -37,11 +37,10 @@ def interrupted(src, vault, target):
 
 def invoke(tmp_path, pointer, vault, **settings):
     args = dict(embedder=FakeEmbedder(),
-        evaluate=lambda *a: (scores(), scores(), {'synthetic_fixture': True}),
+        suite=suite_file(tmp_path), suite_evaluate=suite_eval(),
         self_check=lambda *a: {'synthetic_fixture': True})
     args.update(settings)
-    return nightly.run(pointer, vault, tmp_path / 'staging', tmp_path / 'receipts',
-        tmp_path / 'golden', tmp_path / 'runner', **args)
+    return nightly.run(pointer, vault, tmp_path / 'staging', tmp_path / 'receipts', **args)
 
 
 def test_interrupted_nightly_reuses_exact_target_and_committed_batch(tmp_path):
@@ -76,9 +75,8 @@ def test_interrupted_nightly_reuses_exact_target_and_committed_batch(tmp_path):
     assert saved['resumed_from'] == str(target)
     # Closed receipt surface: only one new field; no copied checkpoint or note data.
     assert set(saved) == {'schema', 'gate', 'outcome', 'reasons', 'seconds', 'receipt_id',
-        'old', 'candidate', 'resumed_from', 'current_metrics', 'candidate_metrics', 'eval',
-        'lost_gold_ids', 'gate_mode', 'excused_lost_gold', 'new', 'self_check', 'removed',
-        'serving_quality', 'recorded_at', 'deprecated'}
+        'old', 'candidate', 'resumed_from', 'suite', 'eval', 'lost_gold_ids', 'gate_mode',
+        'excused_lost_gold', 'new', 'self_check', 'removed', 'serving_quality', 'recorded_at'}
     assert 'Synthetic evidence' not in json.dumps(saved)
 
 
@@ -112,7 +110,7 @@ def test_resumed_candidate_still_gated_and_rolled_back_on_failed_check(tmp_path,
     def fail(*a):
         raise RuntimeError('synthetic probe failure')
 
-    settings = ({'evaluate': lambda *a: (scores(), scores(False, 0, 0), {})}
+    settings = ({'suite_evaluate': suite_eval(1)}
                 if outcome == 'HOLD' else {'self_check': fail})
     receipt = invoke(tmp_path, pointer, vault, **settings)
     assert receipt['outcome'] == outcome
@@ -185,8 +183,7 @@ def test_busy_cli_is_silent_and_does_not_inspect_checkpoints(tmp_path, monkeypat
         fcntl.flock(lock, fcntl.LOCK_EX)
         assert main(['refresh-nightly', '--pointer', str(pointer), '--vault', str(vault),
             '--staging', str(target.parent), '--receipts', str(receipts),
-            '--gate-set', str(tmp_path / 'golden.jsonl'),
-            '--private-runner', str(tmp_path / 'runner')]) == 0
+            '--suite', str(suite_file(tmp_path))]) == 0
     assert not capsys.readouterr().out
     assert not list(receipts.glob('*.json'))
     assert (sha(target), target.with_suffix('.checkpoint.json').read_bytes()) == before
@@ -195,7 +192,6 @@ def test_busy_cli_is_silent_and_does_not_inspect_checkpoints(tmp_path, monkeypat
 
 def test_cli_interrupted_resumed_switch_with_real_pair_scoring(tmp_path, monkeypatch, capsys):
     import numpy as np
-    from quoth import quality
     from quoth.cli import main
     from quoth.evidence import evidence_bundle
     from quoth.search import search
@@ -206,18 +202,13 @@ def test_cli_interrupted_resumed_switch_with_real_pair_scoring(tmp_path, monkeyp
     from quoth import recall_defaults
     monkeypatch.setattr(recall_defaults, 'RETRIEVAL', 'dense')
     src, vault, pointer = setup(tmp_path)
-    (vault / 'new.md').write_text('# New\nSynthetic evidence.')
+    # Two changed notes, so the build has two batches. No added note: the suite gate counts a
+    # non-gold note among the injected ones against its precision.
+    (vault / 'deleted.md').write_text('# Second\nSynthetic evidence.')
     row = {'id': 'fixture-1', 'question': 'Synthetic evidence', 'kind': 'ordinary',
            'expected_paths': ['a.md', 'deleted.md']}
     golden = gate_set(tmp_path / 'golden.jsonl', [row])
-    (tmp_path / 'real-questions-v2.jsonl').write_text(json.dumps(row) + '\n')
-    runner = tmp_path / 'runner.py'
-    runner.write_text('''def validate(rows):
-    assert len(rows) == 1
-def metrics(h5, h10, expected):
-    ranks = [i for i, h in enumerate(h10, 1) if h['path'] in expected]
-    return {'hit@10': int(bool(ranks)), 'mrr@10': 1 / ranks[0] if ranks else 0}
-''')
+    suite = suite_file(tmp_path, [{'id': 'guard', 'path': golden.name, 'role': 'regression'}], fixture='tests')
 
     class QueryFake(FakeEmbedder):
         def embed_query(self, text):
@@ -226,7 +217,6 @@ def metrics(h5, h10, expected):
             return vector
 
     monkeypatch.setattr(nightly, 'get_embedder', lambda *a, **kw: QueryFake())
-    monkeypatch.setattr(quality, 'get_embedder', lambda *a, **kw: QueryFake())
 
     def synthetic_check(selected, identity, run_embedder):
         # Real read-only admission/retrieval; deterministic local model instead
@@ -261,7 +251,7 @@ def metrics(h5, h10, expected):
     staging, receipts = tmp_path / 'staging', tmp_path / 'receipts'
     args = ['refresh-nightly', '--pointer', str(pointer), '--vault', str(vault),
         '--staging', str(staging), '--receipts', str(receipts),
-        '--gate-set', str(golden), '--private-runner', str(runner)]
+        '--suite', str(suite), '--suite-fixture', 'tests']
     before = sha(src)
     with pytest.raises(KeyboardInterrupt):
         main(args)
@@ -279,16 +269,15 @@ def metrics(h5, h10, expected):
     assert saved['candidate'] == saved['resumed_from'] == str(target)
     assert pointer.resolve() == target and sha(src) == before
     assert not checkpoint.exists()
-    assert saved['serving_quality']['status'] == 'measured'
-    assert saved['current_metrics']['synthetic']['recall@10'] == 1
-    assert saved['candidate_metrics']['synthetic']['recall@10'] == 1
+    assert saved['serving_quality'] == {'status': 'not_measured', 'reason': 'suite_gate'}
+    guard = saved['suite']['sets']['guard']
+    assert guard['current']['vault.hit@10'] == guard['candidate']['vault.hit@10'] == 1
     manifest = json.loads(target.with_suffix('.manifest.json').read_text())
     assert manifest['embed']['embedded'] == 1
     print('synthetic interrupted/resumed CLI receipt readback:', json.dumps({
         'schema': saved['schema'], 'outcome': saved['outcome'],
         'candidate': target.name, 'resumed_from': Path(saved['resumed_from']).name,
-        'reasons': saved['reasons'], 'current_metrics': saved['current_metrics'],
-        'candidate_metrics': saved['candidate_metrics'], 'lost_gold_ids': saved['lost_gold_ids'],
+        'reasons': saved['reasons'], 'sets': saved['suite']['sets'], 'lost_gold_ids': saved['lost_gold_ids'],
         'seconds': saved['seconds'], 'remaining_chunks_embedded': manifest['embed']['embedded'],
         'serving_quality_status': saved['serving_quality']['status'],
         'pointer_matches_candidate': pointer.resolve() == target,

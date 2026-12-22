@@ -1,8 +1,6 @@
 """Nightly safety/gate tests: synthetic DBs, no live vault/model/serving writes."""
-import asyncio
 from concurrent.futures import ThreadPoolExecutor
 import fcntl
-import gc
 import json
 from pathlib import Path
 import threading
@@ -19,10 +17,41 @@ from test_freshness import accepted
 from test_refresh import FakeEmbedder
 
 
-def scores(hit=True, recall=1.0, mrr=1.0):
-    return {d: {'n': 1, 'hit@10': float(hit), 'mrr@10': mrr,
-                'recall@10': recall, 'items': {'q1': hit}}
-            for d in ('private', 'synthetic')}
+NO_MEMORY = [{'id': 'nm', 'builtin': 'no-memory', 'role': 'regression'},
+             {'id': 'nmq', 'builtin': 'no-memory', 'role': 'quality'},
+             {'id': 'dev', 'builtin': 'no-memory', 'role': 'tune', 'split': 'dev'}]
+
+
+def suite_file(tmp_path, sets=NO_MEMORY, fixture='private', name='suite.json', **extra):
+    path = tmp_path / name
+    path.write_text(json.dumps({'schema': 'quoth-evalsuite/v1', 'name': 'nightly-test',
+                                'fixture': fixture, 'sets': sets, **extra}))
+    return path
+
+
+def comparison(**sets):
+    """A suite comparison, as `compare_suites` returns it: {set id: (role, exit code)}."""
+    out = {'schema': 'quoth-evalsuite-compare/v1', 'problems': [], 'sets': {}}
+    for sid, (role, code) in sets.items():
+        out['sets'][sid] = {'role': role, 'exit': code, 'result': {0: 'pass', 1: 'fail', 3: 'incomparable'}[code],
+                            'excused_reasons': {'e1': 'gold_note_changed'},
+                            'compare': {'lost_gold': ['l1', 'e1'], 'excused_lost_gold': ['e1'],
+                                        'checks': [{'metric': 'm.ok', 'result': 'pass'},
+                                                   {'metric': 'm.bad', 'result': 'fail' if code else 'pass'}],
+                                        'paired': {'vault_hit@10': {'p': 0.01, 'significant': True,
+                                                                    'direction': 'worse'}},
+                                        'quality_failed_on': ['vault_hit@10'] if role == 'quality' and code else []}}
+    codes = [code for _, code in sets.values()]
+    out['exit'] = 3 if 3 in codes else 1 if 1 in codes else 0
+    out['result'] = {0: 'pass', 1: 'fail', 3: 'incomparable'}[out['exit']]
+    return out
+
+
+def suite_eval(code=0, evidence=None):
+    """A fake suite evaluator: one regression set `guard` that passes (0) or fails (1)."""
+    def evaluate(*args, **kwargs):
+        return comparison(guard=('regression', code)), dict(evidence or {'synthetic_fixture': True})
+    return evaluate
 
 
 def setup(tmp_path):
@@ -33,39 +62,14 @@ def setup(tmp_path):
     return src, vault, pointer
 
 
-def run(tmp_path, evaluate=None, self_check=None, **kwargs):
+def run(tmp_path, suite_evaluate=None, self_check=None, **kwargs):
     src, vault, pointer = setup(tmp_path)
     args = dict(pointer=pointer, vault=vault, staging=tmp_path / 'staging',
-                receipts=tmp_path / 'receipts', gate_set=tmp_path / 'golden.jsonl',
-                private_runner=tmp_path / 'runner.py', embedder=FakeEmbedder(),
-                evaluate=evaluate or (lambda *a: (scores(), scores(), {'synthetic_fixture': True})),
+                receipts=tmp_path / 'receipts', suite=suite_file(tmp_path), embedder=FakeEmbedder(),
+                suite_evaluate=suite_evaluate or suite_eval(),
                 self_check=self_check or (lambda *a: {'synthetic_fixture': True}))
     args.update(kwargs)
     return nightly.run(**args), src, pointer
-
-
-def test_gate_exact_threshold_and_zero_gold_guard():
-    a, b = scores(), scores(recall=0.99)
-    assert nightly.gate(a, b) == ([], {'private': [], 'synthetic': []},
-                                  {'private': [], 'synthetic': []})
-    b['synthetic']['recall@10'] = 0.989
-    assert 'synthetic_recall@10_regressed' in nightly.gate(a, b)[0]
-    b = scores(mrr=0.99999)
-    assert nightly.gate(a, b)[0] == ['private_mrr@10_regressed']
-    a, b = scores(False, 0.0, 0.0), scores(False, 0.0, 0.0)
-    a['synthetic']['items'] = {'lost': True, 'gain': False}
-    b['synthetic']['items'] = {'lost': False, 'gain': True}
-    assert nightly.gate(a, b)[1]['synthetic'] == ['lost']
-
-
-def test_gate_refuses_nan_and_different_sets():
-    a, b = scores(), scores(mrr=float('nan'))
-    with pytest.raises(ValueError, match='metric'):
-        nightly.gate(a, b)
-    b = scores()
-    b['private']['items'] = {'other': True}
-    with pytest.raises(ValueError, match='item_set'):
-        nightly.gate(a, b)
 
 
 def test_switch_receipt_modes_and_source_unchanged(tmp_path):
@@ -83,11 +87,11 @@ def test_switch_receipt_modes_and_source_unchanged(tmp_path):
 
 
 def test_hold_retains_candidate_and_pointer(tmp_path):
-    r, src, pointer = run(tmp_path, evaluate=lambda *a: (scores(), scores(False, 0, 0), {}))
+    r, src, pointer = run(tmp_path, suite_evaluate=suite_eval(1))
     assert r['outcome'] == 'HOLD'
     assert pointer.resolve() == src
     assert Path(r['candidate']).exists()
-    assert r['lost_gold_ids'] == {'private': ['q1'], 'synthetic': ['q1']}
+    assert r['lost_gold_ids'] == {'guard': ['l1', 'e1']}
 
 
 def test_failed_probe_rolls_back_no_retention(tmp_path):
@@ -127,18 +131,9 @@ def test_the_real_gate_and_self_check_load_the_model_once_in_one_process(tmp_pat
     (vault / 'later.md').write_text('# Later\nA note added after the snapshot was built.\n')
     pointer = tmp_path / 'serving.db'
     pointer.symlink_to(src)
-    row = {'id': 'synthetic-1', 'question': 'original evidence', 'kind': 'ordinary',
-           'expected_paths': ['a.md']}
-    golden = gate_set(tmp_path / 'golden.jsonl', [row])
-    private = tmp_path / 'real-questions-v2.jsonl'
-    private.write_text(json.dumps({**row, 'id': 'private-fixture-1'}) + '\n')
-    runner = tmp_path / 'fixture-runner.py'
-    runner.write_text('''def validate(rows):
-    assert rows and len({r['id'] for r in rows}) == len(rows)
-def metrics(h5, h10, expected):
-    ranks = [i for i, h in enumerate(h10, 1) if h['path'] in expected]
-    return {'hit@10': int(bool(ranks)), 'mrr@10': 1 / ranks[0] if ranks else 0}
-''')
+    golden = gate_set(tmp_path / 'golden.jsonl', [{'id': 'synthetic-1', 'question': 'original evidence',
+                                                   'kind': 'ordinary', 'expected_paths': ['a.md']}])
+    suite = suite_file(tmp_path, [{'id': 'guard', 'path': golden.name, 'role': 'regression'}], fixture='tests')
     made = []
 
     def load(*a, **kw):  # every copy of bge-m3 this process loads, as a weak reference
@@ -147,21 +142,14 @@ def metrics(h5, h10, expected):
         return model
 
     monkeypatch.setattr(nightly, 'get_embedder', load)
-    held = []
-
-    def quality(*args, **kwargs):  # the stage after the self-check, which loads its own copy
-        gc.collect()
-        held.append([ref() is not None for ref in made])
-        raise RuntimeError('synthetic: no quality set')
-
-    receipt = nightly.run(pointer, vault, tmp_path / 'staging', tmp_path / 'receipts', golden, runner,
-                          embedder=WordVectors(), quality_evaluate=quality)
+    receipt = nightly.run(pointer, vault, tmp_path / 'staging', tmp_path / 'receipts', suite=suite,
+                          suite_fixture='tests', embedder=WordVectors())
     assert receipt['outcome'] == 'SWITCH', receipt['reasons']
-    assert receipt['current_metrics']['private']['mrr@10'] == receipt['candidate_metrics']['private']['mrr@10'] == 1
+    guard = receipt['suite']['sets']['guard']
+    assert guard['current']['vault.mrr'] == guard['candidate']['vault.mrr'] == 1
     assert receipt['self_check'] == {'in_process': True, 'snapshot_id': receipt['new']['snapshot_id'],
                                      'hits': 1, 'tools': ['evidence_bundle']}
     assert len(made) == 1  # the gate's copy answered the self-check: no child, no second load
-    assert held == [[False]]  # and the run lets go of it before the quality stage
 
 
 def test_a_failed_in_process_self_check_names_only_the_tools_error(tmp_path, monkeypatch):
@@ -224,15 +212,15 @@ def test_the_gates_model_reaches_the_self_check_as_an_argument(tmp_path, monkeyp
     monkeypatch.setattr(nightly, 'get_embedder', lambda *a, **kw: object())  # a new copy per load
     seen = {}
 
-    def evaluate(old, candidate, gate_set, runner, run_embedder):  # the gate gets the run's loader
+    def evaluate(*args, run_embedder, **kwargs):  # the gate gets the run's loader
         seen['gate'] = run_embedder()
-        return scores(), scores(), {}
+        return suite_eval()()
 
     def self_check(pointer, identity, run_embedder):  # the self-check gets the same one
         seen['probe'] = run_embedder()
         return {'synthetic_fixture': True}
 
-    r, src, pointer = run(tmp_path, evaluate=evaluate, self_check=self_check)
+    r, src, pointer = run(tmp_path, suite_evaluate=evaluate, self_check=self_check)
     assert r['outcome'] == 'SWITCH'
     assert seen['probe'] is seen['gate']  # no module global, no second load: one copy, handed over
 
@@ -246,16 +234,25 @@ def test_disk_shortage_and_failure_receipt(tmp_path, monkeypatch):
     assert 'candidate' not in r
 
 
-def test_fresh_skip_and_lock(tmp_path):
+def test_fresh_skip_and_lock(tmp_path, capsys):
+    from quoth.cli import main
     src, vault = accepted(tmp_path)
     pointer = tmp_path / 'serving.db'
     pointer.symlink_to(src)
-    args = (pointer, vault, tmp_path / 'staging', tmp_path / 'receipts', tmp_path / 'golden', tmp_path / 'runner')
-    assert nightly.run(*args)['outcome'] == 'SKIP'
+    args = (pointer, vault, tmp_path / 'staging', tmp_path / 'receipts')
+    suite = suite_file(tmp_path)
+    assert nightly.run(*args, suite=suite)['outcome'] == 'SKIP'
     assert not (tmp_path / 'staging').exists()
+    before = sha(src), pointer.readlink()
+    assert main(['refresh-nightly', '--pointer', str(pointer), '--vault', str(vault),
+                 '--staging', str(tmp_path / 'staging'), '--receipts', str(tmp_path / 'receipts'),
+                 '--suite', str(suite)]) == 0
+    out, err = capsys.readouterr()
+    assert not out and not err  # SKIP stays silent for cron
+    assert (sha(src), pointer.readlink()) == before
     with pointer.with_name('serving.db.refresh.lock').open('w') as handle:
         fcntl.flock(handle, fcntl.LOCK_EX)
-        assert nightly.run(*args)['outcome'] == 'BUSY'
+        assert nightly.run(*args, suite=suite)['outcome'] == 'BUSY'
 
 
 @pytest.mark.parametrize('bad', ['digest', 'missing', 'manifest', 'regular'])
@@ -363,55 +360,43 @@ def test_real_build_pair_excessive_deletion_fails_closed_with_synthetic_model(tm
     src, vault, pointer = setup(tmp_path)
     (vault / 'deleted.md').unlink()
     from conftest import gate_set
-    row = {'id': 'synthetic-1', 'question': 'old evidence', 'kind': 'ordinary',
-           'expected_paths': ['deleted.md']}
-    golden = gate_set(tmp_path / 'golden.jsonl', [row])
-    private = tmp_path / 'real-questions-v2.jsonl'
-    private.write_text(json.dumps({**row, 'id': 'private-fixture-1'}) + '\n')
-    runner = tmp_path / 'fixture-runner.py'
-    # Synthetic scorer interface; no private payload/code copied into fixtures.
-    runner.write_text('''def validate(rows):
-    assert rows and len({r['id'] for r in rows}) == len(rows)
-def metrics(h5, h10, expected):
-    ranks = [i for i, h in enumerate(h10, 1) if h['path'] in expected]
-    return {'hit@10': int(bool(ranks)), 'mrr@10': 1 / ranks[0] if ranks else 0}
-''')
+    golden = gate_set(tmp_path / 'golden.jsonl', [{'id': 'synthetic-1', 'question': 'old evidence',
+                                                   'kind': 'ordinary', 'expected_paths': ['deleted.md']}])
+    suite = suite_file(tmp_path, [{'id': 'guard', 'path': golden.name, 'role': 'regression'}], fixture='tests')
     class QueryFake(FakeEmbedder):
         def embed_query(self, text):
             vector = np.zeros(1024, dtype='<f4')
             vector[0] = 1
             return vector
     monkeypatch.setattr(nightly, 'get_embedder', lambda *a, **kw: QueryFake())
-    receipt = nightly.run(pointer, vault, tmp_path / 'staging', tmp_path / 'receipts',
-                          golden, runner, embedder=QueryFake())
+    receipt = nightly.run(pointer, vault, tmp_path / 'staging', tmp_path / 'receipts', suite=suite,
+                          suite_fixture='tests', embedder=QueryFake())
     assert receipt['outcome'] == 'FAIL'
     assert receipt['reasons'] == ['gold_drift_excessive']
-    assert receipt['gold_drift'] == {'renamed': 0, 'stale': 2,
-        'ids': ['private-fixture-1', 'synthetic-1']}
-    assert 'current_metrics' not in receipt and 'candidate_metrics' not in receipt
+    assert receipt['gold_drift'] == {'renamed': 0, 'stale': 1, 'ids': ['synthetic-1']}
+    assert 'sets' not in receipt['suite']
     assert pointer.resolve() == src
-    assert not (tmp_path / '__pycache__').exists()
     print('synthetic nightly dry-run:', json.dumps({
         'outcome': receipt['outcome'], 'seconds': receipt['seconds'],
         'gold_drift': receipt['gold_drift']}))
 
 
 def test_external_pointer_change_during_eval_is_not_overwritten(tmp_path):
-    def evaluate(old, candidate, *args):
+    def evaluate(old, candidate, *args, **kwargs):
         pointer = tmp_path / 'serving.db'
         replace_pointer(pointer, candidate)
-        return scores(), scores(), {}
-    r, src, pointer = run(tmp_path, evaluate=evaluate)
+        return suite_eval()()
+    r, src, pointer = run(tmp_path, suite_evaluate=evaluate)
     assert r['outcome'] == 'FAIL'
     assert r['reasons'] == ['recheck_failed']
     assert pointer.resolve() != src
 
 
 def test_vault_drift_during_eval_holds_pointer(tmp_path):
-    def evaluate(*args):
+    def evaluate(*args, **kwargs):
         (tmp_path / 'vault' / 'a.md').write_text('# Drift\nFreshness changed during eval.')
-        return scores(), scores(), {}
-    r, src, pointer = run(tmp_path, evaluate=evaluate)
+        return suite_eval()()
+    r, src, pointer = run(tmp_path, suite_evaluate=evaluate)
     assert r['outcome'] == 'FAIL'
     assert r['reasons'] == ['recheck_failed']
     assert pointer.resolve() == src
@@ -425,30 +410,27 @@ def test_cli_real_subprocess_fail_line_and_receipt(tmp_path):
     result = subprocess.run([sys.executable, '-m', 'quoth.cli', 'refresh-nightly',
         '--pointer', str(pointer), '--vault', str(tmp_path / 'vault'),
         '--staging', str(tmp_path / 'staging'), '--receipts', str(tmp_path / 'receipts'),
-        '--gate-set', str(tmp_path / 'golden.jsonl'),
-        '--private-runner', str(tmp_path / 'private-runner.py')],
+        '--suite', str(suite_file(tmp_path))],
         capture_output=True, text=True, cwd=Path(__file__).resolve().parents[1],
         env={'PYTHONPATH': str(Path(__file__).resolve().parents[1] / 'src')})
     assert result.returncode == 1
-    # The legacy flags still work; off a terminal the deprecation is in the receipt only.
     assert not result.stderr
     lines = result.stdout.splitlines()
     assert len(lines) == 2
     assert lines[0].startswith('FAIL quoth-nightly receipt=')
     receipt = Path(lines[0].split('receipt=', 1)[1])
     assert json.loads(receipt.read_text())['outcome'] == 'FAIL'
-    assert json.loads(receipt.read_text())['deprecated'] == ['private_runner']
+    assert json.loads(receipt.read_text())['reasons'] == ['preflight_failed']
     assert lines[1] == ('RED quoth-heartbeat serving_pointer_invalid,last_run_fail,'
                         'freshness_unconfirmed')
     beat = json.loads((tmp_path / 'heartbeat.json').read_text())
     assert beat['status'] == 'red' and beat['last_run']['outcome'] == 'FAIL'
 
 
-def test_golden_is_required(tmp_path, capsys):
+def test_a_suite_is_required(tmp_path, capsys):
     from quoth.cli import main
     # The packaged fixture set must never silently stand in for the install's private set.
     with pytest.raises(SystemExit) as exc:
         main(['refresh-nightly', '--pointer', str(tmp_path / 'p'), '--vault', str(tmp_path),
-              '--staging', str(tmp_path), '--receipts', str(tmp_path),
-              '--private-runner', str(tmp_path / 'r.py')])
-    assert exc.value.code == 2 and '--gate-set' in capsys.readouterr().err
+              '--staging', str(tmp_path), '--receipts', str(tmp_path)])
+    assert exc.value.code == 2 and '--suite' in capsys.readouterr().err

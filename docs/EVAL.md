@@ -112,7 +112,7 @@ manifest; a private set and its manifest are written with mode 0600.
 | `golden-v1` | `{id, question, lang, expected_paths, scope, kind}` rows (e.g. `eval/golden.jsonl`) | paths become vault sources; `adversarial` → `unanswerable`, `project` → `project_state`, unknown kinds → `fact`; the original kind and scope are kept as `legacy_kind:` and `scope:` tags; `--origin` (default `authored`) |
 | `golden-v3` | rows with `asked_at`, an origin (`real_user`, `assistant_query`, `authored`) and optional `answer_hint` | paths become vault sources; `project-state` → `project_state`; `answer_hint` → `expect.answer_hint`; `domain`, `post_snapshot`, `source_kind`, `temporal_kind`, `expected_event` → `meta`. When a package `manifest.json` sits next to the input, its `dataset.sha256` must match |
 | `ledger-updates` | `{id, steps, query, current, stale}` | a `knowledge_update` row with `current` as a claims source and `stale` as stale sources; the steps go to a ledger seed (`OUT.ledger-seed.jsonl` or `--seed-out`) |
-| `private-v2` | the private gate runner's `real-questions-v2.jsonl`: `{id, question, expected_paths}` plus optional `kind`, `lang`, `origin`, `asked_at` | paths become vault sources; origin `real_user` unless the row records one (`--origin` overrides the default); provenance author `owner`; a missing `lang` is `und`; kinds map as for golden-v1. Rows the runner never scored (no expected paths, or kind `adversarial`/`unanswerable`) become abstain rows, their paths kept as `meta.unjudged_expected_paths`; other keys go to `meta` |
+| `private-v2` | the former private gate runner's `real-questions-v2.jsonl`: `{id, question, expected_paths}` plus optional `kind`, `lang`, `origin`, `asked_at` | paths become vault sources; origin `real_user` unless the row records one (`--origin` overrides the default); provenance author `owner`; a missing `lang` is `und`; kinds map as for golden-v1. Rows the runner never scored (no expected paths, or kind `adversarial`/`unanswerable`) become abstain rows, their paths kept as `meta.unjudged_expected_paths`; other keys go to `meta` |
 
 Both golden mappings have exact inverses, so converting back gives the original rows. Default
 privacy is `private`; pass `--privacy public` only for synthetic input.
@@ -875,12 +875,9 @@ the candidates' text, and rewrites NEWSET at once. With `--ledger`, a picked cla
 be accepted and current there (or, for a past value, still a past value). Once no row is pending, NEWSET is the set to run; its claims
 gold keeps resolving as the ledger changes ([Claims gold](#claims-gold)).
 
-## The nightly gate and daily quality
+## The nightly gate
 
-`quoth refresh-nightly` scores the serving snapshot and the successor on one of two gates:
-an eval suite (`--suite`, below), or the legacy gate set plus private runner
-(`--gate-set`, `--private-runner`, `--quality-set`), which also scores the served snapshot
-once a day. The two cannot be combined.
+`quoth refresh-nightly` scores the serving snapshot and the successor on an eval suite.
 
 ### The nightly suite gate
 
@@ -911,9 +908,9 @@ quoth refresh-nightly --pointer POINTER --vault VAULT --staging DIR --receipts D
 | `tune` | never scored | – |
 
   Latency rules (`latency_ms.*`) are not gated: the two runs share the machine with other
-  work. In `content` mode (only vault content changed, as for the legacy gate) every
-  `max_drop` is at least 0.03 and a row that loses its gold is excused when this refresh
-  changed or deleted one of its gold notes. A set the gate cannot compare (missing on one
+  work. In `content` mode (only vault content changed, see
+  [FRESHNESS.md](FRESHNESS.md#the-gate)) every `max_drop` is at least 0.03 and a row that loses
+  its gold is excused when this refresh changed or deleted one of its gold notes. A set the gate cannot compare (missing on one
   side, not `ok`) fails the run (`suite_incomparable`); more than 10 % stale rows in a set,
   or fewer than 30 left after drops, on either side, fails it as `gold_drift_excessive`.
 - **Receipt.** The nightly receipt's `suite` block: `name`, `fixture`, `sha256`, `roles`,
@@ -927,33 +924,9 @@ quoth refresh-nightly --pointer POINTER --vault VAULT --staging DIR --receipts D
   kept), so `quoth eval suite compare` can replay a decision.
 - **Quality.** The suite's quality sets are measured with the gate, on days the vault
   changed; there is no separate daily serving-quality run (`serving_quality: {status:
-  not_measured, reason: suite_gate}`).
+  not_measured, reason: suite_gate}`, or `deferred` when the run hit its deadline).
 
-Moving from the legacy flags: convert the runner's set with `quoth eval convert --from
-private-v2 real-questions-v2.jsonl real-questions.evalset.jsonl`, list it (and the former
-`--gate-set` and `--quality-set` sets) in a suite, check it with `quoth eval suite validate`,
-and replace the three flags with `--suite`.
+A set in an older format converts with `quoth eval convert` (`--from private-v2`,
+`golden-v1` or `golden-v3`); list it in a suite and check it with `quoth eval suite validate`.
 
-### The legacy gate
-
-Unchanged, for installs that still pass these flags. `--private-runner` is deprecated (it
-executes a Python file): receipts record `deprecated: ["private_runner"]`, and a run at a
-terminal prints a note on stderr; a scheduled run stays silent.
-
-- **Sets.** `--gate-set PATH` (required with `--private-runner`) is the gate's `synthetic`
-  dataset. The `--private-runner PATH` module and the `real-questions-v2.jsonl` file next to
-  it form the `private` dataset (see [FRESHNESS.md](FRESHNESS.md#the-private-gate-runner)).
-  `--quality-set PATH` (optional) fills the daily quality's `golden_v3` block.
-- **Retrieval.** One dry-run prefetch per row on an in-process sidecar over each snapshot (an
-  empty in-memory ledger, one shared BGE-M3, 2 threads, no download). A row whose evidence
-  call does not finish is an error, never a miss.
-- **Scores.** Per row, hit@5, hit@10, MRR@10 and recall@10 of the expected vault paths among
-  the top 10 candidates. Rows without vault gold are not gated; a golden-v1 row that should
-  have gold and has none fails the run (`synthetic_gold_missing`, `quality_gold_missing`).
-- **Gold drift** follows renamed notes and drops rows whose gold is gone, on both sides;
-  more than 10 % stale rows in a dataset, or fewer than 30 rows left after drops, fails
-  the run (`gold_drift_excessive`).
-
-Receipts: `quoth-nightly/v1` (switch decision, both gates), `quoth-serving-quality/v1`
-(daily quality, legacy gate), `quoth-heartbeat/v1`. They hold aggregates and item ids only.
-The legacy gate's rules are in [FRESHNESS.md](FRESHNESS.md#the-gate).
+Receipts: `quoth-nightly/v1` and `quoth-heartbeat/v1`. They hold aggregates and item ids only.

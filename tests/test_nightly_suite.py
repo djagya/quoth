@@ -2,38 +2,33 @@
 
 Unit tests cover the decision pieces (tolerances, excused lost gold, per-role reasons, the
 fixture check, retention of suite runs); `nightly.run` is then driven with a fake suite
-evaluator, and end to end on the public fixture vault with a 1024-dim hash embedder standing
-in for bge-m3 (as the gate parity tests do).
+evaluator, and end to end on the public fixture vault with a deterministic 1024-dim hash
+embedder standing in for bge-m3.
 """
 from __future__ import annotations
 
 import json
 from pathlib import Path
 import shutil
-import sys
+from types import SimpleNamespace
 
 import pytest
 
 from quoth import nightly
+from quoth.db import open_db
+from quoth.embed.backends import HashEmbedder
+from quoth.embed.store import embed_chunks
 from quoth.evals import load_set, write_set
 from quoth.evals.compare import DEFAULT_TOLERANCES, compare
-from test_nightly import setup
+from quoth.freshness import digest, model_contract
+from quoth.ingest import ingest_vault
+from quoth.refresh import code_digests, inventory, sha, validate
+from test_nightly import NO_MEMORY, comparison, setup, suite_file
 from test_refresh import FakeEmbedder
 
 REPO = Path(__file__).resolve().parents[1]
 PUBLIC = REPO / 'eval' / 'public'
-
-
-def suite_file(tmp_path, sets, fixture='private', name='suite.json', **extra):
-    path = tmp_path / name
-    path.write_text(json.dumps({'schema': 'quoth-evalsuite/v1', 'name': 'nightly-test',
-                                'fixture': fixture, 'sets': sets, **extra}))
-    return path
-
-
-NO_MEMORY = [{'id': 'nm', 'builtin': 'no-memory', 'role': 'regression'},
-             {'id': 'nmq', 'builtin': 'no-memory', 'role': 'quality'},
-             {'id': 'dev', 'builtin': 'no-memory', 'role': 'tune', 'split': 'dev'}]
+EMB = HashEmbedder(SimpleNamespace(name='bge-m3', dim=1024))
 
 
 # ------------------------------------------------------------------ decision pieces
@@ -77,25 +72,8 @@ def test_excusable_names_rows_whose_gold_note_changed():
     assert nightly.excusable(rows, changes) == {'a': 'gold_note_changed', 'b': 'gold_note_removed'}
 
 
-def _comparison(**sets):
-    out = {'schema': 'quoth-evalsuite-compare/v1', 'problems': [], 'sets': {}}
-    for sid, (role, code) in sets.items():
-        out['sets'][sid] = {'role': role, 'exit': code, 'result': {0: 'pass', 1: 'fail', 3: 'incomparable'}[code],
-                            'excused_reasons': {'e1': 'gold_note_changed'},
-                            'compare': {'lost_gold': ['l1', 'e1'], 'excused_lost_gold': ['e1'],
-                                        'checks': [{'metric': 'm.ok', 'result': 'pass'},
-                                                   {'metric': 'm.bad', 'result': 'fail' if code else 'pass'}],
-                                        'paired': {'vault_hit@10': {'p': 0.01, 'significant': True,
-                                                                    'direction': 'worse'}},
-                                        'quality_failed_on': ['vault_hit@10'] if role == 'quality' and code else []}}
-    codes = [code for _, code in sets.values()]
-    out['exit'] = 3 if 3 in codes else 1 if 1 in codes else 0
-    out['result'] = {0: 'pass', 1: 'fail', 3: 'incomparable'}[out['exit']]
-    return out
-
-
 def test_suite_gate_reasons_by_role():
-    reasons, lost, excused, report = nightly.suite_gate(_comparison(
+    reasons, lost, excused, report = nightly.suite_gate(comparison(
         guard=('regression', 1), smoke=('smoke', 0), q=('quality', 1)))
     assert reasons == ['suite_guard_regressed', 'suite_q_quality_worse']
     assert lost['guard'] == ['l1', 'e1']
@@ -103,10 +81,10 @@ def test_suite_gate_reasons_by_role():
     assert report['guard']['failed_checks'] == ['m.bad'] and report['smoke']['failed_checks'] == []
     assert report['q']['quality_failed_on'] == ['vault_hit@10']
     assert report['q']['paired']['vault_hit@10']['direction'] == 'worse'
-    assert nightly.suite_gate(_comparison(guard=('regression', 0)))[0] == []
+    assert nightly.suite_gate(comparison(guard=('regression', 0)))[0] == []
     with pytest.raises(nightly.SuiteGateError, match='suite_incomparable'):
-        nightly.suite_gate(_comparison(guard=('regression', 3)))
-    broken = _comparison(guard=('regression', 0))
+        nightly.suite_gate(comparison(guard=('regression', 3)))
+    broken = comparison(guard=('regression', 0))
     broken['problems'] = ['guard: missing in B']
     with pytest.raises(nightly.SuiteGateError, match='suite_incomparable'):
         nightly.suite_gate(broken)
@@ -145,20 +123,20 @@ def test_prune_keeps_the_newest_suite_runs_and_nothing_foreign(tmp_path):
 
 # ------------------------------------------------------------------ nightly.run, fake evaluator
 
-def run_suite_gate(tmp_path, comparison=None, suite=None, **kwargs):
+def run_suite_gate(tmp_path, result=None, suite=None, **kwargs):
     src, vault, pointer = setup(tmp_path)
     calls = []
 
     def evaluate(old, candidate, gated, out_dir, *, mode, note_changes, run_embedder):
         calls.append({'sets': [e.id for e in gated.entries], 'out_dir': out_dir, 'mode': mode})
         out_dir.mkdir(parents=True)
-        return comparison or _comparison(nm=('regression', 0), nmq=('quality', 0)), {
+        return result or comparison(nm=('regression', 0), nmq=('quality', 0)), {
             'gold_drift': {'renamed': 0, 'stale': 0, 'ids': []},
             'headlines': {'current': {'nm': {'scored': 3, 'ci95': {}}},
                           'candidate': {'nm': {'scored': 3, 'ci95': {}}}},
             'engine': 'quoth.evals.suite'}
     args = dict(pointer=pointer, vault=vault, staging=tmp_path / 'staging', receipts=tmp_path / 'receipts',
-                suite=suite or suite_file(tmp_path, NO_MEMORY), embedder=FakeEmbedder(),
+                suite=suite or suite_file(tmp_path), embedder=FakeEmbedder(),
                 suite_evaluate=evaluate, self_check=lambda *a: {'synthetic_fixture': True})
     args.update(kwargs)
     return nightly.run(**args), src, pointer, calls
@@ -182,7 +160,7 @@ def test_suite_gate_switches_and_reports_the_suite(tmp_path):
 
 def test_suite_gate_holds_on_a_failing_regression_set(tmp_path):
     receipt, src, pointer, _ = run_suite_gate(
-        tmp_path, comparison=_comparison(nm=('regression', 1), nmq=('quality', 0)))
+        tmp_path, result=comparison(nm=('regression', 1), nmq=('quality', 0)))
     assert receipt['outcome'] == 'HOLD' and pointer.resolve() == src
     assert receipt['reasons'] == ['suite_nm_regressed']
     assert receipt['lost_gold_ids']['nm'] == ['l1', 'e1']
@@ -190,19 +168,19 @@ def test_suite_gate_holds_on_a_failing_regression_set(tmp_path):
 
 
 def test_suite_gate_fails_when_not_comparable_or_invalid(tmp_path):
-    receipt, src, pointer, _ = run_suite_gate(tmp_path, comparison=_comparison(nm=('regression', 3)))
+    receipt, src, pointer, _ = run_suite_gate(tmp_path, result=comparison(nm=('regression', 3)))
     assert receipt['outcome'] == 'FAIL' and receipt['reasons'] == ['suite_incomparable']
     assert receipt['suite']['result'] == 'incomparable' and pointer.resolve() == src
 
 
 def test_an_invalid_suite_fails_before_anything_is_built(tmp_path):
-    bad = suite_file(tmp_path, NO_MEMORY, fixture='eval/public')
+    bad = suite_file(tmp_path, fixture='eval/public')
     receipt, src, pointer, calls = run_suite_gate(tmp_path, suite=bad)
     assert receipt['outcome'] == 'FAIL' and receipt['reasons'] == ['suite_invalid']
     assert not calls and 'candidate' not in receipt and pointer.resolve() == src
 
 
-def test_suite_gate_records_excessive_drift_as_the_legacy_gate_does(tmp_path):
+def test_suite_gate_records_excessive_drift(tmp_path):
     from quoth.gold_drift import ExcessiveDrift
 
     def evaluate(*args, **kwargs):
@@ -219,19 +197,19 @@ def _cli(tmp_path, *extra):
             '--staging', str(tmp_path / 's'), '--receipts', str(tmp_path / 'r'), *extra]
 
 
-@pytest.mark.parametrize('extra', [
-    ('--suite', 's.json', '--gate-set', 'g.jsonl'),
-    ('--suite', 's.json', '--private-runner', 'r.py'),
-    ('--suite', 's.json', '--quality-set', 'q.jsonl'),
-    ('--suite-fixture', 'private', '--gate-set', 'g.jsonl', '--private-runner', 'r.py'),
-    ('--gate-set', 'g.jsonl'),
-    (),
+@pytest.mark.parametrize('extra,named', [
+    (('--suite', 's.json', '--gate-set', 'g.jsonl'), '--gate-set'),
+    (('--suite', 's.json', '--private-runner', 'r.py'), '--private-runner'),
+    (('--suite', 's.json', '--quality-set', 'q.jsonl'), '--quality-set'),
+    (('--suite-fixture', 'private', '--gate-set', 'g.jsonl', '--private-runner', 'r.py'), '--suite'),
+    (('--gate-set', 'g.jsonl'), '--suite'),
+    ((), '--suite'),
 ])
-def test_suite_and_legacy_flags_are_exclusive(tmp_path, capsys, extra):
+def test_the_removed_gate_flags_are_a_usage_error(tmp_path, capsys, extra, named):
     from quoth.cli import main
     with pytest.raises(SystemExit) as exc:
         main(_cli(tmp_path, *extra))
-    assert exc.value.code == 2 and '--' in capsys.readouterr().err
+    assert exc.value.code == 2 and named in capsys.readouterr().err
 
 
 def test_cli_suite_run_records_the_reason_and_stays_quiet_on_stderr(tmp_path, capsys):
@@ -245,22 +223,64 @@ def test_cli_suite_run_records_the_reason_and_stays_quiet_on_stderr(tmp_path, ca
     assert saved['reasons'] == ['suite_invalid'] and 'deprecated' not in saved
 
 
-def test_private_runner_deprecation_is_printed_at_a_terminal_only(tmp_path, capsys, monkeypatch):
-    from quoth.cli import main
-    pointer = tmp_path / 'p'
-    pointer.symlink_to(tmp_path / 'missing.db')
-    legacy = _cli(tmp_path, '--gate-set', str(tmp_path / 'g.jsonl'), '--private-runner', str(tmp_path / 'r.py'))
-    monkeypatch.setattr(sys.stderr, 'isatty', lambda: True)
-    assert main(legacy) == 1
-    err = capsys.readouterr().err
-    assert err == nightly.DEPRECATED_RUNNER + '\n' and str(tmp_path) not in err
-
-
 # ------------------------------------------------------------------ end to end, public fixture
+
+CROSS_SCRIPT = {'p04'}
+
+
+def frozen_snapshot(vault: Path, db: Path) -> Path:
+    """An admitted serving snapshot of `vault` (current code and model contract)."""
+    conn = open_db(db)
+    ingest_vault(conn, vault)
+    embed_chunks(conn, EMB)
+    counts = validate(conn, inventory(vault))
+    conn.execute('PRAGMA wal_checkpoint(TRUNCATE)')
+    conn.execute('PRAGMA journal_mode=DELETE')
+    conn.close()
+    db.with_suffix('.manifest.json').write_text(json.dumps({
+        'db': str(db), 'db_sha256': sha(db), 'db_bytes': db.stat().st_size,
+        'status': 'frozen_current_vault_candidate', 'vault_root': str(vault),
+        'model': 'BAAI/bge-m3', 'integrity': 'ok', 'schema': 'validate_evidence_db',
+        'counts': counts, 'code_digests': code_digests(),
+        'model_manifest_sha256': model_contract(),
+        'source_inventory_sha256': digest(inventory(vault))}))
+    return db
+
+
+def fillers(vault: Path, topic: str, n: int = 12) -> None:
+    for i in range(n):
+        (vault / 'FILLER' / f'{topic} {i}.md').parent.mkdir(exist_ok=True)
+        (vault / 'FILLER' / f'{topic} {i}.md').write_text(
+            f'# {topic}\n\n{topic}? {topic} {topic}, note {i} about {topic}.\n')
+
+
+def switch(vault):
+    (vault / 'MISC').mkdir()
+    (vault / 'MISC' / 'Bicycle bell.md').write_text('# Bicycle bell\n\nThe bell rings twice.\n')
+
+
+def lost_gold(vault):
+    fillers(vault, 'Who is Orla Quenby')
+
+
+def excused_gold(vault):
+    (vault / 'PROJECTS' / 'Lantern.md').write_text('# Lantern\n\nArchived; see the wiki.\n')
+    fillers(vault, 'status of project Lantern')
+
+
+def renamed_gold(vault):
+    (vault / 'HOME' / 'Apartment.md').rename(vault / 'HOME' / 'Flat.md')
+
+
+def drift_excessive(vault):
+    (vault / 'JOURNAL' / '2026-03-14.md').unlink()
+
+
+SCENARIOS = {f.__name__: f for f in (switch, lost_gold, excused_gold, renamed_gold, drift_excessive)}
+
 
 @pytest.fixture(scope='module')
 def base(tmp_path_factory):
-    from test_gate_parity import frozen_snapshot
     root = tmp_path_factory.mktemp('suite-base')
     shutil.copytree(PUBLIC / 'vault', root / 'vault')
     return frozen_snapshot(root / 'vault', root / 'current.db'), root / 'vault'
@@ -281,7 +301,8 @@ def _served(base, tmp_path):
 
 
 def _public_suite(tmp_path):
-    from test_gate_parity import CROSS_SCRIPT
+    # p04 (an English question, a Russian-titled note) is left out: the hash embedder shares no
+    # trigrams across the scripts, so the note ranks by hash collisions alone.
     rows = [r for r in load_set(PUBLIC / 'set.jsonl').rows
             if r['id'] not in CROSS_SCRIPT
             and (r['expect']['abstain'] or any(s['store'] == 'vault' for s in r['expect']['sources']))]
@@ -294,16 +315,19 @@ def _public_suite(tmp_path):
 @pytest.mark.parametrize('scenario,outcome,reasons', [
     ('switch', 'SWITCH', []),
     ('lost_gold', 'HOLD', ['suite_guard_regressed']),
+    # Excused in content mode (the gold note changed), but one of ~13 items is past the 0.03
+    # content tolerance, so it still holds: on metrics only.
+    ('excused_gold', 'HOLD', ['suite_guard_regressed']),
+    ('renamed_gold', 'SWITCH', []),
     ('drift_excessive', 'FAIL', ['gold_drift_excessive']),
 ])
 def test_suite_gate_end_to_end_on_the_public_fixture(scenario, outcome, reasons, base, tmp_path, monkeypatch):
     from quoth import recall_defaults
-    from test_gate_parity import EMB, SCENARIOS
-    # The scenarios' expected decisions were set on dense ranking (see test_gate_parity).
+    # The scenarios' expected decisions were set on dense ranking.
     monkeypatch.setattr(recall_defaults, 'RETRIEVAL', 'dense')
     monkeypatch.setattr(nightly, 'get_embedder', lambda *a, **kw: EMB)
     work, vault, pointer = _served(base, tmp_path)
-    SCENARIOS[scenario][0](vault)
+    SCENARIOS[scenario](vault)
     suite, rows = _public_suite(tmp_path)
     receipts = tmp_path / 'receipts'
     receipt = nightly.run(pointer, vault, tmp_path / 'staging', receipts, suite=suite,
@@ -329,6 +353,14 @@ def test_suite_gate_end_to_end_on_the_public_fixture(scenario, outcome, reasons,
     if outcome == 'HOLD':
         assert saved['lost_gold_ids']['guard']
         assert 'metrics.overall.stores.vault.hit@10' in guard['failed_checks']
+    if scenario == 'excused_gold':
+        assert [e['id'] for e in saved['excused_lost_gold']['guard']] == saved['lost_gold_ids']['guard']
+        assert {e['reason'] for e in saved['excused_lost_gold']['guard']} == {'gold_note_changed'}
+    if scenario == 'lost_gold':
+        assert saved['excused_lost_gold']['guard'] == []
+    if scenario == 'renamed_gold':
+        assert saved['gold_drift']['renamed'] > 0 and saved['gold_drift']['stale'] == 0
+        assert saved['lost_gold_ids']['guard'] == []
     # The same suite, run again by `eval suite compare`, agrees with the receipt.
     from quoth.evals.suite import compare_suites
     again = compare_suites(runs / 'current', runs / 'candidate', nightly.gate_suite(suite, 'eval/public')[0],
@@ -338,11 +370,10 @@ def test_suite_gate_end_to_end_on_the_public_fixture(scenario, outcome, reasons,
 
 def test_a_quality_set_does_not_hold_on_an_insignificant_loss(base, tmp_path, monkeypatch):
     from quoth import recall_defaults
-    from test_gate_parity import EMB, SCENARIOS
     monkeypatch.setattr(recall_defaults, 'RETRIEVAL', 'dense')
     monkeypatch.setattr(nightly, 'get_embedder', lambda *a, **kw: EMB)
     work, vault, pointer = _served(base, tmp_path)
-    SCENARIOS['lost_gold'][0](vault)
+    SCENARIOS['lost_gold'](vault)
     _public_suite(tmp_path)
     suite = suite_file(tmp_path, [{'id': 'q', 'path': 'sets/guard.jsonl', 'role': 'quality'}],
                        fixture='eval/public', name='quality.json')

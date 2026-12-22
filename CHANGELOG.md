@@ -10,6 +10,18 @@ the `v*` tags.
 - **Move permissions out of memory first.** Accepted `consent` memories leave the core when the new sidecar starts.
   Look for them in the core (`/quoth core`) and among the pending ones, and record those the assistant relies on
   in its skills.
+- **`refresh-nightly` takes only `--suite` (breaking).** The legacy gate is removed: `--gate-set`,
+  `--private-runner` and `--quality-set` are now usage errors and `--suite` is required, so a scheduled job that
+  still passes them fails until it is changed. Instead: convert the runner's set with `quoth eval convert --from
+  private-v2 real-questions-v2.jsonl real-questions.evalset.jsonl` and list it in a suite, next to the former
+  `--gate-set` and `--quality-set` files (they are eval sets already; each set's `fixture` must be the suite's).
+  Check the suite with `quoth eval suite validate` and pass `--suite`
+  ([docs/EVAL.md](docs/EVAL.md#the-nightly-suite-gate)). A job that already passes `--suite` changes nothing. The
+  daily serving-quality measurement went with the legacy gate (receipts keep `serving_quality: not_measured`).
+- **Snapshot bundles are removed (breaking).** `quoth bundle export|validate|import` and `docs/BUNDLES.md` are
+  gone. To copy a snapshot, copy its frozen `.db` and `.manifest.json` together and
+  open the copy with `--db`; to serve one through a pointer, build it in place with `quoth snapshot`. There is no one-scope export: to
+  keep notes out of a snapshot, list them in the vault's `.quothignore` and build one with `quoth snapshot`.
 
 ### Memory
 

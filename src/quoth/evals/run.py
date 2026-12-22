@@ -242,7 +242,7 @@ def snapshot_drift(evalset: EvalSet, db) -> tuple[dict, dict]:
             "SELECT s.path, v.content_hash FROM sources s JOIN source_versions v ON v.source_id = s.id"
             " AND v.is_current = 1"))
     gold = [{"id": r["id"], "expected_paths": vault_paths(r)} for r in evalset.rows if vault_paths(r)]
-    anchored, _aliases, report = resolve({"set": gold}, old, current)
+    anchored, report = resolve({"set": gold}, old, current)
     kept = {r["id"]: r["expected_paths"] for r in anchored["set"]}
     return {r["id"]: kept.get(r["id"]) for r in gold}, report
 

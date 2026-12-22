@@ -16,8 +16,6 @@ from quoth.db import open_db
 from quoth.embed.backends import get_embedder
 from quoth.embed.store import embed_chunks
 from quoth.evals import InProcessTarget, load_set, run_set
-from quoth.evals.format import EvalSet
-from quoth.evals.gate import SnapshotScorer, gate_rows, score_dataset
 from quoth.evals.format import write_set
 from quoth.evidence_service import ReadOnlyEvidence
 from quoth.ingest import ingest_vault
@@ -269,26 +267,6 @@ def test_an_eval_row_resolves_its_dates_against_its_asked_at(snap, tmp_path, mon
     assert via["asked"][PAGE("2026-12-11")] == "dense+dated"
     assert via["asked-time"][PAGE("2026-12-11")] == "dense+dated"
     assert all("dated" not in v for v in via["clock"].values())
-
-
-def test_the_nightly_scorer_resolves_dates_against_asked_at(snap, monkeypatch):
-    # The nightly gate and daily quality scorer must score a dated row the same whatever day
-    # they run: the clock is stubbed to a day when "yesterday" is no morning page.
-    class March(datetime):
-        @classmethod
-        def now(cls, tz=None):
-            return cls(2027, 3, 2, 9, 0, tzinfo=timezone.utc)
-    monkeypatch.setattr(retrieval, "datetime", March)
-    gold = [{"store": "vault", "match": {"path": PAGE("2026-12-11")}}]
-    rows = gate_rows(EvalSet(manifest={}, sha256="", rows=[
-        {"id": rid, "question": "what did I write yesterday?", "kind": "fact", "origin": "synthetic",
-         "expect": {"abstain": False, "sources": gold}, **extra}
-        for rid, extra in (("asked", {"asked_at": "2026-12-12"}), ("clock", {}))]))
-    with SnapshotScorer(snap, model="hash-ngram") as scorer:
-        scored, _ = score_dataset(scorer, rows, {r["id"]: r["expected_paths"] for r in rows}, {}, None)
-    mrr = {r["id"]: r["mrr@10"] for r in scored}
-    assert mrr["asked"] == 1.0
-    assert mrr["clock"] < 1.0
 
 
 def test_the_date_bonus_never_exceeds_the_gap():

@@ -13,63 +13,41 @@ from functools import cache
 
 import io
 import json
-import math
 import os
 from pathlib import Path
 import re
 import shutil
 import signal
-import sys
 import threading
 import time
-import types
 import uuid
 
 from .dense import _MATRIX_CACHE
 from .embed.backends import get_embedder
-from .evals.convert import read_jsonl
 from .evals.format import EvalSetError, manifest_path, vault_paths
-from .evals.gate import (CODE_FILES as GATE_CODE_FILES, SnapshotScorer, as_set,
-                         gate_rows, gold_missing, score_dataset)
+from .evals.gate import CODE_FILES as GATE_CODE_FILES
 from .evals.run import Receipt
 from .evals.suite import (Suite, SuiteError, compare_suites, load_entry, load_suite,
                           run_suite_on_snapshot, without_roles)
 from .freshness import model_contract, status, successor
-from .gold_drift import ExcessiveDrift, report_only, resolve, snapshot_identities, snapshot_inventory
+from .gold_drift import ExcessiveDrift, report_only, snapshot_inventory
 from .heartbeat import check, write_heartbeat
 from . import mcp_server  # at import, not after a switch: a broken install fails before any pointer moves
-from .quality import daily as daily_quality, evaluate as evaluate_quality
 from .refresh import (REBASE_CONTRACT_FILES, SERVING_CONTRACT_FILES, _json_write, code_digests,
                       index_code_digests, sha)
 from .runtime_budget import DeadlineReached, budget
 from .serving import open_snapshot, replace_pointer
 
-# Strict "code" gate: used whenever index code changed between the serving snapshot
-# and the successor (any index_code_digests difference, missing digests, or an
-# --allow-index-contract-rebase run).
-GATE = {'version': 'quoth-nightly/v1', 'private_hit10_drop': 0,
-        'private_mrr_drop': 0, 'synthetic_recall10_drop': 0.01,
-        'lost_all_gold_allowed': 0}
-# Content-only gate: identical index-code digests, so the
-# successor differs only in vault content. Metric drops up to CONTENT_TOLERANCE are
-# accepted, and an item that loses all gold is excused only when a note its gold
-# points at was changed or deleted by this refresh.
+# A successor whose index-code digests match the serving snapshot differs only in vault
+# content (see `gate_mode`): metric drops up to this are accepted there, and an item that
+# loses all gold is excused when a note its gold points at was changed or deleted.
 CONTENT_TOLERANCE = 0.03
-CONTENT_GATE = {**GATE, 'private_hit10_drop': CONTENT_TOLERANCE,
-                'private_mrr_drop': CONTENT_TOLERANCE,
-                'synthetic_recall10_drop': CONTENT_TOLERANCE,
-                'lost_all_gold_excused': 'gold_note_changed_or_removed'}
-GATES = {'code': GATE, 'content': CONTENT_GATE}
-GATE_METRICS = (('private', 'hit@10', 'private_hit10_drop'),
-                ('private', 'mrr@10', 'private_mrr_drop'),
-                ('synthetic', 'recall@10', 'synthetic_recall10_drop'))
 GOLD_NOTE_CHANGED, GOLD_NOTE_REMOVED = 'gold_note_changed', 'gold_note_removed'
-# --suite gate (docs/EVAL.md#the-nightly-suite-gate). Both snapshots are scored on the
-# suite's gated sets and compared with `eval suite compare`'s rules: smoke and regression
-# sets block on their tolerances and lost gold, quality sets only on a significantly worse
-# paired test, tune sets are not scored. Latency rules are not gated (machine load varies
-# between the two runs). Content mode floors every `max_drop` at CONTENT_TOLERANCE and
-# excuses lost gold whose note this refresh changed or deleted, as the legacy gate does.
+# The gate (docs/EVAL.md#the-nightly-suite-gate). Both snapshots are scored on the suite's
+# gated sets and compared with `eval suite compare`'s rules: smoke and regression sets block
+# on their tolerances and lost gold, quality sets only on a significantly worse paired test,
+# tune sets are not scored. Latency rules are not gated (machine load varies between the two
+# runs). The other ('code') mode applies every tolerance as written.
 SUITE_GATE = {'version': 'quoth-nightly-suite/v1', 'latency': 'not_gated',
               'roles': {'smoke': 'blocks', 'regression': 'blocks',
                         'quality': 'blocks_when_significantly_worse', 'tune': 'not_scored'}}
@@ -79,43 +57,6 @@ SUITE_CODE_FILES = ('evals/suite.py', 'evals/compare.py', 'evals/stats.py')
 SUITE_RUNS = 'suite-runs'
 KEEP_SUITE_RUNS = 14
 RUN_TOKEN = re.compile(r'\d{8}T\d{6}Z-[0-9a-f]{12}')
-DEPRECATED_RUNNER = ('quoth refresh-nightly: --private-runner is deprecated: it executes a'
-                     ' Python file. Convert its set with `quoth eval convert --from private-v2`'
-                     ' and gate on a suite with --suite (docs/EVAL.md#the-nightly-suite-gate).')
-
-
-def gate(current, candidate, *, mode='code', note_changes=None):
-    """Return (reasons, lost, excused).
-
-    ``note_changes`` maps old-snapshot note path -> GOLD_NOTE_CHANGED/REMOVED for
-    this refresh; ``current[dataset]['gold']`` maps item id -> its gold paths. Both
-    are used only in content mode, and are never persisted in receipts.
-    """
-    thresholds = GATES[mode]
-    note_changes = note_changes or {}
-    reasons, lost, excused = [], {}, {}
-    for dataset in ('private', 'synthetic'):
-        a, b = current[dataset], candidate[dataset]
-        if not a['items'] or set(a['items']) != set(b['items']):
-            raise ValueError('eval_item_set_mismatch')
-        for metric in ('hit@10', 'mrr@10', 'recall@10'):
-            if not all(math.isfinite(x[metric]) and 0 <= x[metric] <= 1 for x in (a, b)):
-                raise ValueError('eval_metric_invalid')
-        lost[dataset] = sorted(q for q in a['items'] if a['items'][q] and not b['items'][q])
-        excused[dataset] = []
-        if mode == 'content':
-            gold = a.get('gold') or {}
-            for q in lost[dataset]:
-                why = {note_changes[p] for p in gold.get(q, ()) if p in note_changes}
-                if why:
-                    excused[dataset].append({'id': q, 'reason': GOLD_NOTE_REMOVED
-                                             if GOLD_NOTE_REMOVED in why else GOLD_NOTE_CHANGED})
-        if set(lost[dataset]) - {e['id'] for e in excused[dataset]}:
-            reasons.append(dataset + '_lost_all_gold')
-    for dataset, metric, key in GATE_METRICS:
-        if candidate[dataset][metric] < current[dataset][metric] - thresholds[key]:
-            reasons.append(dataset + '_' + metric + '_regressed')
-    return reasons, lost, excused
 
 
 def gate_mode(old: Path, candidate: Path, *, allow_index_contract_rebase=False):
@@ -159,96 +100,13 @@ def note_changes(old: Path, candidate: Path):
     return changes
 
 
-def private_adapter(path: Path):
-    """Import existing private v2 validator/scorer, never edit/copy its inputs.
-
-    Use its pure validation/metrics functions rather than run(): run hardcodes
-    output names and persists per-row provenance forbidden in nightly receipts.
-    """
-    # Do not let importlib create __pycache__ beside read-only private inputs.
-    module = types.ModuleType('quoth_private_gate')
-    module.__file__ = str(path)
-    exec(compile(path.read_bytes(), str(path), 'exec'), module.__dict__)
-    return module
-
-
-def gate_set_evidence(gate_set):
-    """Content-free identity of the gate set for the receipt (additive `eval.gate_set`)."""
-    source = gate_set.manifest.get('source') or {}
-    out = {'schema': gate_set.manifest.get('schema'), 'sha256': gate_set.sha256,
-           'rows': len(gate_set.rows)}
-    if source.get('format'):
-        out['source_format'] = source['format']
-    return out
-
-
 def load_embedder():
     """A new copy of bge-m3, the gate's model."""
     return get_embedder('bge-m3', threads=2)
 
 
-def evaluate_pair(current: Path, candidate: Path, gate_set, private_runner: Path, run_embedder=load_embedder):
-    """(current, candidate, evidence): both snapshots scored on the gate set and the private
-    v2 set (harness retrieval), on `run_embedder()`: a run's copy of bge-m3, which its
-    self-check then reuses. Outside a run: a new copy."""
-    try:
-        return _evaluate_pair(current, candidate, gate_set, private_runner, run_embedder)
-    finally:
-        _MATRIX_CACHE.clear()
-
-
-def _evaluate_pair(current: Path, candidate: Path, gate_set, private_runner: Path, run_embedder):
-    gate_set = as_set(gate_set)
-    private_golden = private_runner.parent / 'real-questions-v2.jsonl'
-    inputs = [p for p in (gate_set.path, private_golden, private_runner) if p is not None]
-    datasets = {str(p): sha(p) for p in inputs}
-    code = {name: sha(Path(__file__).parent / name) for name in ('nightly.py', *GATE_CODE_FILES)}
-    snapshot_hashes = {db: sha(db) for db in (current, candidate)}
-    adapter = private_adapter(private_runner)
-    rows = {'private': read_jsonl(private_golden), 'synthetic': gate_rows(gate_set)}
-    original_paths = {name: {q['id']: q['expected_paths'] for q in questions}
-                      for name, questions in rows.items()}
-    old_inventory = snapshot_identities(current)
-    rows, aliases, drift = resolve(rows, old_inventory, snapshot_inventory(candidate))
-    adapter.validate(rows['private'])
-    if gold_missing(rows['synthetic']):
-        raise ValueError('synthetic_gold_missing')
-    embedder = run_embedder()
-    outputs = []
-    for db in (current, candidate):
-        before = snapshot_hashes[db]
-        result = {}
-        with SnapshotScorer(db, embedder=embedder) as scorer:
-            for dataset, questions in rows.items():
-                scored, _ = score_dataset(scorer, questions, original_paths[dataset], aliases,
-                                          old_inventory if db == current else None,
-                                          adapter=adapter if dataset == 'private' else None)
-                if not scored or len({r['id'] for r in scored}) != len(scored):
-                    raise ValueError('eval_empty_or_duplicate')
-                result[dataset] = {'n': len(scored),
-                    **{m: sum(r[m] for r in scored) / len(scored)
-                       for m in ('hit@10', 'mrr@10', 'recall@10')},
-                    'items': {r['id']: bool(r['hit@10']) for r in scored},
-                    # Gate-only: original gold paths per item; stripped from receipts.
-                    'gold': {r['id']: r['gold'] for r in scored}}
-        _MATRIX_CACHE.clear()
-        if sha(db) != before:
-            raise ValueError('eval_snapshot_changed')
-        outputs.append(result)
-    if datasets != {str(p): sha(p) for p in inputs}:
-        raise ValueError('eval_inputs_changed')
-    if code != {name: sha(Path(__file__).parent / name) for name in code}:
-        raise ValueError('eval_code_changed')
-    return outputs[0], outputs[1], {'input_sha256': datasets,
-        'source_sha256': code,
-        'gold_drift': drift,
-        'gate_set': gate_set_evidence(gate_set),
-        'engine': 'quoth.evals',
-        'model': 'bge-m3', 'threads': 2}
-
-
 class SuiteGateError(ValueError):
-    """A --suite gate failure whose code is the receipt's reason (`suite_invalid`,
+    """A gate failure whose code is the receipt's reason (`suite_invalid`,
     `suite_incomparable`); never carries a path or the suite's content."""
 
     def __init__(self, code: str):
@@ -307,7 +165,7 @@ def suite_tolerances(tolerances: dict, *, mode: str = 'code', excused=()) -> dic
 
 def suite_drift(out_dir: Path, summaries: dict) -> dict:
     """The candidate side's gold drift over every set. Excessive drift on either side fails
-    the run (ExcessiveDrift), as one excessive dataset fails the legacy gate."""
+    the run (ExcessiveDrift)."""
     total = {'renamed': 0, 'stale': 0, 'ids': set()}
     for label, summary in summaries.items():
         for meta in summary['sets'].values():
@@ -328,8 +186,8 @@ def evaluate_suite_pair(current: Path, candidate: Path, suite: Suite, out_dir: P
                         mode: str = 'code', note_changes=None, run_embedder=load_embedder):
     """Score both snapshots on the suite's gated sets and compare them set by set.
 
-    Returns (`compare_suites` result, evidence), on `run_embedder()` as `evaluate_pair`. The
-    per-set run receipts and the comparison stay in `out_dir` (`current/`, `candidate/`,
+    Returns (`compare_suites` result, evidence), on `run_embedder()`: a run's copy of bge-m3,
+    which its self-check then reuses. Outside a run: a new copy. The per-set run receipts and the comparison stay in `out_dir` (`current/`, `candidate/`,
     `compare.json`)."""
     try:
         return _evaluate_suite_pair(current, candidate, suite, Path(out_dir), mode=mode,
@@ -448,11 +306,6 @@ def probe(pointer, identity, run_embedder, *, seconds=SELF_CHECK_SECONDS):
     return out['report']
 
 
-def aggregates(result):
-    return {name: {k: v for k, v in scores.items() if k not in ('items', 'gold')}
-            for name, scores in result.items()}
-
-
 def retention(staging, pointer, previous, held):
     """Only recognized frozen nightly outputs; never touch other builders' files."""
     keep = {pointer.resolve(strict=True), previous}
@@ -530,12 +383,10 @@ def reusable_frozen_target(staging, source_id, vault):
     return None
 
 
-def _run(pointer: Path, vault: Path, staging: Path, receipts: Path, gate_set=None,
-        private_runner: Path | None = None, *, build=successor, evaluate=evaluate_pair, self_check=probe,
-        quality_evaluate=evaluate_quality, quality_set=None, suite=None, suite_fixture=SUITE_FIXTURE,
-        suite_evaluate=evaluate_suite_pair, **build_settings):
-    """`gate_set` / `quality_set`: an eval set v1 path or an `EvalSet` (the legacy gate, with
-    `private_runner`). `suite`: a suite file or `Suite` instead (the suite gate)."""
+def _run(pointer: Path, vault: Path, staging: Path, receipts: Path, *, suite, build=successor,
+        self_check=probe, suite_fixture=SUITE_FIXTURE, suite_evaluate=evaluate_suite_pair,
+        **build_settings):
+    """`suite`: the suite file (or `Suite`) both snapshots are scored on."""
     start = time.monotonic()
 
     @cache
@@ -547,7 +398,7 @@ def _run(pointer: Path, vault: Path, staging: Path, receipts: Path, gate_set=Non
     os.chmod(receipts, 0o700)
     token = time.strftime('%Y%m%dT%H%M%SZ', time.gmtime()) + '-' + uuid.uuid4().hex[:12]
     receipt_path = receipts / (token + '.json')
-    receipt = {'schema': 'quoth-nightly/v1', 'gate': GATE, 'outcome': 'FAIL',
+    receipt = {'schema': 'quoth-nightly/v1', 'gate': SUITE_GATE, 'outcome': 'FAIL',
                'reasons': [], 'seconds': {}, 'receipt_id': token}
     # Same pointer always shares one lock, even if output directories differ.
     fd = os.open(pointer.with_name(pointer.name + '.refresh.lock'),
@@ -560,16 +411,9 @@ def _run(pointer: Path, vault: Path, staging: Path, receipts: Path, gate_set=Non
         stage = 'preflight'
         switched = False
         old = None
-        gated = None
         try:
-            if suite is not None:
-                gated, skipped = gate_suite(suite, suite_fixture)
-                receipt['gate'] = SUITE_GATE
-                receipt['suite'] = suite_identity(gated, skipped)
-            elif gate_set is None or private_runner is None:
-                raise ValueError('gate_inputs_missing')
-            else:
-                receipt['deprecated'] = ['private_runner']
+            gated, skipped = gate_suite(suite, suite_fixture)
+            receipt['suite'] = suite_identity(gated, skipped)
             if not pointer.is_symlink():
                 raise ValueError('symlink_required')
             old = pointer.resolve(strict=True)
@@ -610,25 +454,9 @@ def _run(pointer: Path, vault: Path, staging: Path, receipts: Path, gate_set=Non
                 conn.close()
                 stage = 'eval'
                 t = time.monotonic()
-                if gated is not None:
-                    reasons = _suite_eval(receipt, old, candidate, gated, receipts, token,
-                                          suite_evaluate, build_settings, run_embedder)
-                    receipt['seconds']['eval'] = time.monotonic() - t
-                else:
-                    a, b, evidence = evaluate(old, candidate, gate_set, private_runner, run_embedder)
-                    receipt['seconds']['eval'] = time.monotonic() - t
-                    if 'gold_drift' in evidence:
-                        receipt['gold_drift'] = report_only(evidence['gold_drift'])
-                        evidence = {**evidence, 'gold_drift': receipt['gold_drift']}
-                    mode = gate_mode(old, candidate, allow_index_contract_rebase=build_settings.get(
-                        'allow_index_contract_rebase', False))
-                    reasons, lost, excused = gate(
-                        a, b, mode=mode,
-                        note_changes=note_changes(old, candidate) if mode == 'content' else None)
-                    receipt.update(gate=GATES[mode], gate_mode=mode,
-                                   current_metrics=aggregates(a), candidate_metrics=aggregates(b),
-                                   eval=evidence, lost_gold_ids=lost,
-                                   excused_lost_gold=excused, reasons=reasons)
+                reasons = _suite_eval(receipt, old, candidate, gated, receipts, token,
+                                      suite_evaluate, build_settings, run_embedder)
+                receipt['seconds']['eval'] = time.monotonic() - t
                 stage = 'recheck'
                 if pointer.resolve(strict=True) != old or sha(old) != old_id:
                     raise ValueError('source_changed')
@@ -683,55 +511,26 @@ def _run(pointer: Path, vault: Path, staging: Path, receipts: Path, gate_set=Non
                         receipt['rollback'] = 'external_pointer_change_not_overwritten'
                 except Exception:
                     receipt['rollback'] = 'failed_requires_operator'
-        # Quality follows the final pointer (SWITCH, HOLD, SKIP, or rollback),
-        # independent of whether freshness required a candidate build today.
-        run_embedder.cache_clear()  # quality loads its own copy; the gate's is not held past the self-check
-        try:
-            if receipt['outcome'] == 'INCOMPLETE':
-                raise DeadlineReached()
-            if suite is not None:
-                # The suite's quality sets are reported with the gate, on build days only.
-                raise SuiteQualityNotMeasured()
-            served = pointer.resolve(strict=True)
-            conn, served_id = open_snapshot(served)
-            conn.close()
-            receipt['serving_quality'] = daily_quality(
-                served, served_id, receipts, gate_set, private_runner,
-                evaluator=quality_evaluate, quality_set=quality_set)
-            if pointer.resolve(strict=True) != served or sha(served) != served_id:
-                receipt['serving_quality'] = {'status': 'unavailable',
-                                              'reason': 'serving_snapshot_changed'}
-        except DeadlineReached:
-            # A completed switch/hold is not undone for optional measurement.
-            if receipt['outcome'] == 'SKIP':
-                receipt.update(outcome='INCOMPLETE', reasons=['internal_deadline'])
-            receipt['serving_quality'] = {'status': 'deferred', 'reason': 'internal_deadline'}
-        except SuiteQualityNotMeasured:
-            receipt['serving_quality'] = {'status': 'not_measured', 'reason': 'suite_gate'}
-        except Exception:
-            receipt['serving_quality'] = {'status': 'unavailable',
-                                          'reason': 'serving_snapshot_unavailable'}
+        # The suite's quality sets are reported with the gate; there is no separate daily run.
+        receipt['serving_quality'] = ({'status': 'deferred', 'reason': 'internal_deadline'}
+                                      if receipt['outcome'] == 'INCOMPLETE'
+                                      else {'status': 'not_measured', 'reason': 'suite_gate'})
         # No alarm may interrupt the small final receipt write/fsync.
         signal.setitimer(signal.ITIMER_REAL, 0)
         receipt['seconds']['total'] = time.monotonic() - start
         receipt['recorded_at'] = datetime.now(UTC).isoformat().replace('+00:00', 'Z')
         _json_write(receipt_path, receipt)
         receipt['receipt'] = str(receipt_path)
-        if suite is not None:
-            try:
-                prune_suite_runs(receipts)
-            except OSError:
-                pass  # retention is best effort; the receipt is already written
+        try:
+            prune_suite_runs(receipts)
+        except OSError:
+            pass  # retention is best effort; the receipt is already written
         return receipt
-
-
-class SuiteQualityNotMeasured(Exception):
-    """Control flow only: the suite gate has no separate daily serving-quality run."""
 
 
 def _suite_eval(receipt, old, candidate, suite, receipts, token, suite_evaluate, build_settings,
                 run_embedder):
-    """The suite gate's eval stage: score, compare, fill the receipt; returns the reasons."""
+    """The gate's eval stage: score, compare, fill the receipt; returns the reasons."""
     mode = gate_mode(old, candidate, allow_index_contract_rebase=build_settings.get(
         'allow_index_contract_rebase', False))
     changes = note_changes(old, candidate) if mode == 'content' else None
@@ -747,7 +546,7 @@ def _suite_eval(receipt, old, candidate, suite, receipts, token, suite_evaluate,
     gate_info = {**SUITE_GATE, 'mode': mode}
     if mode == 'content':
         gate_info.update(content_max_drop=CONTENT_TOLERANCE,
-                         lost_gold_excused=CONTENT_GATE['lost_all_gold_excused'])
+                         lost_gold_excused='gold_note_changed_or_removed')
     receipt.update(gate=gate_info, gate_mode=mode, eval=evidence)
     receipt['suite'].update(result=comparison.get('result'), problems=comparison.get('problems', []))
     reasons, lost, excused, report = suite_gate(comparison)
@@ -763,9 +562,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(
         prog='quoth refresh-nightly',
         description='Build a successor snapshot when the vault changed, score it against the'
-                    ' serving snapshot on the gate (--suite, or the legacy --gate-set with'
-                    ' --private-runner), and switch the serving pointer when it passes. Prints'
-                    ' one status line; the full receipt is written to --receipts.',
+                    ' serving snapshot on an eval suite, and switch the serving pointer when it'
+                    ' passes. Prints one status line; the full receipt is written to --receipts.',
         epilog='exit codes: 0 serving is fresh, 1 runtime failure, 2 usage error,'
                ' 3 successor held back, run incomplete, or heartbeat not green')
     parser.add_argument('--pointer', type=Path, required=True,
@@ -775,58 +573,27 @@ def main(argv=None):
                         help='directory for successor snapshots and their checkpoints')
     parser.add_argument('--receipts', type=Path, required=True,
                         help='directory the run receipts are written to')
-    # A gate is required: --suite, or the legacy --gate-set with --private-runner. Its sets
-    # must be private sets written against the real vault: the wheel only carries fixture
-    # sets, whose paths do not exist in a real vault.
-    parser.add_argument('--suite', type=Path,
+    # The suite's sets must be private sets written against the real vault: the wheel only
+    # carries fixture sets, whose paths do not exist in a real vault.
+    parser.add_argument('--suite', type=Path, required=True,
                         help='eval suite (quoth-evalsuite/v1) the gate scores both snapshots on:'
                              ' smoke/regression sets block on their tolerances, quality sets on a'
-                             ' significantly worse paired test, tune sets are skipped; replaces'
-                             ' --gate-set, --private-runner and --quality-set')
-    parser.add_argument('--suite-fixture', default=None,
+                             ' significantly worse paired test, tune sets are skipped')
+    parser.add_argument('--suite-fixture', default=SUITE_FIXTURE,
                         help=f'the fixture the suite must declare (default {SUITE_FIXTURE!r}, what'
                              ' `eval convert` writes for sets of your own vault)')
-    parser.add_argument('--gate-set', type=Path,
-                        help='legacy gate: eval set (JSONL + manifest) the gate scores both'
-                             ' snapshots on; keep it private, next to the install')
-    parser.add_argument('--private-runner', type=Path,
-                        help='legacy gate, deprecated: private gate scorer module (validation and'
-                             ' metrics functions), executed as Python')
     parser.add_argument('--deadline-seconds', type=float, default=3000,
                         help='internal wall-clock budget, >0 and <=3000; preserves receipt/checkpoint')
-    parser.add_argument('--quality-set', type=Path,
-                        help='legacy gate: optional eval set for daily serving quality (the'
-                             ' golden_v3 block); timed separately')
     parser.add_argument('--heartbeat', type=Path,
                         help='heartbeat JSON written after every run (default: <receipts>/../heartbeat.json)')
     parser.add_argument('--allow-index-contract-rebase', action='store_true',
                         help='one operator-run successor across a declared semantics-preserving'
                              ' index-code change; never set this in the scheduled job')
     args = parser.parse_args(argv)
-    if args.suite is not None:
-        if args.gate_set or args.private_runner or args.quality_set:
-            parser.error('--suite replaces --gate-set, --private-runner and --quality-set:'
-                         ' give one or the other')
-    else:
-        if args.suite_fixture is not None:
-            parser.error('--suite-fixture needs --suite')
-        if args.gate_set is None or args.private_runner is None:
-            parser.error('a gate is required: --suite, or --gate-set with --private-runner')
-    if args.private_runner is not None and sys.stderr.isatty():
-        # Only for an operator at a terminal: a scheduled run stays silent (cron mails any
-        # output); every receipt records the deprecation instead.
-        print(DEPRECATED_RUNNER, file=sys.stderr)
-    suite_gate_run = args.suite is not None
     settings = dict(vars(args))
     heartbeat_path = settings.pop('heartbeat') or args.receipts.absolute().parent / 'heartbeat.json'
     if not settings['allow_index_contract_rebase']:
         settings.pop('allow_index_contract_rebase')
-    for key in ('suite', 'suite_fixture', 'quality_set'):
-        if settings[key] is None:
-            settings.pop(key)
-    if suite_gate_run:
-        settings.pop('gate_set')
-        settings.pop('private_runner')
     try:
         # Suppress underlying progress text, never leak queries or note paths to cron.
         with redirect_stdout(io.StringIO()):
