@@ -652,17 +652,22 @@ def _not_an_edit(text: str) -> bool:
 def may_forget(message: str, reply: dict | None, claim_id: int) -> bool:
     """Whether the owner's message (`reply`: its `parse_review_reply`) lets memory `claim_id` be forgotten.
 
-    When it names any memory by "#N", only one of those. Beside edits, one of the texts must say so, since undo cannot
-    revert a forget: one after a round's number, one that names the memory, or, after the memory's own "#N:", one that
-    calls it untrue ("#12: no longer true"). A plain edit forgets nothing."""
+    When it names any memory by "#N", only one of those. A message with an "N: text" must say so, since undo cannot
+    revert a forget and a plain edit forgets nothing: in a text after a round's number, in one that names the memory,
+    or, after the memory's own "#N:", by calling it untrue ("#12: no longer true")."""
     def named(text: str) -> set[int]:
         return {int(n) for n in re.findall(r"#(\d+)", text)}
 
+    def says(words: frozenset[str], text: str) -> bool:
+        return not words.isdisjoint(_words(text))
+
     if claim_id not in (named(message) or {claim_id}):
         return False
-    if reply is None or not reply["edits"]:
-        return reply is None or not reply["drop"]
-    return any(not (_FORGET_WORDS if n == f"#{claim_id}" else _OFF_WORDS).isdisjoint(_words(text))
+    if reply is None:
+        return not _EDIT_START_RE.search(message) or says(_FORGET_WORDS, message)
+    if not reply["edits"]:
+        return not reply["drop"]
+    return any(says(_FORGET_WORDS if n == f"#{claim_id}" else _OFF_WORDS, text)
                for n, text in reply["edits"].items() if isinstance(n, int) or claim_id in named(f"{n} {text}"))
 
 

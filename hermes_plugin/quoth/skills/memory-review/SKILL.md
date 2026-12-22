@@ -197,7 +197,8 @@ time, review round or not, with the owner's message as `approval_quote`:
 | "forget #12" | `action=forget id=12 reason=<their words, or "owner asked">`; then say what was forgotten (read it back from the result) |
 | "#12: new text" | `action=edit id=12 text=<new text>`; then say how the line now reads (from the result) |
 
-If the call refuses (no such id, not current), say so and change nothing. Inside a round
+If the call refuses (no such id, not current), say so and change nothing. A message that
+names memories by `#N` forgets only those. Inside a round
 the same message still means memory 12, not item 12; "forget 12" without `#`
 means item 12 of the round. Do not ask which is meant for a `#`.
 
@@ -221,7 +222,7 @@ republish with the quoth install's command:
   must be their newest message, with nothing after it but your tool calls. Apply,
   accept and reject need the whole reply in the grammar above; edit needs the
   owner's own "3: text" or "#12: text"; undo needs an undo word alone. `forget`
-  may quote the owner's own words (8 or more characters), never a bare "ok".
+  may quote the owner's own words (8 to 500 characters), never a bare "ok".
 - Accepted claims are short, third-person facts about the owner that will
   still be true next month. One-off events, task status and what their
   notes already say are not memory.

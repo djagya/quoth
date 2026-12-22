@@ -238,9 +238,11 @@ grammar: "ok", "ok, drop 3 5", "3: new text", "skip", "stop", "undo".
 **Approvals are bound to the turn.** Every decision (`apply`, `accept`, `reject`, `edit`,
 `forget`, `undo`) needs `approval_quote` from the owner's message that opened
 the current turn: the session's newest user row must be owner-authored (an injected row
-makes it fail), with no completed assistant reply after it. An old message a compaction put back as the
-newest row is not that: in some session that holds it, a completed reply or another user row stands between its first row there and the
-rows the compaction wrote. And a message approves only what was recorded by the second it was sent: a decision on a
+makes it fail), and its turn still open: in no session that holds it was a completed assistant reply or another
+user row written after its first row there. The rows a compaction writes in the turn end nothing, however often it runs:
+Hermes gives a message one `message_uid` and keeps it in every copy, so a row that repeats an earlier uid is a copy, and
+the summary and the todo list are known by their headers. An older Hermes has no uids: there a reply that a
+compaction carried ends the turn, and the assistant asks again. And a message approves only what was recorded by the second it was sent: a decision on a
 claim (or, for `apply`, a suggestion) recorded later is refused whole (`recorded_after_approval`), so the
 assistant cannot propose something and accept it on the same "ok".
 
@@ -253,7 +255,7 @@ any word it does not know, and the text of an edit is taken as written. What the
 | `apply`, `accept`, `reject` | the whole reply, parsing as the grammar: an assent word ("ok", "yes", "go ahead", "да, всё верно", 👍, …), optionally ", drop N …" ("but drop N" too), then any "N: text" edits. A negation anywhere outside an edit's text ("no", "not", "don't", "stop", "skip", …) approves nothing, except "no, 3: new text", which edits 3. Before an edit, an assent or a drop counts when at most a "but" or an "and" follows it ("да, но 3: …"); with any other words ("ok, except 3: …", "ok, change 3: …", "ok, all but 3: …") the reply approves the edit alone. `apply` and `accept` need the assent; `reject` needs "drop N" with no more ids than numbers; a reply of only "N: text" edits approves only edits |
 | `edit` | in the same grammar, with the owner's own "N: text" (item N of the round) or "#N: text" (memory N); the new text must be theirs (case, spacing and outer punctuation aside). Any words may stand before it ("update 3: …") but a refusal, or a word that drops, forgets or undoes. Edits are parted by a line, ";", "," or a full stop. A text of review words alone ("3: no", "3: ok", "3: удали это"), or with a clause of them that refuses or drops ("3: tea, not 4", "3: tea; drop 4"), refuses the whole reply. "8:30" is a time, never item 8 |
 | `undo` | an undo word alone ("undo", "отмени пожалуйста", …) |
-| `forget` | a quote of 8 to 500 characters from the message; in a review reply, any words after the memory's own "#N:" ("#12: удалить"; the assistant judges what they mean), or words after "N:" that drop or forget |
+| `forget` | a quote of 8 to 500 characters from the message. When the message names any memory by "#N", only one of those ("forget #12", "#12: forget", "забудь #12"). Beside "N: text" edits, one text must say so: a word that drops or forgets, or after the memory's own "#N:" also one that calls it untrue ("#12: no longer true"); a plain edit ("#12: Lives in Vienna") forgets nothing |
 
 Assent, drop, negation and undo words are listed in `ledger/authored.py` (English and
 Russian). An assistant text row written in the middle of a turn makes later decisions in that turn
@@ -268,8 +270,8 @@ words or another time). Nothing is stored for this, so a claim citing any copy k
 A task Hermes restates after a compaction (behind its "[STILL IN PROGRESS" header) is not a
 copy: it holds no owner words, and the original row, archived, still carries the
 approval and the quotes. The todo list Hermes appends to a message at a compaction is not the owner's words either: it
-is cut, and a whole-message answer ("ok", "undo") carrying it approves nothing (the compaction may have re-inserted
-an old one). `owner_messages` lists a message once, by the lowest id among its visible rows.
+is cut. A whole-message answer ("ok", "undo") carrying it approves nothing when no other row holds the message at that
+time (the compaction may have re-inserted an old one). `owner_messages` lists a message once, by the lowest id among its visible rows.
 
 **Presort assist** (`action=assist`, read-only): near-duplicate clusters among pending and
 accepted claims (BGE-M3 cosine ≥ 0.85) and, per claim, its top vault hit (locator, score,
@@ -302,7 +304,7 @@ bucket_stamp=…`) applies exactly the bucket the owner saw: the stamp must stil
 (`bucket_changed`), a bucket over 200 is refused (`bucket_too_large`), and buckets that add
 memory (`accept`, `keep`) cannot be applied blind. A bigger bucket goes by `ids`, a page per
 reply. One approving message
-decides at most 200 claims (`approval_cap_reached`), family re-rejects included.
+decides at most 200 claims (`approval_cap_reached`).
 
 **Batches and undo.** Every decision records its batch, the locator of the approving
 message (or a review-card tap, `tap:<card>:<n>`). `action=undo` reverts only the batch of the owner's message right before the

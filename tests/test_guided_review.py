@@ -1054,7 +1054,7 @@ def test_an_edit_takes_only_the_owners_own_text(provider, served, state_db):
     # A message that names memories by "#N" forgets none but those, and a plain edit none at all.
     ("forget #999", False), ("#4: forget", False), ("забудь #4", False), ("forget #12", False),
     ("1: forget this one, #4: Likes tea", False), ("#4: forget this one; #1: Likes tea", False),
-    ("#1: Lives in Vienna", False), ("#1: не курю", False),
+    ("#1: Lives in Vienna", False), ("#1: не курю", False), ("#1: Lives in Vienna, 3: no", False), ("#1: wait", False),
 ])
 def test_a_forget_takes_only_a_memory_the_message_names(provider, served, state_db, reply, allowed):
     app, _ = served
