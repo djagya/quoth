@@ -1990,7 +1990,9 @@ def test_an_earlier_restatement_leaves_an_unreviewed_memory_unreviewed_and_the_c
     items = core.digest(conn, bucket=core.UNREVIEWED)["group"]["items"]
     assert [(i["id"], i["since"], i.get("until")) for i in items] == [
         (brask, "2026-02-01", "2026-05-01"), (quendorf, "2026-05-01", None)]
-    card = sidecar.review_card(conn, skip=[])["item"]
+    card = sidecar.review_card(conn, skip=[])
+    assert card["dates"] == ["2026-02-01", "2026-05-01"]
+    card = card["item"]
     assert (card["id"], card["since"], card["until"]) == (brask, "2026-02-01", "2026-05-01")
     assert sidecar.review_card(conn, skip=[brask])["item"]["since"] == "2026-05-01"
 

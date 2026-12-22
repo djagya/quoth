@@ -1,6 +1,10 @@
 """Credential redaction of chat text (used by the episode lanes)."""
 
-from quoth.redact import redact
+import sys
+
+import pytest
+
+from quoth.redact import holds_secret, redact
 
 
 def test_redact_bearer_and_api_keys():
@@ -65,3 +69,28 @@ def test_redact_uri_password_with_at():
     out3, hits3 = redact("see https://films.example/@user127 for films")
     assert "@user127" in out3
     assert hits3 == 0
+
+
+@pytest.mark.parametrize("group", ["1 ", "4 5 ", "44444 "], ids=["no-card-start", "one-digit", "five-digits"])
+def test_a_long_run_of_digit_groups_is_checked_in_linear_work(group):
+    def work(length):
+        calls = 0
+
+        def count(_frame, event, _arg):
+            nonlocal calls
+            calls += event in ("call", "c_call")
+        text = group * (length // len(group))
+        sys.setprofile(count)
+        try:
+            assert not holds_secret(text)
+        finally:
+            sys.setprofile(None)
+        return calls
+    assert work(1200) < 2.5 * work(600)
+
+
+@pytest.mark.parametrize("text, found", [
+    ("4111 1111 1111 1111", True), ("room 12 4111 1111 1111 1111 5", True), ("4111-1111-1111-1111", True),
+    ("1 " * 40 + "4111 1111 1111 1111", True), ("1111 4111 1111 1111 1112", False), ("+4111 1111 1111 1111", False)])
+def test_a_card_number_is_found_between_other_digits(text, found):
+    assert holds_secret(text) is found
