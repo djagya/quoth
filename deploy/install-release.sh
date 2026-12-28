@@ -18,9 +18,13 @@
 # control container) uses <prefix>/quoth-current/bin/..., a relative symlink to the active
 # version directory. By default a successful install activates the new version by
 # replacing that symlink atomically (rename over it). --no-activate installs only.
-# --activate X.Y.Z repoints the symlink at an already installed version and does
-# nothing else: rollback is `--activate <previous version>`, then restart the
+# --activate X.Y.Z repoints the symlink at an already installed version and installs
+# nothing: rollback is `--activate <previous version>`, then restart the
 # sidecar and control services so they exec the new target.
+#
+# Before the symlink moves, the version being activated checks the live index
+# ($QUOTH_HOME/staging/serving.db, the nightly --pointer) with its own `quoth freshness`.
+# An index it would have to rebuild stops the switch; the old version keeps running.
 set -eu
 
 prefix=${QUOTH_PREFIX:-}
@@ -44,6 +48,29 @@ done
 fail() { echo "install-release: $*" >&2; exit 1; }
 [ -n "$prefix" ] || { echo "install-release: --prefix (or QUOTH_PREFIX) is required" >&2; exit 2; }
 
+# Stop unless quoth-$1 (in $dir) can go on from the live index.
+check_index() {
+  index=$("$dir/bin/python" -c 'from quoth.paths import home; print(home())')/staging/serving.db
+  if [ ! -e "$index" ] && [ ! -L "$index" ]; then
+    echo "index not checked: none at $index (set QUOTH_HOME if quoth's state is elsewhere)"
+    return
+  fi
+  vault=$("$dir/bin/python" -c 'import json, pathlib, sys
+db = pathlib.Path(sys.argv[1]).resolve(strict=True)
+print(json.loads(db.with_suffix(".manifest.json").read_text())["vault_root"])' "$index") \
+    || fail "quoth-$1 is not activated: no readable snapshot behind $index"
+  code=0
+  report=$("$dir/bin/quoth" freshness --source "$index" --vault "$vault") || code=$?
+  case $code in
+    0|3) echo "index checked: quoth-$1 goes on from $index, no rebuild" ;;
+    4) fail "quoth-$1 is not activated: it needs the index $index rebuilt first: $report
+Rebuild it with quoth-$1 while the active version serves, point serving.db at the new index, then
+run --activate $1: docs/FRESHNESS.md, 'Rebuilding across an index change'" ;;
+    *) fail "quoth-$1 is not activated: it could not check the index $index against $vault: $report
+Run this where both can be read, and again if the vault was changing" ;;
+  esac
+}
+
 # Atomically point <prefix>/quoth-current at quoth-$1 (relative link, so it
 # resolves the same inside and outside a container that mounts <prefix> elsewhere).
 activate_version() {
@@ -54,6 +81,7 @@ activate_version() {
   "$dir/bin/python" -c 'import quoth' || fail "$dir does not run on this interpreter"
   link=$prefix/quoth-current
   if [ -e "$link" ] && [ ! -L "$link" ]; then fail "$link exists and is not a symlink"; fi
+  check_index "$1"
   tmp=$prefix/.quoth-current.$$
   rm -f "$tmp"
   ln -s "quoth-$1" "$tmp"
@@ -118,5 +146,5 @@ if [ "$activate" -eq 1 ]; then
   activate_version "$version"
   echo "next: restart the sidecar and control services; run $prefix/quoth-current/bin/quoth health"
 else
-  echo "not activated; later: $0 --activate $version --prefix $prefix"
+  echo "not activated, index not checked; later (checks it first): $0 --activate $version --prefix $prefix"
 fi

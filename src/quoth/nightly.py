@@ -33,12 +33,11 @@ from .freshness import model_contract, status, successor
 from .gold_drift import ExcessiveDrift, report_only, snapshot_inventory
 from .heartbeat import check, write_heartbeat
 from . import mcp_server  # at import, not after a switch: a broken install fails before any pointer moves
-from .refresh import (REBASE_CONTRACT_FILES, SERVING_CONTRACT_FILES, _json_write, code_digests,
-                      index_code_digests, sha)
+from .refresh import _json_write, recorded_contract, refresh_checkpoint, sha
 from .runtime_budget import DeadlineReached, budget
 from .serving import open_snapshot, replace_pointer
 
-# A successor whose index-code digests match the serving snapshot differs only in vault
+# A successor built under the serving snapshot's contract differs from it only in vault
 # content (see `gate_mode`): metric drops up to this are accepted there, and an item that
 # loses all gold is excused when a note its gold points at was changed or deleted.
 CONTENT_TOLERANCE = 0.03
@@ -59,25 +58,13 @@ KEEP_SUITE_RUNS = 14
 RUN_TOKEN = re.compile(r'\d{8}T\d{6}Z-[0-9a-f]{12}')
 
 
-def gate_mode(old: Path, candidate: Path, *, allow_index_contract_rebase=False):
-    """'content' when the successor differs from the serving snapshot only in vault content.
-
-    Index-code digests must match. Under --allow-index-contract-rebase the operator has
-    declared REBASE_CONTRACT_FILES changes semantics-preserving, so differences limited
-    to those files still count as content-only; any other difference, or a manifest
-    without digests, selects the strict 'code' gate.
-    """
-    manifests = [json.loads(db.with_suffix('.manifest.json').read_text()) for db in (old, candidate)]
-    # Older snapshots carry only code_digests. Serving-only files (search.py) run the same
-    # code against both snapshots during eval, so they never distinguish the two builds.
-    key = next((k for k in ('index_code_digests', 'code_digests')
-                if all(isinstance(m.get(k), dict) and m.get(k) for m in manifests)), None)
-    if key is None:
-        return 'code'
-    digests = [{k: v for k, v in m[key].items() if k not in SERVING_CONTRACT_FILES} for m in manifests]
-    differing = {k for k in set(digests[0]) | set(digests[1]) if digests[0].get(k) != digests[1].get(k)}
-    allowed = REBASE_CONTRACT_FILES if allow_index_contract_rebase else frozenset()
-    return 'content' if differing <= allowed else 'code'
+def gate_mode(old: Path, candidate: Path) -> str:
+    """'content' when the successor differs from the serving snapshot only in vault content:
+    both were built under the same contract. A change of the scope rules is no content change
+    ('code': the strict gate); one of the other parts never gets here (`status` refuses it)."""
+    built = [recorded_contract(json.loads(db.with_suffix('.manifest.json').read_text()))
+             for db in (old, candidate)]
+    return 'content' if built[0] == built[1] else 'code'
 
 
 def note_changes(old: Path, candidate: Path):
@@ -337,9 +324,6 @@ def resumable_target(staging: Path, source_id: str) -> Path | None:
     the target from the staging filename, never follow a checkpoint-supplied path.
     Incomplete backups without a durable DB and frozen outputs are not resumable.
     """
-    expected = {'source_sha256': source_id, 'code_digests': code_digests(),
-                'index_code_digests': index_code_digests(),
-                'model_manifest_sha256': model_contract()}
     compatible = []
     for checkpoint in staging.glob('nightly-*.checkpoint.json'):
         target = checkpoint.with_suffix('').with_suffix('.db')
@@ -349,7 +333,7 @@ def resumable_target(staging: Path, source_id: str) -> Path | None:
                     or target.is_symlink() or not target.is_file()
                     or manifest.exists() or manifest.is_symlink()):
                 continue
-            if json.loads(checkpoint.read_text()) == {**expected, 'target': str(target)}:
+            if json.loads(checkpoint.read_text()) == refresh_checkpoint(source_id, target, model_contract()):
                 compatible.append((checkpoint.stat().st_mtime_ns, checkpoint.name, target))
         except (OSError, ValueError):
             continue
@@ -375,7 +359,6 @@ def reusable_frozen_target(staging, source_id, vault):
                 continue
             data = json.loads(manifest.read_text())
             if (data.get('source_db_sha256') == source_id
-                    and data.get('index_code_digests') == index_code_digests()
                     and status(target, vault)['state'] == 'fresh'):
                 return target
         except (OSError, ValueError, KeyError, TypeError):
@@ -420,8 +403,7 @@ def _run(pointer: Path, vault: Path, staging: Path, receipts: Path, *, suite, bu
             conn, old_id = open_snapshot(old)
             conn.close()
             receipt['old'] = {'db': str(old), 'snapshot_id': old_id}
-            prior = status(old, vault, allow_index_contract_rebase=build_settings.get(
-                'allow_index_contract_rebase', False))
+            prior = status(old, vault)
             if prior['state'] == 'fresh':
                 receipt['outcome'] = 'SKIP'
             else:
@@ -455,7 +437,7 @@ def _run(pointer: Path, vault: Path, staging: Path, receipts: Path, *, suite, bu
                 stage = 'eval'
                 t = time.monotonic()
                 reasons = _suite_eval(receipt, old, candidate, gated, receipts, token,
-                                      suite_evaluate, build_settings, run_embedder)
+                                      suite_evaluate, run_embedder)
                 receipt['seconds']['eval'] = time.monotonic() - t
                 stage = 'recheck'
                 if pointer.resolve(strict=True) != old or sha(old) != old_id:
@@ -528,11 +510,9 @@ def _run(pointer: Path, vault: Path, staging: Path, receipts: Path, *, suite, bu
         return receipt
 
 
-def _suite_eval(receipt, old, candidate, suite, receipts, token, suite_evaluate, build_settings,
-                run_embedder):
+def _suite_eval(receipt, old, candidate, suite, receipts, token, suite_evaluate, run_embedder):
     """The gate's eval stage: score, compare, fill the receipt; returns the reasons."""
-    mode = gate_mode(old, candidate, allow_index_contract_rebase=build_settings.get(
-        'allow_index_contract_rebase', False))
+    mode = gate_mode(old, candidate)
     changes = note_changes(old, candidate) if mode == 'content' else None
     runs = receipts / SUITE_RUNS
     runs.mkdir(mode=0o700, exist_ok=True)
@@ -586,14 +566,9 @@ def main(argv=None):
                         help='internal wall-clock budget, >0 and <=3000; preserves receipt/checkpoint')
     parser.add_argument('--heartbeat', type=Path,
                         help='heartbeat JSON written after every run (default: <receipts>/../heartbeat.json)')
-    parser.add_argument('--allow-index-contract-rebase', action='store_true',
-                        help='one operator-run successor across a declared semantics-preserving'
-                             ' index-code change; never set this in the scheduled job')
     args = parser.parse_args(argv)
     settings = dict(vars(args))
     heartbeat_path = settings.pop('heartbeat') or args.receipts.absolute().parent / 'heartbeat.json'
-    if not settings['allow_index_contract_rebase']:
-        settings.pop('allow_index_contract_rebase')
     try:
         # Suppress underlying progress text, never leak queries or note paths to cron.
         with redirect_stdout(io.StringIO()):

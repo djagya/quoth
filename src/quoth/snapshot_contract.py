@@ -2,9 +2,9 @@
 manifest build time.
 
 Every serving read of those tables, columns and functions goes through this module, so
-the serving side has one place to change when the index contract changes. Snapshots of an
-older index contract never reach serving (their code digests are refused), so the reads
-assume the current schema.
+the serving side has one place to change when the index contract changes. An index
+of another contract is refused by every refresh and by the install (`quoth freshness`), so
+the reads assume the current schema.
 
 Contract:
 

@@ -120,9 +120,7 @@ def _cmd_refresh(a) -> int:
     try:
         result = refresh(Path(a.source), Path(a.target), Path(a.vault),
                          resume=a.resume, retries=a.retries, threads=a.threads,
-                         batch_size=a.batch_size,
-                         allow_scope_contract_change=a.allow_scope_contract_change,
-                         allow_index_contract_rebase=a.allow_index_contract_rebase)
+                         batch_size=a.batch_size)
     except (OSError, ValueError, RuntimeError, sqlite3.Error, json.JSONDecodeError) as e:
         return _fail("refresh", e)
     print(json.dumps(result, ensure_ascii=False))
@@ -133,7 +131,8 @@ def _cmd_snapshot(a) -> int:
     from .refresh import snapshot
     try:
         result = snapshot(Path(a.target), Path(a.vault), resume=a.resume, retries=a.retries,
-                          threads=a.threads, batch_size=a.batch_size)
+                          threads=a.threads, batch_size=a.batch_size,
+                          vectors_from=Path(a.vectors_from) if a.vectors_from else None)
     except (OSError, ValueError, RuntimeError, sqlite3.Error, json.JSONDecodeError) as e:
         return _fail("snapshot", e)
     print(json.dumps(result, ensure_ascii=False))
@@ -149,8 +148,7 @@ def _cmd_freshness(a) -> int:
         else:
             result = successor(Path(a.source), Path(a.target), Path(a.vault),
                                resume=a.resume, retries=a.retries,
-                               threads=a.threads, batch_size=a.batch_size,
-                               allow_index_contract_rebase=a.allow_index_contract_rebase)
+                               threads=a.threads, batch_size=a.batch_size)
             state = result["status"]["state"]
     except Rejected as exc:
         result, state = {"state": exc.state, "reasons": [exc.reason]}, exc.state
@@ -178,10 +176,6 @@ def _db_arg(parser: argparse.ArgumentParser) -> None:
 def _embed_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--threads", type=int, default=4, help="embedding threads (default 4)")
     parser.add_argument("--batch-size", type=int, default=32, help="chunks per embedding batch (default 32)")
-
-
-REBASE_HELP = ("accept a source snapshot whose only index-code changes are ones declared not to"
-               " alter stored chunks or vectors (one explicit successor)")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -222,6 +216,9 @@ def build_parser() -> argparse.ArgumentParser:
     psn.add_argument("--vault", required=True, help="vault directory")
     psn.add_argument("--resume", action="store_true",
                      help="continue this exact interrupted build from its checkpoint")
+    psn.add_argument("--vectors-from", metavar="DB",
+                     help="frozen snapshot whose vectors are copied for every unchanged passage"
+                          " instead of computed again (a rebuild across an index change)")
     psn.add_argument("--retries", type=int, default=2, help="embedding retries (default 2)")
     _embed_args(psn)
     psn.set_defaults(func=_cmd_snapshot)
@@ -234,9 +231,6 @@ def build_parser() -> argparse.ArgumentParser:
     pref.add_argument("--resume", action="store_true", help="resume this exact unfinished target")
     pref.add_argument("--retries", type=int, default=2, help="embedding retries (default 2)")
     _embed_args(pref)
-    pref.add_argument("--allow-scope-contract-change", action="store_true",
-                      help="accept a source whose only code changes are in the scope configuration")
-    pref.add_argument("--allow-index-contract-rebase", action="store_true", help=REBASE_HELP)
     pref.set_defaults(func=_cmd_refresh)
 
     helps = {"freshness": "report whether a snapshot matches the current vault and code; prints JSON",
@@ -251,7 +245,6 @@ def build_parser() -> argparse.ArgumentParser:
             pf.add_argument("--resume", action="store_true", help="resume this exact unfinished target")
             pf.add_argument("--retries", type=int, default=2, help="embedding retries (default 2)")
             _embed_args(pf)
-            pf.add_argument("--allow-index-contract-rebase", action="store_true", help=REBASE_HELP)
         pf.set_defaults(func=_cmd_freshness)
 
     pmc = sub.add_parser("mcp", help="serve read-only evidence and memory over MCP (stdio)")

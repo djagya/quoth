@@ -14,7 +14,8 @@ from pathlib import Path
 
 from .assets import eval_path
 from .db import connect_read_only
-from .refresh import code_digests, db_inventory, inventory, refresh, sha, validate, validate_code_compatibility
+from .refresh import (contract, db_inventory, inventory, rebuild_reason, recorded_contract, refresh,
+                      sha, validate)
 from .scopes import load_config
 from .vault import IgnoreRules, ignore_rules_sha256, path_excluded
 
@@ -38,7 +39,7 @@ def _require(condition, state, reason):
         raise Rejected(state, reason)
 
 
-def _snapshot(db: Path, vault: Path, allow_index_contract_rebase: bool = False) -> tuple[dict, dict]:
+def _snapshot(db: Path, vault: Path) -> tuple[dict, dict]:
     manifest_path = db.with_suffix(".manifest.json")
     raw = manifest_path.read_bytes()
     manifest = json.loads(raw)
@@ -50,12 +51,8 @@ def _snapshot(db: Path, vault: Path, allow_index_contract_rebase: bool = False) 
              and manifest.get("schema") == "validate_evidence_db", "invalid", "manifest_contract")
     _require("ASSISTANT" in load_config().exclude_dirs, "incompatible", "assistant_scope_required")
     _require(manifest.get("vault_root") == str(vault), "incompatible", "vault_contract")
-    _require(isinstance(manifest.get("code_digests"), dict), "incompatible", "code_scope_contract")
-    try:
-        validate_code_compatibility(manifest, code_digests(),
-                                    allow_index_contract_rebase=allow_index_contract_rebase)
-    except ValueError:
-        raise Rejected("incompatible", "code_scope_contract") from None
+    reason = rebuild_reason(manifest)
+    _require(reason is None, "incompatible", reason)
     _require(manifest.get("model") == "BAAI/bge-m3"
              and manifest.get("model_manifest_sha256") == model_contract(),
              "incompatible", "model_contract")
@@ -82,26 +79,24 @@ def _snapshot(db: Path, vault: Path, allow_index_contract_rebase: bool = False) 
                 "integrity": "ok", "query_only": True,
                 "excluded_current_sources": 0, "excluded_current_chunks": 0,
                 "excluded_current_vectors": 0,
-                "ignore_rules_sha256": manifest.get("ignore_rules_sha256")}
+                "ignore_rules_sha256": manifest.get("ignore_rules_sha256"),
+                "scope_rules_sha256": recorded_contract(manifest)["scope_rules_sha256"]}
     return stored, evidence
 
 
-def status(source: Path, vault: Path, *, allow_index_contract_rebase: bool = False) -> dict:
-    """Stable JSON-compatible result; never returns exception text or note paths.
-
-    allow_index_contract_rebase is an explicit operator override for one successor
-    build across a declared REBASE_CONTRACT_FILES change; monitoring never sets it.
-    """
+def status(source: Path, vault: Path) -> dict:
+    """Stable JSON-compatible result; never returns exception text or note paths."""
     try:
         source, vault = source.resolve(), vault.resolve()
-        stored, evidence = _snapshot(source, vault, allow_index_contract_rebase)
+        stored, evidence = _snapshot(source, vault)
         current = inventory(vault)
         _require(current == inventory(vault), "invalid", "vault_drift_during_check")
         rules_changed = ignore_rules_sha256(vault) != evidence["ignore_rules_sha256"]
         added, removed = current.keys() - stored.keys(), stored.keys() - current.keys()
         changed = sum(current[p] != stored[p] for p in current.keys() & stored.keys())
         reasons = (["inventory_changed"] if added or removed or changed else []) + (
-            ["ignore_rules_changed"] if rules_changed else [])
+            ["ignore_rules_changed"] if rules_changed else []) + (
+            ["scope_rules_changed"] if evidence["scope_rules_sha256"] != contract()["scope_rules_sha256"] else [])
         stale = bool(reasons)
         return {"state": "stale" if stale else "fresh", "reasons": reasons,
                 "delta": {"added": len(added), "removed": len(removed), "changed": changed},
@@ -119,8 +114,7 @@ def successor(source: Path, target: Path, vault: Path, *, resume=False, **settin
     Frozen targets are only checked, never reopened for writing. No cutover occurs.
     """
     source, target, vault = source.resolve(), target.absolute(), vault.resolve()
-    prior = status(source, vault,
-                   allow_index_contract_rebase=settings.get("allow_index_contract_rebase", False))
+    prior = status(source, vault)
     if prior["state"] != "stale":
         return {"status": prior, "action": "none"}
     _require(target.resolve() != source and not target.is_symlink(), "invalid", "target_collision")
