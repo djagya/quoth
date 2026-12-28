@@ -64,23 +64,28 @@ process; if another sidecar is listening on the socket it exits.
 3. else `$QUOTH_HOME/quoth.sock`, with `QUOTH_HOME` defaulting to `$XDG_DATA_HOME/quoth`,
    else `~/.local/share/quoth` (the sidecar's own default).
 
-The plugin is available whenever the socket's directory exists, so its tools are there even
-when the sidecar starts after the gateway (until it answers they return `sidecar_unavailable`);
-without the directory Hermes falls back to its built-in memory. The core is fetched each time
+The plugin is always available to a Hermes whose config names it, so its tools are there from the first chat
+even when quoth's sidecar was never run yet: until it answers they return `sidecar_unavailable`, and no gateway
+restart is needed once it does. The core is fetched each time
 Hermes builds a system prompt; when the sidecar does not answer, the last core it served stays in that prompt. Hermes keeps a running chat's prompt (it replays it every turn
 for the prompt cache), so after the core changes (a review, a forget, the nightly pick, a CLI
 write) the plugin asks Hermes to refresh: it runs `hermes --profile <name> sessions refresh-prompts`
 (the profile named explicitly) once per change, and every running chat rebuilds its prompt once, on its next turn
 (one prompt-cache miss per chat). The plugin asks right after a `propose_claim` or
-`review_claims` reply, or a review-card tap, whose `core.published` says the core changed; a
-background check of the core's sha256 every 60 seconds (off the turn path: a hung sidecar delays
-no turn) notices changes made elsewhere (the CLI, the nightly job, a sidecar restart). Both compare
-with `$HERMES_HOME/quoth-core.sha256`, written when Hermes took the request; one request runs at a
-time; a change that arrives during a running request gets one more request as soon as it ends. A chat's
-own prompt built while the sidecar did not answer holds no core or the last one it served: the
-plugin then removes that file (and a request that was running meanwhile does not write it back),
-so the next check that finds the sidecar asks for a refresh again. A flaky sidecar therefore costs
-extra prompt rebuilds rather than leaving a chat on an old core. A Hermes without
+`review_claims` reply, or a review-card tap, whose `core.published` says the core changed, and when a
+prompt build fetches a core it did not know; a
+background check of the core's sha256, when the first chat starts and every 60 seconds after (off the turn
+path: a hung sidecar delays no turn) notices changes made elsewhere (the CLI, the nightly job, a sidecar
+restart). Hermes loads a memory provider at the first message after a gateway restart, so a core that changed
+while the gateway was down may reach that chat one turn later.
+
+`$HERMES_HOME/quoth-core.json` records, under a file lock, the newest core, whether Hermes took a refresh for
+it, and what the running request asks and since when. Every copy of the plugin and every Hermes process of that
+home reads it, so a change is asked for once. One request runs at a time; a change that arrives during it gets one
+more as soon as it ends. A failed request, or one whose process ended before it reported back (after 4 minutes),
+is asked again by the next check, for the same chats. A sidecar outage refreshes no other chat: a chat whose turn
+found the sidecar down is listed in that file with the core its prompt would hold, and once the sidecar answers,
+only the listed chats that hold no core or another one are refreshed (`--session <id>`), once. A Hermes without
 `sessions refresh-prompts` (exit 2) is asked once: the plugin logs one warning and stops asking, and
 `quoth health` shows the sidecar row WARN (running chats keep an old core until they restart). Each
 request names the plugin's version (`User-Agent: quoth-plugin/<version>`, then `refresh-unsupported`

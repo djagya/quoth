@@ -27,8 +27,8 @@ install.
 Socket: `QUOTH_SOCKET`, else `{"socket": …}` in `$HERMES_HOME/quoth.json`, else
 `$QUOTH_HOME/quoth.sock` (`QUOTH_HOME` defaults to `$XDG_DATA_HOME/quoth`, else
 `~/.local/share/quoth`). `quoth.json` may also set `auto_recall_platforms` (default
-`["telegram"]`). While the socket's directory is missing, the provider reports itself
-unavailable. After the core changes it asks Hermes (`hermes sessions refresh-prompts`) to
+`["telegram"]`). While the sidecar does not answer, the tools return
+`sidecar_unavailable`. After the core changes it asks Hermes (`hermes sessions refresh-prompts`) to
 rebuild each running chat's prompt once, on its next turn.
 
 The socket's file permissions are the only access control: give the gateway and the sidecar

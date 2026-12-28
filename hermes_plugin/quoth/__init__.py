@@ -8,7 +8,8 @@ claims), the compiled core block and the dense vault evidence (bge-m3).
   after the core changes, Hermes's own prompt refresh (``hermes sessions refresh-prompts``)
   makes every running chat rebuild its prompt once, on its next turn. The plugin asks for it right
   after a propose or review reply that changed the core (tool calls and review-card taps), and a
-  background check of the core's digest every minute covers changes made elsewhere
+  background check of the core's digest, when the first chat starts and every minute, covers changes made elsewhere.
+  A chat built while the sidecar did not answer is refreshed alone, once it answers
 - ``prefetch``: accepted claims + top vault evidence for the turn (plus the values a claim
   replaced, marked "previously", when the turn asks about the past)
 - tools: ``propose_claim``, ``review_claims``, ``evidence_bundle``, ``episode_search``, ``owner_messages``
@@ -23,6 +24,9 @@ from the same pinned wheel as the sidecar, so the two always match.
 """
 from __future__ import annotations
 
+from collections.abc import Iterator
+import contextlib
+import fcntl
 import hashlib
 import json
 import logging
@@ -53,11 +57,12 @@ COMMAND = "quoth"  # chat command for the read-only views
 PREFETCH_TIMEOUT = 3.0
 TOOL_TIMEOUT = 20.0
 REFRESH_TIMEOUT = 120.0
+ASK_SECONDS = 2 * REFRESH_TIMEOUT  # one request older than this never ended: the process that made it is gone
 CORE_CHECK_SECONDS = 60.0  # how often the background check looks at the core
 EXIT_NO_COMMAND = 2  # argparse's exit when this Hermes has no `sessions refresh-prompts`
 UNSUPPORTED = "refresh-unsupported"  # told to the sidecar (client.NOTES), which shows it in health
-# sha256 of the core the last prompt refresh was requested for, in $HERMES_HOME.
-CORE_SEEN_FILE = "quoth-core.sha256"
+# In $HERMES_HOME: the core and what Hermes was asked to rebuild for it (JSON, see _asked).
+CORE_SEEN_FILE = "quoth-core.json"
 KINDS = ["identity", "preference", "consent", "correction", "environment", "person", "taste",
          "project_state", "episode", "pointer"]
 # Bounds the sidecar enforces; the schemas state them so a call is right the first time.
@@ -375,69 +380,106 @@ def _profile(hermes_home: str) -> str:
     return home.name if home.parent.name == "profiles" else "default"
 
 
-def _request_prompt_refresh(hermes_home: str) -> int | None:
-    """Hermes's own prompt refresh for this profile: every continuing session rebuilds its system
-    prompt once, on its next turn. Its CLI is the interface every Hermes version keeps. The exit
+def _request_prompt_refresh(hermes_home: str, chat: str | None) -> int | None:
+    """Hermes's own prompt refresh: one chat (None: every continuing chat of this profile) rebuilds its
+    system prompt once, on its next turn. Its CLI is the interface every Hermes version keeps. The exit
     status, None when the process did not run."""
+    command = [sys.executable, "-m", "hermes_cli.main", "--profile", _profile(hermes_home),
+               "sessions", "refresh-prompts", "--json", *([f"--session={chat}"] if chat else [])]
     try:
-        done = subprocess.run([sys.executable, "-m", "hermes_cli.main", "--profile", _profile(hermes_home),
-                               "sessions", "refresh-prompts", "--json"],
-                              env={**os.environ, "HERMES_HOME": hermes_home}, capture_output=True,
+        done = subprocess.run(command, env={**os.environ, "HERMES_HOME": hermes_home}, capture_output=True,
                               timeout=REFRESH_TIMEOUT, check=False)
     except (OSError, subprocess.SubprocessError):
         return None
+    if chat and b"No session matches" in done.stdout:
+        return 0  # the chat is gone (deleted, or never stored): nothing left to rebuild
     return done.returncode
 
 
-_refreshing = threading.Lock()  # one refresh in flight at a time
-_wanted: str | None = None  # the newest core digest a refresh was asked for
-_coreless = 0  # how many chat prompts were built without a core
+@contextlib.contextmanager
+def _asked(home: str) -> Iterator[dict]:
+    """The one record of what Hermes was asked, to read and change under a file lock: every thread, copy of
+    this module and process of this Hermes home shares it. Never held across a request. An unreadable
+    record (a cut write) counts as never asked."""
+    state = {
+        "core": "",  # sha256 of the newest core seen
+        "done": False,  # Hermes was asked to rebuild every chat since the core became this one
+        "chats": {},  # chats that may have been built while the sidecar did not answer: session id -> sha256 of
+                      # the core they would hold, "" for none or unknown
+        "asked": [],  # what the process now asking has not had answered yet, as _claim returned it
+        "asking": 0,  # when its current request began, 0 when none runs
+    }
+    with open(Path(home) / CORE_SEEN_FILE, "a+", encoding="utf-8") as file:
+        fcntl.flock(file, fcntl.LOCK_EX)
+        file.seek(0)
+        text = file.read()
+        with contextlib.suppress(ValueError, TypeError):
+            state.update(json.loads(text))
+        yield state
+        if json.dumps(state) != text:
+            file.truncate(0)
+            file.write(json.dumps(state))
+
+
+def _claim(state: dict) -> list[str | None]:
+    """What Hermes must be asked now, marked as asked: [None] for every chat, else the chats whose prompt
+    holds another core than the newest."""
+    stale = [chat for chat, held in state["chats"].items() if held != state["core"]]
+    ask = stale if state["done"] else [None]
+    state.update(done=True, chats={}, asked=ask, asking=time.time() if ask else 0)
+    return ask
+
+
+def _put_back(state: dict) -> None:
+    """What was asked and not answered with success is wanted again; nobody asks now."""
+    if None in state["asked"]:
+        state["done"] = False
+    else:
+        state["chats"].update(dict.fromkeys(state["asked"], ""))
+    state.update(asked=[], asking=0)
 
 
 def note_core(home: str | None, digest: str) -> None:
-    """The core now hashes to `digest`: when Hermes was not asked about it yet, ask it to rebuild every
-    running chat's prompt once. Never waits. A refresh already in flight takes the newest digest when it
-    ends; a Hermes without the command means no request."""
-    global _wanted
+    """The sidecar serves the core that hashes to `digest`: ask Hermes for the rebuilds it needs, once.
+    Never waits. While a request runs, that one asks again when it ends."""
     if not home or UNSUPPORTED in _client.NOTES:
         return
-    _wanted = digest
-    seen = Path(home) / CORE_SEEN_FILE
     try:
-        if seen.read_text(encoding="utf-8").strip() == digest:
-            return
-    except OSError:
-        pass  # never requested: prompts built before this plugin version may hold an old core
-    if _refreshing.acquire(blocking=False):
-        spawn_context_thread(lambda: _refresh(home, seen), name="quoth-prompt-refresh").start()
+        with _asked(home) as state:
+            if state["core"] != digest:
+                state.update(core=digest, done=False)
+            if abs(time.time() - state["asking"]) < ASK_SECONDS:
+                return
+            _put_back(state)  # a process that ended first left it
+            ask = _claim(state)
+    except OSError as exc:
+        logger.warning("quoth: cannot record the core in %s (%s); running chats keep an old core", home, exc)
+        return
+    if ask:
+        spawn_context_thread(lambda: _refresh(home, ask), name="quoth-prompt-refresh").start()
 
 
-def _refresh(home: str, seen: Path) -> None:
-    """Runs with the slot held; one more request at once when the core changed during this one."""
-    while True:
-        asked, coreless = _wanted, _coreless
-        try:
-            status = _request_prompt_refresh(home)
-            # Recorded once Hermes took it, unless a chat prompt was built without a core meanwhile:
-            # that one has nothing to "see", so the next look must ask again. Checked after the write, so a
-            # core-less prompt landing at any point (its own unlink included) leaves no record.
-            if status == 0:
-                seen.write_text(asked + "\n", encoding="utf-8")
-                if _coreless != coreless:
-                    seen.unlink(missing_ok=True)
-            elif status == EXIT_NO_COMMAND:
+def _refresh(home: str, ask: list[str | None]) -> None:
+    """Makes the claimed requests; one more at once when the core changed during them."""
+    while ask:
+        failed = []
+        for i, chat in enumerate(ask, 1):
+            status = _request_prompt_refresh(home, chat)
+            if status == EXIT_NO_COMMAND:
                 _client.NOTES.append(UNSUPPORTED)
-        except OSError:
-            status = None
-        finally:
-            _refreshing.release()  # the result is recorded before the slot frees, so a call in between sees it
-        if status == EXIT_NO_COMMAND:
-            logger.warning("quoth: this Hermes has no `sessions refresh-prompts`; running chats keep an old core"
-                           " until they restart")
-        elif status != 0:
-            logger.warning("quoth: Hermes prompt refresh failed; retrying on the next change or check")
-        if status != 0 or _wanted == asked or not _refreshing.acquire(blocking=False):
-            return
+                logger.warning("quoth: this Hermes has no `sessions refresh-prompts`; running chats keep an old core"
+                               " until they restart")
+            elif status != 0:
+                logger.warning("quoth: Hermes prompt refresh failed; retrying on the next change or check")
+            if status != 0:
+                failed.append(chat)
+            with contextlib.suppress(OSError), _asked(home) as state:
+                state.update(asked=failed + ask[i:], asking=time.time())
+        ask = []
+        with contextlib.suppress(OSError), _asked(home) as state:  # not recorded: asked again after ASK_SECONDS
+            _put_back(state)
+            if not failed and not state["done"]:
+                ask = _claim(state)
 
 
 def core_replied(home: str | None, reply: dict) -> None:
@@ -447,35 +489,49 @@ def core_replied(home: str | None, reply: dict) -> None:
         note_core(home, core["published"])
 
 
-def check_core(client: SidecarClient, home: str | None) -> None:
-    """One look at the core the sidecar serves, for changes made outside this process (the CLI, the
-    nightly job, a sidecar restart)."""
+def _digest(core: str) -> str:
+    return hashlib.sha256(core.encode("utf-8")).hexdigest()
+
+
+_last_core: dict[str, str] = {}  # by socket, the last core the sidecar served: what a failed fetch falls back on
+
+
+def _fetch_core(client: SidecarClient) -> tuple[str | None, bool]:
+    """The core the sidecar serves now, and True; when it does not answer, the last one it served this
+    process (None before the first good answer), and False."""
     try:
         reply = client.get("/v1/core", timeout=PREFETCH_TIMEOUT)
     except SidecarUnavailable:
-        return
+        reply = {}
     if reply.get("ok"):
-        note_core(home, hashlib.sha256((reply.get("text") or "").encode("utf-8")).hexdigest())
+        _last_core[client.socket_path] = reply.get("text") or ""
+    return _last_core.get(client.socket_path), bool(reply.get("ok"))
 
 
-def _watch_core(client: SidecarClient, home: str | None, wait=time.sleep) -> None:
+def check_core(client: SidecarClient, home: str | None) -> None:
+    """One look at the core the sidecar serves, for changes made outside this process (the CLI, the
+    nightly job, a sidecar restart)."""
+    core, fresh = _fetch_core(client)
+    if fresh:
+        note_core(home, _digest(core))
+
+
+def _watch_core(home: str | None, wait=time.sleep) -> None:
     while True:
-        check_core(client, home)
+        check_core(SidecarClient(_socket_path(home)), home)
         wait(CORE_CHECK_SECONDS)
 
 
 _watching = threading.Lock()
-_watcher: threading.Thread | None = None
+_watched: set[str | None] = set()
 
 
-def start_core_watch(socket_path: str, home: str | None) -> None:
-    """The background check, once per process: off the turn path, so a hung sidecar delays no turn."""
-    global _watcher
+def start_core_watch(home: str | None) -> None:
+    """The background check, once per Hermes home: off the turn path, so a hung sidecar delays no turn."""
     with _watching:
-        if _watcher is None:
-            _watcher = threading.Thread(target=_watch_core, args=(SidecarClient(socket_path), home),
-                                        name="quoth-core-watch", daemon=True)
-            _watcher.start()
+        if home not in _watched:
+            _watched.add(home)
+            threading.Thread(target=_watch_core, args=(home,), name="quoth-core-watch", daemon=True).start()
 
 
 class QuothMemoryProvider(MemoryProvider):
@@ -488,22 +544,15 @@ class QuothMemoryProvider(MemoryProvider):
         self._auto_recall = False
         self._home: str | None = None
         self._status: RecallStatus | None = None
-        self._last_core: str | None = None  # the last core the sidecar served: what a failed fetch falls back on
 
     @property
     def name(self) -> str:
         return PLUGIN_NAME
 
-    def _path(self) -> str:
-        return self._socket or _socket_path(_hermes_home())
-
     def is_available(self) -> bool:
-        """Configured: the socket's directory exists. The sidecar may start after the gateway;
-        until it answers, the tools return sidecar_unavailable."""
-        return Path(self._path()).parent.is_dir()
-
-    def unavailable_reason(self) -> str:
-        return "quoth sidecar socket directory not found; install quoth or set QUOTH_SOCKET"
+        """Always: Hermes loads this provider because the config names it, and keeps the answer for as long
+        as the chat's agent lives. Until the sidecar answers, the tools return sidecar_unavailable."""
+        return True
 
     def initialize(self, session_id: str, **kwargs) -> None:
         self._home = kwargs.get("hermes_home") or _hermes_home()
@@ -514,35 +563,23 @@ class QuothMemoryProvider(MemoryProvider):
         self._platform = kwargs.get("platform") or "cli"
         self._auto_recall = (self._context == "primary"
                              and self._platform in _auto_recall_platforms(kwargs.get("hermes_home")))
-        start_core_watch(self._socket, self._home)
-
-    def _core(self) -> tuple[str | None, bool]:
-        """The core block the sidecar serves now, and True; when it does not answer, the last one it
-        served (None before the first good answer), and False."""
-        if self._client is None:
-            return None, False
-        try:
-            reply = self._client.get("/v1/core", timeout=PREFETCH_TIMEOUT)
-        except SidecarUnavailable:
-            return self._last_core, False
-        if not reply.get("ok"):
-            return self._last_core, False
-        self._last_core = reply.get("text") or ""
-        return self._last_core, True
+        start_core_watch(self._home)  # at a chat, not at load: `hermes doctor` and the like load the plugin and exit
 
     def on_session_switch(self, new_session_id: str, **kwargs) -> None:
         self._session_id = new_session_id or self._session_id
 
     def system_prompt_block(self) -> str:
-        global _coreless
-        core, fresh = self._core()
-        if not fresh and self._home and self._context == "primary":
-            # This prompt holds no core or the last one served, which may predate a forget. Forget the last
-            # request, so the next check that finds the sidecar answering asks Hermes to rebuild it. Only a
-            # chat's own prompt does this: a cron or subagent prompt is never kept, and must not make every
-            # chat rebuild.
-            _coreless += 1
-            (Path(self._home) / CORE_SEEN_FILE).unlink(missing_ok=True)
+        """The core and the guide. Hermes also calls this on ordinary turns and drops the result, so a call
+        does not mean that this chat's prompt was rebuilt."""
+        core, fresh = _fetch_core(self._client) if self._client else (None, False)
+        if fresh:
+            note_core(self._home, _digest(core))
+        elif self._home and self._session_id and self._context == "primary":
+            # This chat's prompt may now hold no core, or the last one served, which may predate a forget:
+            # the next look that finds the sidecar compares. A cron or subagent prompt is never kept.
+            with contextlib.suppress(OSError), _asked(self._home) as state:
+                held, chats = "" if core is None else _digest(core), state["chats"]
+                chats[self._session_id] = held if chats.get(self._session_id, held) == held else ""
         if not core or not core.strip():
             return GUIDE
         return core.strip() + "\n\n" + GUIDE
