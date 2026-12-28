@@ -84,6 +84,10 @@ Index rebuild needed: no, from 0.17.0 to 0.20.5 and from 0.22.0. Yes from 0.15.0
   holds; they stayed forever.
 - The memory page's Overview shows the sidecar's state while an Ask is running (it said `busy`).
 - A visitor whose connection breaks off leaves no traceback in the memory page's log.
+- **`pip install quoth[dense]` works again.** `tokenizers` 1.0 (16 December) renamed the calls quoth uses, and the
+  `dense` extra allowed it, so a fresh install without the release's hash-locked requirements could not embed or
+  rerank. quoth now needs `tokenizers` 1.x. No rebuild: 0.23.3, 1.0.0 and 1.0.1 give the same token ids for both
+  models (compared on 12,514 texts and 3,094 query and passage pairs). Two tests read with the real library.
 
 ## 0.22.0 — an "ok" approves what was shown; dates are computed; five-view memory page; read-only MCP memory tools
 

@@ -61,7 +61,7 @@ CODE_PINS = {
     "scopes.py": "41b98acd1d47179c2a571dab0faf2c898f4f1644f9e9f9616f13baff48268ecf",
     "vault.py": "6323696214c674ebd6a8c22e1a5fda792dae669e98bccd6a289c6b42a6941905",
     "embed/store.py": "28576ba5e75d096e95b8469837e34726b95611af2ecb4f76ccc1d0189500006c",
-    "embed/backends.py": "b25a30fa196056a5dd5bc45022f311b2440fea9a8f1ac9110462048f215f0cc9",
+    "embed/backends.py": "d61cd34f9433377a173b6509a28c34454ff1687047c3d0e0d6e212a1234aab43",
     "migrations/0001_evidence.sql": "116387c48c026b23607116ad6f52af4093fca13a23d4b4d75da28148431f5e06",
 }
 # The other quoth modules those files may import, and why each needs no pin.

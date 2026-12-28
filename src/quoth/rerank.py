@@ -148,7 +148,7 @@ class OnnxReranker:
                  max_tokens: int = MAX_TOKENS):
         try:
             import onnxruntime as ort  # type: ignore[import-not-found]
-            from tokenizers import Tokenizer  # type: ignore[import-not-found]
+            from tokenizers import Tokenizer, Truncation  # type: ignore[import-not-found]
         except ImportError as e:  # pragma: no cover - depends on host
             raise RerankerUnavailable("onnxruntime/tokenizers are not installed; install the 'dense' extra") from e
         self.model_dir = model_dir(spec, cache_dir)
@@ -163,17 +163,18 @@ class OnnxReranker:
         so.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
         try:
             self._sess = ort.InferenceSession(path, sess_options=so, providers=["CPUExecutionProvider"])
-            self._tok = Tokenizer.from_file(os.path.join(self.model_dir, "tokenizer.json"))
+            tokenizer = Tokenizer.from_file(os.path.join(self.model_dir, "tokenizer.json"))
+            tokenizer.padding = None  # one pair at a time, whatever the file says
+            tokenizer.truncation = Truncation(max_length=max_tokens, strategy="longest_first")
+            self._tok = tokenizer.compile()
         except Exception as e:  # pragma: no cover - depends on host
             raise RerankerUnavailable(f"cannot load {spec.name}: {type(e).__name__}") from e
-        self._tok.no_padding()
-        self._tok.enable_truncation(max_length=max_tokens, strategy="longest_first")
         self._inputs = {i.name for i in self._sess.get_inputs()}
         self.spec = spec
         self.max_tokens = max_tokens
 
     def logit(self, query: str, text: str) -> float:
-        enc = self._tok.encode(query, passage(text))
+        enc = self._tok.encode((query, passage(text)))
         feed = {"input_ids": np.asarray([enc.ids], dtype=np.int64),
                 "attention_mask": np.asarray([enc.attention_mask], dtype=np.int64)}
         if "token_type_ids" in self._inputs:
