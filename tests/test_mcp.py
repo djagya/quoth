@@ -188,7 +188,7 @@ async def test_read_only_stdio_registry_and_evidence(db, tmp_path):
     ({"query": "basil", "model": "not-a-model"}, "invalid_evidence_request"),
     ({"path": "../outside.md"}, "invalid_path"),
     ({"query": "basil", "path_prefix": "/outside"}, "invalid_path_prefix"),
-    ({"query": "basil", "model": "multilingual-e5-small"}, "evidence_unavailable"),  # the snapshot has no such vectors
+    ({"query": "basil", "model": "bge-m3"}, "evidence_unavailable"),  # no model files, and the snapshot has no such vectors
 ])
 def test_a_failed_evidence_call_names_its_code(db, arguments, code):
     server = mcp_server.build_server(str(db))

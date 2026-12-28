@@ -36,6 +36,7 @@ VERSION_1_VECTOR_CODE = {
     "chunker.py": "78861e311a55d68275cc91f02599f073f64508bff91b64f4aa112864f5aaf429",
     "embed/backends.py": "9dd79f2ed093203a9058a7ff6911881bdc349a970c091322036425b6577b6e8d",
     "embed/store.py": "cd8243cad7175f9c2f98176f74ebea321bdffc5259dd6b84b243f66be5e151a1"}
+# The scope rules those releases shipped: history. When the rules change this stays, so their indexes read as stale.
 VERSION_1_SCOPE_RULES = "f91d3d8e0017067a85544d514510408894fe89f177e0d9fa86e85e9018d394ab"
 
 
