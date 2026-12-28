@@ -42,7 +42,6 @@ Index rebuild needed: no, from 0.17.0 to 0.20.5 and from 0.22.0. Yes from 0.15.0
   reason and the way out, on an install and on `--activate`. No flag skips it.
 - `deploy/README.md` has an upgrade checklist, and `docs/FRESHNESS.md` says how to keep an old snapshot: the
   nightly run deletes older ones from the staging folder.
-||||||| fe43f25
 
 ### Changed
 
