@@ -3,6 +3,31 @@
 Notable changes, newest first. Versions follow `version` in `pyproject.toml`; releases are
 the `v*` tags.
 
+## Unreleased
+
+### Removed
+
+- **Breaking for a Hermes that still has its built-in memory on: the mirror of its writes.** The plugin no longer
+  has `on_memory_write` and the sidecar no longer serves `/v1/mirror`, so what Hermes writes to USER.md or
+  MEMORY.md no longer reaches quoth. Turn the built-in memory off, after moving what you want to keep. Claims
+  copied earlier stay readable and reviewable. Update the plugin with the sidecar.
+
+### Changed
+
+- Recall's header, the plugin's guide and the core header say the same of an `[unreviewed]` memory: your summary of
+  the owner's words (the quote was checked, the wording was not).
+- The prefetch log has one `tool` line for every tool call of the assistant, with its `outcome` (`ok`, a decision or
+  an error code): failed searches and `owner_messages` calls left none before. `eval online` joins only the searches
+  that succeeded.
+- After a restart the claim index refills 4 claims at a time (was 32), so a turn waits for less of it.
+- The `memory-review` skill says how to bring a forgotten memory back (`undo` cannot): propose it again and accept
+  it on the owner's next reply.
+
+### Fixed
+
+- A successful nightly refresh now removes the `nightly-*.lock` files whose database is gone and that no process
+  holds; they stayed forever.
+
 ## 0.22.0 — an "ok" approves what was shown; dates are computed; five-view memory page; read-only MCP memory tools
 
 0.21.0 was not published. This release has everything under 0.21.0 below too; where the two differ, 0.22.0 holds.
