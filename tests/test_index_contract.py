@@ -26,6 +26,7 @@ from quoth import ingest, scopes
 from quoth import refresh as R
 from quoth import vault as vault_rules
 from quoth.chunker import passage_text
+from quoth.cli import main
 from quoth.db import connect_read_only, open_db
 from quoth.embed import backends
 from quoth.embed.store import embed_chunks
@@ -380,6 +381,23 @@ def test_vectors_of_another_embedder_are_not_reused(tmp_path, change):
     with pytest.raises(ValueError, match="cannot reuse these vectors"):
         R.snapshot(tmp_path / "new.db", vault, embedder=TextEmbedder(), vectors_from=old)
     assert not list(tmp_path.glob("new.*"))
+
+
+def test_the_snapshot_command_passes_the_index_whose_vectors_it_reuses(tmp_path, monkeypatch, capsys):
+    seen = []
+    monkeypatch.setattr(R, "snapshot", lambda *args, vectors_from, **kwargs: seen.append(vectors_from) or {})
+    command = ["snapshot", "--vault", str(tmp_path), "--target", str(tmp_path / "new.db")]
+    assert main([*command, "--vectors-from", "old.db"]) == main(command) == 0
+    assert seen == [Path("old.db"), None]
+
+
+@pytest.mark.parametrize("command", [
+    ["refresh", "--allow-scope-contract-change"], ["refresh", "--allow-index-contract-rebase"],
+    ["successor", "--allow-index-contract-rebase"]])
+def test_no_flag_waves_an_index_through(command, capsys):
+    with pytest.raises(SystemExit) as stopped:
+        main([*command, "--source", "a.db", "--target", "b.db", "--vault", "."])
+    assert stopped.value.code == 2 and command[1] in capsys.readouterr().err
 
 
 # ---------------------------------------------------------------- scope rules
