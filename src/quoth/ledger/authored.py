@@ -309,8 +309,8 @@ class _Sent:
     joins a neighbour to it, or folds the assistant's reply into a user row. A row that is the first to hold a message
     and joins another to it (Hermes's /retry, a message sent while the chat was busy) is nobody's words: which are whose
     is not known. So is one with the start of a reply or a notice inside (`_JOINED_RE`): an older Hermes joined without a note.
-    So is a /branch copy with an empty line in its words, which Hermes puts between two, unless a row no /branch wrote holds the
-    same words as one message.
+    So is a /branch copy with an empty line in its words, which Hermes puts between two, unless a message no /branch copied holds
+    the same words.
     Hermes's /branch, and a Hermes from before `message_uid`, copy rows without the uid: a row with an earlier one's time
     that begins with its words is that row's message, unless the chat platform gave the two an id each or the row is a notice
     of Hermes's, which is known by its uid only. The database can be many GB: only the rows a question needs are read, and of
@@ -326,7 +326,7 @@ class _Sent:
         rows = "FROM messages m LEFT JOIN sessions s ON s.id = m.session_id WHERE m.role IN ('user', 'assistant') AND"
         self._sql = (f"SELECT m.id, m.session_id, m.role, m.timestamp, {uid}, {joined}, m.active = 1 OR m.compacted = 1,"
                      f" m.content, s.source, {kind}, {tools}, {ident},"
-                     f" m.timestamp < s.started_at AND instr(s.model_config, '\"_branched_from\"') > 0 {rows} ")
+                     f" {ident} IS NULL AND m.timestamp < s.started_at AND instr(s.model_config, '\"_branched_from\"') > 0 {rows} ")
         self._family_rows = " m.session_id IN (SELECT value FROM json_each(?)) ORDER BY m.id"
         self._ids_sql = f"SELECT m.id, {uid}, {joined}, m.session_id IN {_CHATS_SQL} {rows}{self._family_rows}"
         self._families: dict[str, tuple[str, dict[str, list[tuple[int, bool, bool]]]]] = {}  # by session
@@ -389,7 +389,7 @@ class _Sent:
         if words is None or _MERGED_DELIMITER in sent.content or _JOINED_RE.search(words) or self._noticed(sent):
             return None
         return words if not (sent.branched and "\n\n" in words) or any(
-            self.owners(r) == words for r in self._sent_at(sent.at) if not r.branched) else None
+            self.owners(r) == words for r in self._sent_at(sent.at) if not (self._first(r.session, r.uid) or r).branched) else None
 
     def _noticed(self, sent: _Row) -> bool:
         """Whether `sent` is a notice of Hermes's (or the assistant's text) that lost its mark: a /branch copies it without,

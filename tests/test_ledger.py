@@ -393,7 +393,7 @@ _SENT_ROWS = {
 def _store(state_db, rows):
     db = sqlite3.connect(state_db)
     db.execute("INSERT INTO sessions(id, source) VALUES ('A', 'telegram')")
-    db.execute("INSERT INTO sessions(id, source, parent_session_id) VALUES ('B', 'telegram', 'A'), ('C', 'cli', 'A')")
+    db.execute("INSERT INTO sessions(id, source, parent_session_id) VALUES ('B', 'telegram', 'A'), ('C', 'cli', 'A'), ('B2', 'telegram', 'B')")
     db.execute("UPDATE sessions SET started_at = 29, model_config = '{\"_branched_from\": \"A\"}' WHERE id = 'B'")
     db.executemany("INSERT INTO messages(id, session_id, role, message_uid, timestamp, content, active, absorbed_message_uids)"
                    " VALUES (?,?,?,?,?,?,?,?)", [(i, *row) for i, row in enumerate(rows, 11)])
@@ -498,6 +498,8 @@ _FIRST_STORED_JOINED = {
     "a contact card behind it, copied by /branch, then /retry in the first chat": (
         [("B", "user", "new", 20, f"[Ari] {_A}\n\n[The user shared a contact card.]\n{_THEIRS}", 1, None),
          ("A", "user", "a", 20, f"[Ari] {_A}\n\n[The user shared a contact card.]\n{_THEIRS}", 1, '["b"]')], {}),
+    "the same, the branch split by a compaction since": (
+        [(chat, "user", "new", 20, f"[Ari] {_A}\n\n[The user shared a contact card.]\n{_THEIRS}", 1, None) for chat in ("B", "B2")], {}),
     "a message of two parts, copied by /branch, then /retry in the first chat": (
         [("B", "user", "new", 20, f"[Ari] {_TWO_PARTS}", 1, None), ("A", "user", "a", 20, f"[Ari] {_TWO_PARTS}", 1, None)], {_TWO_PARTS: "hermes:B:11"}),
     "a message of two parts, sent in the branch": ([("B", "user", "new", 30, f"[Ari] {_TWO_PARTS}", 1, None)], {_TWO_PARTS: "hermes:B:11"}),
@@ -529,6 +531,14 @@ def test_words_first_stored_beside_anothers_are_nobodys(state_db, case):
         assert any(verify(at, text) for at in places) == bool(held)
     opened = _turn_message(state_db, rows[-1][0])  # approves only as the one message the row holds
     assert opened == (next(((at, words) for words, at in sent.items()), None) if case.startswith(("nothing", "a message of")) else None)
+
+
+def test_a_message_sent_in_the_second_of_the_branch_is_no_copy(state_db):
+    """Telegram's times are whole seconds, the chat's start is not. Only a message that was sent has the platform's id."""
+    _store(state_db, [("B", "user", "new", 28, f"[Ari] {_TWO_PARTS}", 1, None)])
+    with sqlite3.connect(state_db) as db:
+        db.execute("UPDATE messages SET platform_message_id = '7'")
+    assert [m["text"] for m in owner_messages(state_db, 20, 40, limit=9)["messages"]] == [_TWO_PARTS]
 
 
 _NOTICE = "Your parcel has reached the depot."
