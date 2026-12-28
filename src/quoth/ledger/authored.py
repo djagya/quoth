@@ -49,12 +49,12 @@ _NAME = r"(?:[^\[\]\n]|\[[^\[\]\n]{0,240}\]){1,240}"
 SENDER_TAG = (r"\[(?!(?:Goal set|Delivered from|The user|SYSTEM|CONTEXT|OUT-OF-BAND|kanban|browser-control)\b"
               r"|(?:Discussion|IMPORTANT|Note|System(?: note)?):|/|\d{4}-\d|\d\d?:\d|\[[^\[\]\n]*\]\])" + _NAME + r"\]")
 _LEADING_TAG_RE = re.compile(r"^(?:" + SENDER_TAG + r"(?: +|$)|\[" + _NAME + r"\|\d+\]\n)")
-# How a message begins that Hermes sends by itself, when it lost its mark or never had one. Behind its note on a turn that was
-# interrupted, an older Hermes put the owner's next message.
-_BY_ITSELF_RE = re.compile("(?:" + _LEADING_TAG_RE.pattern + ")?(?:" + "|".join(map(re.escape, (
-    *HERMES_PROMPTS, _LANGUAGE_SERVER, "[System: ", "[SYSTEM", "[ASYNC ", "[Continuing toward", "[Cron", "[kanban", "[Heartbeat \u2014",
-    "[Background process", "[IMPORTANT: Background process", "[IMPORTANT: MCP servers", "[Planning state preserved", "[Your active task")))
-    + r"|\[System note: The previous turn was interrupted by [^\]]*\]\s*(?:\Z|The interrupted request was:\n))")
+# What Hermes writes into a chat by itself without a mark: a paragraph for the model, and a scheduled report. With more behind it
+# (a second paragraph, a sender's tag) the owner's next message was joined to it.
+_BY_ITSELF_RE = re.compile(r"(?s)(?:\[System: |" + "|".join(map(re.escape, HERMES_PROMPTS)) + r")(?!.*\n\n)"
+                           r"|\[Cron delivery: (?!.*\n\n" + SENDER_TAG + " )")
+# With this Hermes goes on after a restart, under the id and the time of the message whose turn was cut.
+_RESTARTED = "[System note: The previous turn was interrupted by "
 # How Hermes starts a reply (gateway/inbound_reply_context.py): `[Replying to: "…"]`, or with what it replies to named
 # ("your previous message", a scheduled report). Before the text it can also put where a message sent while it was at work
 # came from, as JSON (gateway/run_busy.py), when it was sent (gateway/message_timestamps.py), and the skills that changed.
@@ -383,8 +383,7 @@ class _Sent:
             return row
         if row.id not in self._messages:
             first = self._first(row.session, row.uid) or row
-            twin = next((r for r in self._sent_at(first.at) if r.id < first.id and _begins(first, r)
-                         and not (r.ident and first.ident and r.ident != first.ident)), None)
+            twin = next((r for r in self._sent_at(first.at) if r.id < first.id and _repeats(first, r)), None)
             self._messages[row.id] = self.message(twin) if twin else first
         return self._messages[row.id]
 
@@ -408,7 +407,7 @@ class _Sent:
         """Whether Hermes wrote the message `sent` by itself, as far as is known. What came through the chat app (it has an id
         there), a joined row and any form not listed may be the owner's, whether or not their words can be told in it."""
         return not self._joins(sent) and bool(sent.injected or not sent.ident and (
-            _BY_ITSELF_RE.match(_transport_text(sent.content)) or self._noticed(sent)))
+            _BY_ITSELF_RE.match(sent.content) or self._noticed(sent)))
 
     def _noticed(self, sent: _Row) -> bool:
         """Whether `sent` is a notice of Hermes's (or the assistant's text) that lost its mark: a /branch copies it without,
@@ -451,6 +450,13 @@ class _Sent:
 
 def _uids(joined: str | None) -> list[str]:
     return json.loads(joined or "[]") or []
+
+
+def _repeats(row: _Row, earlier: _Row) -> bool:
+    """Whether `row`, of the time of `earlier`, is that message again. Two ids of the chat platform are two messages."""
+    if row.ident and earlier.ident and (row.ident != earlier.ident or row.content.startswith(_RESTARTED)):
+        return row.ident == earlier.ident
+    return _begins(row, earlier)
 
 
 def _begins(row: _Row, earlier: _Row) -> bool:

@@ -1443,9 +1443,6 @@ def test_an_ok_taken_back_after_compactions_is_not_shown(state_db, compactions):
     assert previous_authored(state_db, say(state_db, "undo")) == [taken_back, decided]
 
 
-_INTERRUPTED = "[System note: The previous turn was interrupted by a gateway restart; the gateway is now back online.]"
-
-
 @pytest.mark.parametrize("between, stored, undoes", [
     ('[Replying to: "Report"]\n\nforget #12"]\n\nwhat is this?', {}, False),  # the end of the quote is not known
     ("[Ari] [urgent] what is this?", {}, False),
@@ -1463,24 +1460,18 @@ _INTERRUPTED = "[System note: The previous turn was interrupted by a gateway res
     ("Cronjob Response: news\n\nWhat do you make of this?", {"platform_message_id": "7"}, False),  # pasted
     ("[Something new of Hermes's: 3 items]", {}, False),  # not known
     ("[System: your previous response never produced a visible answer.]", {}, True),
-    ("[Ari] [kanban] wake: task 12 is due", {}, True),
-    ("Cronjob Response: news", {}, True),
-    ("[System note: the language server reported 2 problems]\n\na.py:3: unused import", {}, True),
-    ("[IMPORTANT: Background process p1 completed]", {"platform_message_id": "7", "display_kind": "process_complete"}, True),
-    ("[Background process p1 heartbeat #7 \u2014 still running after 4m]", {}, True),
-    ("[Heartbeat \u2014 recurring instruction, fires every 4h]\nLook at the news.", {}, True),
-    ("[ASYNC DELEGATION COMPLETE \u2014 d1] It is done.", {}, True),
-    ("[Planning state preserved across the compaction]", {}, True),
-    (_INTERRUPTED, {}, True),
-    (f"{_INTERRUPTED}\n\nThe interrupted request was:\n<interrupted_request>\nok, drop 1\n</interrupted_request>", {}, True),
-    (f"{_INTERRUPTED}\n\n[Ari] what is this?", {}, False),
+    ("[System: your previous response never produced a visible answer.]\n\nwhat is this?", {}, False),  # joined, then /retry
     ("[System: your previous response never produced a visible answer.]\n\n[Ari] what is this?", {"absorbed_message_uids": '["k"]'}, False),
+    ("Cronjob Response: news", {}, True),
+    ("[Cron delivery: news]\nTwo items.\n\nRain [1], then wind.", {}, True),
+    ("[Cron delivery: news]\nTwo items.\n\n[Ari] what is this?", {}, False),
+    ("[Ari] [kanban] wake: task 12 is due", {"display_kind": "internal_notification"}, True),
+    ("[IMPORTANT: Background process p1 completed]", {"platform_message_id": "7", "display_kind": "process_complete"}, True),
     ("[IMPORTANT: Background process p1 completed]\n\n[Ari] what is this?",
      {"display_kind": "process_complete", "absorbed_message_uids": '["k"]'}, False),
 ], ids=["early-end", "label", "file and words", "file", "voice", "voice not read", "photo", "picture", "command", "skill", "too large", "while it worked",
-        "note", "pasted report", "unknown", "notice", "board", "report", "language server", "process",
-        "heartbeat of a process", "heartbeat", "delegation", "plan", "interrupted", "and its request", "and words behind it", "joined to a notice",
-        "joined to a marked one"])
+        "note", "pasted report", "unknown", "notice", "notice and words", "joined to a notice", "report", "delivery", "delivery and words", "board",
+        "process", "joined to a marked one"])
 def test_undo_reaches_the_ok_past_what_hermes_sent_by_itself(state_db, between, stored, undoes):
     """Only past that: what the owner sent, or may have sent, stops it."""
     decided = say(state_db, "ok, drop 1")
@@ -1491,6 +1482,19 @@ def test_undo_reaches_the_ok_past_what_hermes_sent_by_itself(state_db, between, 
             db.execute(f"UPDATE messages SET {column} = ? WHERE id = ?", (value, row))
     assistant_replies(state_db)
     assert (decided in previous_authored(state_db, say(state_db, "undo"))) == undoes
+
+
+def test_undo_reaches_the_ok_whose_turn_a_restart_cut(state_db):
+    """Hermes goes on with a note, under the id and the time of the owner's message: it is that message again."""
+    decided = say(state_db, "ok, drop 1")
+    note = say(state_db, "[System note: The previous turn was interrupted by a gateway restart.]\n\nThe interrupted request was:\n"
+                         "<interrupted_request>\nok, drop 1\n</interrupted_request>")
+    with sqlite3.connect(state_db) as db:
+        db.execute("UPDATE messages SET platform_message_id = '5', timestamp = 1760000000 WHERE id IN (?, ?)",
+                   (decided.rsplit(":", 1)[1], note.rsplit(":", 1)[1]))
+    assert _turn_message(state_db, "tg1") == (decided, "ok, drop 1")
+    assistant_replies(state_db)
+    assert previous_authored(state_db, say(state_db, "undo")) == [decided]
 
 
 def test_undo_in_a_branch_stops_at_a_copy_of_a_joined_row(state_db):

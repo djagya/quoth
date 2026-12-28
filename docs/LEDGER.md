@@ -265,7 +265,7 @@ stale (fail closed).
 join a neighbour to it, or write the assistant's reply as a user row. So whose words a row holds is read in one place
 (`authored._Sent`), for approvals, quotes and `owner_messages` alike: from the first row with its `message_uid`, as the message
 was sent. A copy without that uid (Hermes's `/branch`, a compaction before late September 2026) is known by its time and the
-words it begins with (two messages with an id each from the chat platform are two). A quote that is only in a neighbour, in replied-to text or in the assistant's reply is not the owner's.
+words it begins with (two messages with an id each from the chat platform are two; Hermes's note on a turn a restart cut, under its message's id, is that message). A quote that is only in a neighbour, in replied-to text or in the assistant's reply is not the owner's.
 Nor is anything in a message whose first row already holds another one, or a second reply's header (whose words are whose is
 not known there: Hermes's `/retry` stores such rows anew) or a notice of Hermes's, or in a reply that holds `"]` and an empty line
 twice, wherever they stand, or ends with `"]`: the end of the quoted text is not known then. (A reply by voice is one, in the wrapper Hermes used until
