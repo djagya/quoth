@@ -28,6 +28,9 @@ Index rebuild needed: no, from 0.17.0 to 0.20.5 and from 0.22.0. Yes from 0.15.0
   has `on_memory_write` and the sidecar no longer serves `/v1/mirror`, so what Hermes writes to USER.md or
   MEMORY.md no longer reaches quoth. Turn the built-in memory off, after moving what you want to keep. Claims
   copied earlier stay readable and reviewable. Update the plugin with the sidecar.
+- **The models `multilingual-e5-small` and `multilingual-e5-large` (breaking).** They needed `fastembed`, which quoth
+  never installed and which cannot be installed beside `tokenizers` 1.x. An index built with one has to be rebuilt with
+  `bge-m3`, the default.
 
 ### Snapshots
 
@@ -68,15 +71,26 @@ Index rebuild needed: no, from 0.17.0 to 0.20.5 and from 0.22.0. Yes from 0.15.0
   notice that `/branch` copied without its mark. They are no longer listed, quoted or searched for: a message that begins with
   a bracket is Hermes's, whatever form it adds next (a link and `[TODO]: …` aside). Its lines about a file (`[Replied-to audio … saved at …]`,
   `[screenshot]`) and about where a message came from, the transcript of a voice note replied to, and the page or file an
-  `@url:` or `@file:` brought in are cut from the owner's text. The words after a reply to a scheduled report (Hermes from
-  November 2026) are the owner's, the report is not. A message with a line such as `[Your Name]` in it stays the owner's.
+  `@url:` or `@file:` brought in are cut from the owner's text. So is all that Hermes writes behind a message's pictures (what it
+  recalled, its notes), and its own question for a picture without words. The words after a reply to a scheduled report (Hermes
+  from November 2026) are the owner's, the report is not. A message with a line such as `[Your Name]` in it stays the owner's.
+- **`episode_search` over the owner's chats follows the same rules.** Its index holds each message as it was sent, once. After
+  this upgrade, and any later one that touches the rules' code, the sidecar reads the chats again in the background (some ten
+  minutes for 90,000 messages) and deletes what is not the owner's; new messages are found once it has caught up.
+  Should it take more than 15 minutes, `quoth health` shows both chat indexes as stale until then.
 - **`undo` never reaches past something you sent.** Between your "ok" and your "undo" it passes over only what Hermes marked as
   sent by itself. A photo, a file, a command, a scheduled report or any other unmarked text stops it with `nothing_to_undo`:
   before, it could undo what an older message had decided.
 - **A message is found by its id.** `owner_messages` with a right message id under a wrong session returns the message with its
   true `locator`, and `propose_claim` stores the true one. Before, it answered `message_not_found`.
+- **The assistant is told what is worth a memory.** The plugin's guide asks for what will still matter in some months, and
+  leaves out what is over in days, its own tools and the text at hand; a memory adds no detail the owner did not state,
+  and when they only confirm the assistant's words ("yes", "the second one") it waits for their review.
+- **`owner_messages` says what a reply answers.** A Telegram reply has `replying_to`, the text Hermes quoted above it (past
+  1,000 characters its two ends), so "yes, she is" can be understood. It is never evidence: a quote from it does not verify.
 - **More credentials stay out.** "The password for the router is …", a JWT and a token in a link (`?token=…`) are refused
-  (`credential`) and masked in chat text (the last two).
+  (`credential`). Chat text masks whatever is refused, a private key and any password in a link included; what stands after
+  "password:" or "the password is" to the end of the line. Text the search indexes hold already keeps its masks.
 - The memory-review skill says what to do for "forget #12" when no memory has that id.
 - Recall's header, the plugin's guide and the core header say the same of an `[unreviewed]` memory: your summary of
   the owner's words (the quote was checked, the wording was not).
@@ -102,6 +116,8 @@ Index rebuild needed: no, from 0.17.0 to 0.20.5 and from 0.22.0. Yes from 0.15.0
   sidecar answers. A core change is one refresh however many copies of the plugin or Hermes processes run. The record
   is now `$HERMES_HOME/quoth-core.json`: after the update every chat rebuilds its prompt once, and the old
   `quoth-core.sha256` can be deleted.
+- A Hermes that no longer has `sessions refresh-prompts` is asked once per process, not once per chat, and the chats that wait for a
+  refresh stay on record until it has the command. A damaged record is started again.
 - **A gateway started before quoth's sidecar was ever run has the memory tools** (they answer `sidecar_unavailable`
   until it is up); no restart is needed. The provider no longer reports itself unavailable while the socket's
   folder is missing.

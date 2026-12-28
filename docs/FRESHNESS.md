@@ -42,7 +42,8 @@ and `quoth successor` do not continue it, and no flag allows it. So is one built
   code of each file that builds an index, and of each migration, is pinned too (comments and
   docstrings left out). Any edit there, even one that only removes unused code, fails the test
   until someone compares the content digests with the release before it: if they are the same,
-  the file's pin is replaced, and no index is affected.
+  the file's pin is replaced, and no index is affected. `refresh.py`, which runs the build and
+  prunes retired vectors, has no pin: the sample builds go through it, and only they check it.
 
 Neither number covers the libraries that run the model (`onnxruntime`, `tokenizers`; pinned
 per release): if a new version of one gave other vectors, nothing here would notice.
@@ -50,8 +51,8 @@ per release): if a new version of one gave other vectors, nothing here would not
 Releases up to 0.22.0 compared SHA-256 digests of their code files instead. So 0.22.0 refused
 every index built by 0.20.5 or earlier, although it stores the same rows: unused code had been
 removed from three files. The indexes of 0.17.0 to 0.20.5 and of 0.22.0 are contract 1, read
-from the file digests in their manifests; older ones, and ones built by edited code, are
-incompatible. The three files that make a vector did not change from 0.15.0 to 0.22.0, so
+from the file digests in their manifests; older ones, and ones built by edited code or with an
+edited `scopes.toml`, are incompatible. The three files that make a vector did not change from 0.15.0 to 0.22.0, so
 `--vectors-from` also takes the vectors of a 0.15.0 index, whose rows are different.
 
 ### Rebuilding across an index change

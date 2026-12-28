@@ -29,7 +29,7 @@ carries their exact words.
 2. Read the claims (`action=queue`) and record one `action=suggest id=N`
    each, with:
    - `suggestion`: `accept` (durable, true, about the owner), `reject` (wrong,
-     one-off, not about them), `duplicate` (+ `duplicate_of` = the claim that
+     over in days, not about them), `duplicate` (+ `duplicate_of` = the claim that
      stays), `covered` (their notes already say it: + `evidence_locator` from
      `vault`, only when the excerpt really says the same), `stale` (no longer
      true). Do not use `keep`: when you cannot judge, `reject` with
@@ -208,11 +208,13 @@ means item 12 of the round. Do not ask which is meant for a `#`.
 `propose_claim`: its `text`, `kind`, `valid_from` and `subject_key` as the forget
 result gives them (without the last two it may get another date, and a later value no
 longer replaces it), `supersedes` = the id in the result's `restored`, if any (the memory
-it had replaced, current again since), `locator` = its `evidence_locator` and `quote` = their words
+it had replaced, current again since; refused as `supersedes_not_current`: that one has changed since, so say what
+memory shows now and ask what they want), `locator` = its `evidence_locator` and `quote` = their words
 there that state it (`owner_messages locator=…` shows the message; for a note
 pass `note_path`; a memory with no locator has neither). It waits for review, and
 "bring it back" is not an approval: show the line, ask "ok?", and on that new
-reply `action=accept ids=[the new id]` with it as `approval_quote`.
+reply `action=accept ids=[the new id]` with it as `approval_quote`. When that result says
+`current: false`, tell the owner it came back as an earlier value, and which memory holds now, if any.
 
 ## 5. After the review
 
@@ -237,8 +239,8 @@ republish with the quoth install's command:
   owner's own "3: text" or "#12: text"; undo needs an undo word alone. `forget`
   may quote the owner's own words (8 to 500 characters), never a bare "ok".
 - Accepted claims are short, third-person facts about the owner that will
-  still be true next month. One-off events, task status and what their
-  notes already say are not memory.
+  still matter in some months. What is over in days, task status and what
+  their notes already say are not memory.
 - Nothing is deleted: rejected, superseded and undone claims stay on the
   record with their history; `forget` is reversible by re-proposing (4c).
 - Memory content stays in this chat. Do not copy claims into notes, cards,

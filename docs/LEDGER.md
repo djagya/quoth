@@ -22,7 +22,8 @@ in the calling session or in the message the proposal's `locator` names.
 
 **Quote verification** (`ledger/authored.py`) reads only `role='user'` rows of the calling
 session (Hermes source `telegram`), active or compaction originals, after stripping runtime
-wrappers, reply context, captions and attachments. A compaction carrier (a row holding the summary and the
+wrappers, reply context, captions and attachments. The owner's words end where the message's pictures begin: Hermes
+writes what it recalled behind them. A compaction carrier (a row holding the summary and the
 turn it carried) gives the turn after its one end marker, or before its merged delimiter; a carrier with two
 end markers, a message with an image description, and an inlined file give nothing. Turns Hermes injected itself (scheduled
 deliveries, notices, internal notifications) are never authored. The quote (8 to 500
@@ -264,7 +265,7 @@ any word it does not know, and the text of an edit is taken as written. What the
 | `apply`, `accept`, `reject` | the whole reply, parsing as the grammar: an assent word ("ok", "yes", "go ahead", "да, всё верно", 👍, …), optionally ", drop N …" ("but drop N" too), then any "N: text" edits. A negation anywhere outside an edit's text ("no", "not", "don't", "stop", "skip", …) approves nothing, except "no, 3: new text", which edits 3. Before an edit, an assent or a drop counts when at most a "but" or an "and" follows it ("да, но 3: …"); with any other words ("ok, except 3: …", "ok, change 3: …", "ok, all but 3: …") the reply approves the edit alone. `apply` and `accept` need the assent; `reject` needs "drop N" with no more ids than numbers; a reply of only "N: text" edits approves only edits |
 | `edit` | in the same grammar, with the owner's own "N: text" (item N of the round) or "#N: text" (memory N); the new text must be theirs (case, spacing and outer punctuation aside). Any words may stand before it ("update 3: …") but a refusal, or a word that drops, forgets or undoes. Edits are parted by a line, ";", "," or a full stop. A text of review words alone ("3: no", "3: ok", "3: удали это"), or with a clause of them that refuses or drops ("3: tea, not 4", "3: tea; drop 4"), refuses the whole reply; "not 2018" is part of the fact. "8:30" is a time, never item 8 |
 | `undo` | an undo word alone ("undo", "отмени пожалуйста", …) |
-| `forget` | a quote of 8 to 500 characters from the message. When the message names any memory by "#N", only one of those ("forget #12", "#12: forget", "забудь #12"). Any words may stand beside the number; the assistant judges what they mean. In a reply with a round's numbers alone, one text must drop or forget ("1: forget this one") |
+| `forget` | a quote of 8 to 500 characters from the message. When the message names any memory by "#N", only one of those ("forget #12", "#12: forget", "забудь #12"). Any words may stand beside the number; the assistant judges what they mean. In a reply with a round's numbers alone, one text must drop or forget ("1: forget this one"). The result's `restored` lists the memories the forgotten one had replaced that are current again |
 
 Assent, drop, negation and undo words are listed in `ledger/authored.py` (English and
 Russian). An assistant text row written in the middle of a turn makes later decisions in that turn
@@ -292,7 +293,7 @@ the message can be quoted while any of its rows is visible. Every row of a messa
 `cited_by`), hidden and joined rows included. Nothing is stored for this, so a claim citing any copy keeps its links. A decision is recorded under the approving message's first row, and its cap counts there. `undo` reaches the
 message sent right before it in the chat, also across a Hermes `/branch` or `/new`, by its first copy. It passes over what Hermes marked as written
 by itself (`BY_ITSELF_KINDS`) and stops with `nothing_to_undo` at anything else whose words are not known (a joined row, a file
-without a caption, a command, a scheduled report or a `/goal` step, which Hermes does not mark, a `/branch` copy of a marked row, which has no mark): it never undoes an older one instead. A message taken back with Hermes's
+without a caption, a command, a scheduled report or a `/goal` step, which Hermes does not mark, a `/branch` copy of a marked row, which has no mark, also one older than the "ok"): it never undoes an older one instead. A message taken back with Hermes's
 `/undo` is passed over unless it decided something. The todo list Hermes appends to a message at a
 compaction is cut: it is not the owner's words. `owner_messages` lists a message once, by the row it was sent in.
 

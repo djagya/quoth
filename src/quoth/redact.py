@@ -4,60 +4,68 @@ card numbers. Hygiene, not privacy: the episode lanes store what remains verbati
 from __future__ import annotations
 
 import re
+from functools import partial
 
 # NOTE: separators are a single literal char (: = - or whitespace run); a
 # character class like [:=] also swallows the value's first char.
 _SEP = r"([ \t]*[=:][ \t]*|[ \t]+)"
+# What a pattern hides is its group `value`, or all it finds.
 _REDACTIONS: list[tuple[str, re.Pattern[str]]] = [
     # Bearer + optional whitespace + token; with whitespace an 8+ char token
     # suffices, concatenated (no whitespace) requires 20+ so prose like
     # "the bearer of" is untouched.
     ("bearer", re.compile(
-        r"(?i)\b(bearer)(\s+[A-Za-z0-9\-._~+/]{8,}={0,2}|[A-Za-z0-9\-._~+/]{20,}={0,2})")),
+        r"(?i)\b(bearer)(?P<value>\s+[A-Za-z0-9\-._~+/]{8,}={0,2}|[A-Za-z0-9\-._~+/]{20,}={0,2})")),
     ("api_key_label", re.compile(
         r"(?i)((?:api|secret|access|auth|private)[-_ ]?(?:key|token|password|pwd|secret))"
         + _SEP + r"([A-Za-z0-9\-._~+/]{8,}={0,2})")),
     ("sk_token", re.compile(r"\b(sk-[A-Za-z0-9\-_]{10,}|gh[pousr]_[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9\-]{10,})")),
     ("password_pair", re.compile(
-        r"(?i)\b(password|passwd|pwd|пароль)\b" + _SEP + r"(\S{4,})")),
-    # Password class includes '@' and is greedy: the match backtracks to the
-    # LAST '@' in the run, so `user:p@ss@host` redacts the full userinfo even
-    # when the password contains '@'. Worst case it swallows the host too —
-    # over-redaction, never a leak. '/' is excluded so the match cannot run
-    # past the path into a later '@'.
+        r"(?i)\b(password|passwd|pwd|пароль)\b" + _SEP + r"(?P<value>\S{4,})")),
+    # A password in a link may have any sign, '@' too: the match goes back to the
+    # LAST '@' in the run, so `user:p@ss@host` redacts the full userinfo. Worst
+    # case it swallows the host too — over-redaction, never a leak. '/' is
+    # excluded so the match cannot run past the path into a later '@'.
     ("uri_credentials", re.compile(
-        r"(?i)\b([a-z][a-z0-9+.\-]{1,15}://)([A-Za-z0-9._%\-]{1,}):([A-Za-z0-9._%\-@]{1,})@")),
+        r"(?i)\b([a-z][a-z0-9+.\-]{1,15}://)[^\s/:@]*(?P<value>:[^\s/]+@)")),
     ("iban", re.compile(r"\b[A-Z]{2}\d{2}(?:[ ]?[A-Z0-9]{4}){2,7}(?:[ ]?[A-Z0-9]{1,3})?\b")),
-    ("card", re.compile(r"\b(?:\d[ -]?){13,19}\b")),
+    # With the digits that go on behind: `holds_secret` finds a card among them (a date or a phone number in front).
+    ("card", re.compile(r"\b(?:\d[ -]?){13,19}\b(?:[+\d -]*\d)?")),
     # Bare key ids that no label or prefix above names.
     ("aws_key_id", re.compile(r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b")),
     ("google_api_key", re.compile(r"\bAIza[0-9A-Za-z\-_]{35}\b")),
     ("op_ref_secret", re.compile(r"\bops_[A-Za-z0-9]{20,}\b")),
     ("jwt", re.compile(r"\beyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]*")),
     ("link_token", re.compile(r"(?i)[?&#][\w-]*(?:token|secret|password|pwd|api_?key|signature)="
-                              r"(?=[^\s&#]*\d|[^\s&#]{16})[^\s&#]{6,}")),
+                              r"(?=[^\s&#]*[\d\U0010fff0-\U0010ffff]|[^\s&#]{16})[^\s&#]{6,}")),
+    # To its last line, or to the end of a text that is cut.
+    ("private_key", re.compile(r"(?is)-----BEGIN [A-Z ]{0,30}PRIVATE KEY.*?(?:-----END [A-Z ]{0,30}PRIVATE KEY-----|\Z)")),
 ]
-_PLACEHOLDER = "[REDACTED:%s]"
+# What is hidden is overwritten character by character, so what is left keeps its place: with a sign for each placeholder's
+# name, the last code points of Unicode, which are private and which no pattern but `link_token` names. Where rules hide the
+# same, the first of these names it (the highest sign).
+_NAMES = ["password_pair", "api_key_label"] + [name for name, _ in _REDACTIONS]  # the first two: found by `_LABELLED`
+_SIGNS = [chr(0x10ffff - i) for i in range(len(_NAMES))]
 
 
 def redact(text: str) -> tuple[str, int]:
-    """Replace credential-looking fragments. Returns (text, hit_count)."""
-    hits = 0
-    for label, pat in _REDACTIONS:
-        def _sub(m: re.Match, label: str = label) -> str:
-            g = m.groups()
-            if g and g[0] and g[0].lower() in (
-                "api", "secret", "access", "auth", "private", "password", "passwd", "pwd",
-                "пароль", "bearer",
-            ):
-                # label word + separator kept, value replaced
-                return f"{g[0]}{g[1] if len(g) > 2 else ''}{_PLACEHOLDER % label}"
-            if label == "uri_credentials":
-                return f"{g[0]}{g[1]}{_PLACEHOLDER % label}"
-            return _PLACEHOLDER % label
-        text, n = pat.subn(_sub, text)
-        hits += n
-    return text, hits
+    """Replace credential-looking fragments. Returns (text, hit_count). Every rule the ledger refuses by (the list above and
+    `_LABELLED`) reads the text as it came, and the list also what its rules before have left: what any of them finds is hidden.
+    What stands after a label is hidden to the end of its line: where a password ends ("4F2A 9B1C 77DE", a phrase) no sign tells."""
+    labelled = _LABELLED.sub(lambda m: _hidden(_SIGNS[0 if m[1] else 1], m) if _is_value(m) else m[0], text)
+    masks, left = [re.sub(f"[{_SIGNS[1]}{_SIGNS[0]}].*", lambda m: m[0][0] * len(m[0]), labelled)], text
+    for sign, (_, pat) in zip(_SIGNS[2:], _REDACTIONS):
+        hide = partial(_hidden, sign)
+        masks.append(pat.sub(hide, text))
+        left = pat.sub(hide, left)
+    return re.subn(f"[{_SIGNS[-1]}-{_SIGNS[0]}]+", lambda m: f"[REDACTED:{_NAMES[_SIGNS.index(max(m[0]))]}]",
+                   "".join(map(max, left, *masks)))
+
+
+def _hidden(sign: str, m: re.Match[str]) -> str:
+    """`m`, as long as it was, with `sign` for each character of what it hides."""
+    value = m.groupdict().get("value", m[0])
+    return m[0].removesuffix(value) + sign * len(value)
 
 
 # What stands after a label ("password", "passwords", "password's"), which what it is for ("for the router", "for St. Anna",
@@ -69,12 +77,9 @@ _LABELLED = re.compile(r"(?i)(?:\b(password|passwd|pwd|парол[ьи])|(?:api|
                        r"(?P<use>\s+(?:for|to|of|on|at|от|для|к|на)\s(?:[^\n.,;!?:=]|,[^\n.,;!?:=]{1,60},"
                        r"|\.(?:(?=\S)|(?=\s)(?-i:(?<=\.[A-ZА-ЯЁ]\.)|(?<=\b[A-ZА-ЯЁ]\w\.)))){1,120}?(?=" + _IS + "|" + _GIVES + r"))?"
                        r"(?:" + _IS + r")?(?P<gives>" + _GIVES + r"\s*|\s+)(?P<value>(?(1)\S{4,}|\S{8,}))")
-# A password in a link, whatever its signs, and a private key's first line.
-_IN_LINK_OR_KEY = re.compile(r"(?i)\b[a-z][a-z0-9+.\-]{1,15}://[^\s/:@]*:[^\s/]+@|-----BEGIN [A-Z ]{0,30}PRIVATE KEY")
 _PLAIN = re.compile(r"[^\w\"'\u201c\u201e\u00ab`]*[^\W\d_]+(?:[-'\u2019/][^\W\d_]+)*\W*")
 _SITE = re.compile(r"[^\W\d_]+(?:\.[^\W\d_]+)+[.,;]?")
 _MIXED_CASE = re.compile(r"[a-zа-яё][A-ZА-ЯЁ]")
-_DIGIT_RUN = re.compile(r"[+\d -]+")
 _CARD_START = re.compile(r"4|5[1-5]|2[2-7]|3[04-9]|6")  # what card networks issue: no year, no phone's 0
 
 
@@ -91,20 +96,15 @@ def _is_value(m: re.Match[str]) -> bool:
 
 
 def holds_secret(text: str) -> bool:
-    """`text` holds a credential the ledger must refuse. Chat text is masked on any match of the list above
-    (`redact`); here a word after a label must look like a value (`_is_value`), and a long number is a card only
-    when it has a card's start, length and check digit (a phone number or two dates have not)."""
-    if _IN_LINK_OR_KEY.search(text) or any(map(_is_value, _LABELLED.finditer(text))):
+    """`text` holds a credential the ledger must refuse. Chat text is masked on the same rules
+    (`redact`), on any match; here a word after a label must look like a value (`_is_value`), and a long number is a card
+    only when it has a card's start, length and check digit (a phone number or two dates have not)."""
+    if any(map(_is_value, _LABELLED.finditer(text))):
         return True
-    read = 0  # a run of digits is read once, from the first match in it
     for label, pat in _REDACTIONS:
         for m in pat.finditer(text):
             if label == "card":
-                if m.start() < read:
-                    continue
-                run = _DIGIT_RUN.search(text, max(0, m.start() - 1))
-                read = run.end()
-                if _holds_card(run[0]):
+                if _holds_card(text[max(0, m.start() - 1):m.end()]):  # with a "+" in front: a phone number
                     return True
             elif label not in ("api_key_label", "password_pair", "bearer") or label == "bearer" and not _PLAIN.fullmatch(m[2]):
                 return True

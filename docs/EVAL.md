@@ -735,7 +735,7 @@ served with, so it can be replayed. `live` is the freshness check of the injecte
 
 It also writes one `instance` line per sidecar process (`code_sha256`, `pid`, `python`); one
 line per tool call of the assistant (`{"type": "tool", "tool", "session", "outcome"}`: `ok`,
-a proposal's decision or the error code). `evidence_bundle` and `episode_search` add `k`,
+a proposal's decision or the error code; none for a request whose body it cannot read). `evidence_bundle` and `episode_search` add `k`,
 `results` (locators), `memories` (ids) and, for the latter, `who`; `propose_claim` and
 `review_claims` add `action` and `auto_refused`. Dry runs, such as the memory page's searches
 and `/quoth recall`, and review-card taps are not logged. One more line per skipped injected

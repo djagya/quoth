@@ -1357,10 +1357,24 @@ def test_the_refresh_record_is_locked_while_it_changes_and_free_while_hermes_run
         lock()
 
 
-@pytest.mark.parametrize("text", ["", "{", "12"])
-def test_an_unreadable_refresh_record_asks_once_more(monkeypatch, tmp_path, text):
-    hermes = _Hermes(monkeypatch, tmp_path)  # new, cut off, not a record
-    (tmp_path / "quoth-core.json").write_text(text)
+def test_a_hermes_that_loses_the_refresh_command_is_asked_once_and_no_waiting_chat_is_forgotten(monkeypatch, tmp_path):
+    hermes = _Hermes(monkeypatch, tmp_path)
+    hermes.look(hermes.gateway())
+    hermes.sidecar.down = True
+    gateway = hermes.gateway()  # restarted: no core to fall back on
+    assert [hermes.turn(gateway, c) for c in "abc"] == ["", "", ""]
+    hermes.sidecar.down, hermes.status = False, gateway.EXIT_NO_COMMAND
+    hermes.look(gateway, gateway)
+    assert hermes.asked == [None, "a"] and list(_asked(tmp_path)["chats"]) == ["a", "b", "c"]
+    hermes.status = 0
+    hermes.look(hermes.gateway())  # an upgraded Hermes
+    assert hermes.asked == [None, "a", "a", "b", "c"]
+
+
+@pytest.mark.parametrize("record", [b"", b"{", b"12", b"\xff\xfe{}"], ids=["new", "cut off", "no record", "not utf-8"])
+def test_an_unreadable_refresh_record_asks_once_more(monkeypatch, tmp_path, record):
+    hermes = _Hermes(monkeypatch, tmp_path)
+    (tmp_path / "quoth-core.json").write_bytes(record)
     gateway = hermes.gateway()
     hermes.look(gateway, gateway)
     assert hermes.asked == [None]
@@ -1625,6 +1639,7 @@ def test_guide_asks_for_same_turn_proposals_with_the_owners_words(monkeypatch):
     guide = " ".join(plugin.GUIDE.split())
     assert "call propose_claim in that same turn" in guide
     assert "with their exact words as `quote`" in guide
+    assert "that will still matter in some months" in guide and "What is over in days is no memory" in guide
     assert "To remember something durable that you inferred, call propose_claim" in guide
 
 
