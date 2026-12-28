@@ -327,6 +327,16 @@ def retention(staging, pointer, previous, held):
         db.unlink()
         db.with_suffix('.manifest.json').unlink()
         removed.append(db.name)
+    # A build's lock (freshness.prepare_candidate) outlives its database: drop those nobody holds.
+    for path in staging.glob('nightly-*.lock'):
+        if path.with_suffix('.db').exists():
+            continue
+        try:
+            with os.fdopen(os.open(path, os.O_RDWR | os.O_NOFOLLOW), 'r+') as handle:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                path.unlink()
+        except OSError:
+            pass  # held, or gone: cleanup never undoes a switch
     return removed
 
 

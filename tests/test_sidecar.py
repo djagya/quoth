@@ -16,6 +16,7 @@ import tempfile
 import threading
 import types
 
+import numpy as np
 import pytest
 
 import quoth
@@ -520,6 +521,36 @@ def test_claim_sync_waits_for_quiet_and_catches_up_in_batches(monkeypatch):
     with pytest.raises(KeyboardInterrupt):
         sidecar._claim_sync_loop(app, 60.0, wait)
     assert passes == [60.0, 60.0, 60.0] and len(synced) == 2
+
+
+def test_a_turn_during_the_claim_index_rebuild_waits_for_one_small_batch_only(tmp_path, state_db, monkeypatch):
+    """After a restart the index refills from every accepted claim; a turn that arrives during a batch
+    finds the rebuild stopped at the end of it."""
+    batches, turn = [], []
+
+    class Embedder:
+        def embed_passages(self, texts):
+            batches.append(len(texts))
+            turn.append(True)  # a live turn arrives while this batch embeds
+            return np.ones((len(texts), 2), dtype=np.float32)
+
+    def stop(seconds):
+        raise KeyboardInterrupt  # ends the loop, which has no other end
+
+    queries = types.SimpleNamespace(embedder=lambda model: Embedder())
+    app = sidecar.Quoth(ledger_path=tmp_path / "l.db", state_db=state_db, gate=relevance.Gate(),
+                        evidence=types.SimpleNamespace(queries=queries))
+    try:
+        with app.lock:
+            core.seed(app.conn, [{"text": f"Fact {n}.", "kind": "preference"} for n in range(10)])
+            for claim in core.review_queue(app.conn, 10):
+                core.accept(app.conn, claim["id"], actor="t")
+        monkeypatch.setattr(sidecar, "_wait_quiet", lambda busy: not turn)
+        with pytest.raises(KeyboardInterrupt):
+            sidecar._claim_sync_loop(app, 60.0, stop)
+        assert batches == [4]
+    finally:
+        app.close()
 
 
 def test_memory_command_views(provider, served, monkeypatch):
