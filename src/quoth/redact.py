@@ -39,7 +39,7 @@ _REDACTIONS: list[tuple[str, re.Pattern[str]]] = [
     ("link_token", re.compile(r"(?i)[?&#][\w-]*(?:token|secret|password|pwd|api_?key|signature)="
                               r"(?=[^\s&#]*[\d\U0010fff0-\U0010ffff]|[^\s&#]{16})[^\s&#]{6,}")),
     # To its last line, or to the end of a text that is cut.
-    ("private_key", re.compile(r"(?s)-----BEGIN [A-Z ]{0,30}PRIVATE KEY.*?(?:-----END [A-Z ]{0,30}PRIVATE KEY-----|\Z)")),
+    ("private_key", re.compile(r"(?is)-----BEGIN [A-Z ]{0,30}PRIVATE KEY.*?(?:-----END [A-Z ]{0,30}PRIVATE KEY-----|\Z)")),
 ]
 # What is hidden is overwritten character by character, so what is left keeps its place: with a sign for each placeholder's
 # name, the last code points of Unicode, which are private and which no pattern but `link_token` names. Where rules hide the

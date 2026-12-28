@@ -134,6 +134,7 @@ _KEY = "KEY-----"  # apart, or the repo's own scan for secrets stops here
     (f"-----BEGIN OPENSSH PRIVATE {_KEY}\nb3Blbn\nQyNTUx\n-----END OPENSSH PRIVATE {_KEY}\nis the key.",
      "[REDACTED:private_key]\nis the key."),
     (f"Use -----BEGIN RSA PRIVATE {_KEY}\nb3Blbn …", "Use [REDACTED:private_key]"),
+    (f"Use -----begin rsa private {_KEY.lower()}\nb3Blbn …", "Use [REDACTED:private_key]"),
     ("-----BEGIN PUBLIC KEY-----", None), ("Runs http://localhost:8080/ and writes to a@b.example", None),
     ("Reads https://social.example/@ari:notes", None), ("Joined https://example.com:8443 as @ari", None)])
 def test_a_password_in_a_link_and_a_private_key_are_refused_and_masked(text, masked):
