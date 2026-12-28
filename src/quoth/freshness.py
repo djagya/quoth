@@ -62,8 +62,8 @@ def _snapshot(db: Path, vault: Path) -> tuple[dict, dict]:
     with closing(connect_read_only(db)) as conn:
         _require(conn.execute("PRAGMA query_only").fetchone()[0] == 1, "invalid", "query_only")
         # No row of a note under a built-in exclusion, current or historical: excluded
-        # means purged. (`.quothignore` changes make a snapshot stale.) Neither such a row
-        # nor a scope no longer declared can be refreshed away: the index needs a rebuild.
+        # means purged. (`.quothignore` changes make a snapshot stale.) Such a row, or a
+        # scope no longer declared, is not something to carry on from: the index is rebuilt.
         builtin = IgnoreRules()
         _require(not any(path_excluded(row[0], builtin)
                          for row in conn.execute("SELECT path FROM sources")),

@@ -29,8 +29,8 @@ in `src/quoth/refresh.py` name that:
 | `INDEX_CONTRACT` | the same vault gives other rows: chunks, links, entities, scopes, exclusions, the schema | full build; vectors can be reused |
 | `EMBEDDING_CONTRACT` | the same passage gives another vector: its text, or the code that runs the model | full build; every vector is computed again |
 
-A snapshot whose number differs from the installed release's is **incompatible**: no refresh
-continues it, and no flag allows it. So is one built with other model files (the digest of
+A snapshot whose number differs from the installed release's is **incompatible**: the nightly run
+and `quoth successor` do not continue it, and no flag allows it. So is one built with other model files (the digest of
 `eval/models-manifest.json`). `tests/test_index_contract.py` keeps the numbers honest:
 
 - it builds a fixed invented vault three times over (first build, then two refreshes) and pins

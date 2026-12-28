@@ -6,7 +6,7 @@ the `v*` tags.
 ## Unreleased
 
 Index rebuild needed: no, from 0.17.0 to 0.20.5 and from 0.22.0. Yes from 0.15.0, and
-`--vectors-from` keeps its vectors.
+`--vectors-from` keeps its vectors. Yes from 0.14.1 and earlier, with every vector computed again.
 
 ### Upgrade
 
