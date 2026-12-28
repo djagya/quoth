@@ -27,7 +27,14 @@ def test_redact_password_pair():
     ("Your wifi password is sunflower88.", "Your wifi password is [REDACTED:password_pair]"),
     ("The password for the router is hunter2xyz", "The password for the router is [REDACTED:password_pair]"),
     ("Пароль от роутера: hunter2x", "Пароль от роутера: [REDACTED:password_pair]"),
-    ("The password is \"correct horse battery\", all small", "The password is [REDACTED:password_pair], all small"),
+    ("The password is \"correct horse battery\", all small", "The password is [REDACTED:password_pair] all small"),
+    ("The password is `correct horse battery`", "The password is [REDACTED:password_pair]"),
+    ("Your wifi password is 4821 7730 1192 5064 3377", "Your wifi password is [REDACTED:password_pair]"),
+    ("Router password: 4821 7730 1192, as printed", "Router password: [REDACTED:password_pair] as printed"),
+    # What one reader hides takes no label and no part of a value from the other.
+    ("curl -d 'user=admin&password=Xk7q9p#pL2mvT' http://192.0.2.1/login",
+     "curl -d 'user=admin[REDACTED:password_pair] http://192.0.2.1/login"),
+    ("AT61 1904 3002 3457 3201 PASSWORD: hunter2x", "[REDACTED:iban]: [REDACTED:password_pair]"),
     ("password: “correct horse battery”", "password: [REDACTED:password_pair]"),
     ("Your wifi password is 4821 7730 1192 5064, as printed", "Your wifi password is [REDACTED:password_pair] as printed"),
     ("Пароль от вайфая: 48217 73011 92506", "Пароль от вайфая: [REDACTED:password_pair]"),
@@ -37,7 +44,12 @@ def test_redact_password_pair():
     ("Your API key is 48217730 1192 5064", "Your API key is [REDACTED:api_key_label]"),
     ("Your API key is abcd1234efgh now", "Your API key is [REDACTED:api_key_label] now")])
 def test_what_the_ledger_refuses_after_a_label_is_masked(text, masked):
-    assert redact(text) == (masked, 1) and holds_secret(text)
+    assert redact(text) == (masked, masked.count("[REDACTED:")) and holds_secret(text)
+
+
+def test_a_password_for_a_card_is_masked_beside_its_number():
+    assert redact("The password for the card 4111 1111 1111 1111 is hunter2x") == (
+        "The password for the card [REDACTED:card]is [REDACTED:password_pair]", 2)
 
 
 def test_redact_provider_tokens():
