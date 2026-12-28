@@ -5,6 +5,7 @@ import json
 import socket
 import threading
 import time
+from types import SimpleNamespace
 from wsgiref.simple_server import make_server
 
 import jwt
@@ -514,6 +515,16 @@ def test_a_connection_closed_without_a_request_gets_no_reply(live_port):
     with socket.create_connection(("127.0.0.1", live_port), timeout=3) as client:
         client.shutdown(socket.SHUT_WR)
         assert client.recv(1) == b""  # a 400 here would go to a peer that is gone, and log a traceback
+
+
+def test_a_reset_connection_is_closed_quietly():
+    """What escapes the handler is what socketserver prints as a traceback."""
+    def reset(*_):
+        raise ConnectionResetError
+
+    request = SimpleNamespace(settimeout=lambda seconds: None,
+                              makefile=lambda *a: SimpleNamespace(readline=reset, close=lambda: None))
+    QuietHandler(request, ("127.0.0.1", 1), None)
 
 
 def test_an_idle_connection_is_closed(live_port, monkeypatch):

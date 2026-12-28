@@ -145,7 +145,7 @@ class QuietHandler(WSGIRequestHandler):
     def handle(self):
         try:
             super().handle()
-        except TimeoutError:  # an idle or stalled client: its connection is closed, quietly
+        except (TimeoutError, ConnectionError):  # an idle or vanished client: closed, quietly
             pass
 
     def parse_request(self):
