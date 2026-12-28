@@ -163,7 +163,7 @@ class OnnxEmbedder:
             raise EmbedderUnavailable(f"cannot load {model_path}: {e}") from e
         try:
             from tokenizers import Tokenizer  # type: ignore[import-not-found]
-            self._tok = Tokenizer.from_file(os.path.join(model_dir, "tokenizer.json"))
+            self._tok = Tokenizer.from_file(os.path.join(model_dir, "tokenizer.json")).compile()
         except Exception as e:
             raise EmbedderUnavailable(f"cannot load tokenizer for {spec.source_id}: {e}") from e
         self.spec = spec

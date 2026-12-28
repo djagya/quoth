@@ -3,6 +3,15 @@
 Notable changes, newest first. Versions follow `version` in `pyproject.toml`; releases are
 the `v*` tags.
 
+## Unreleased
+
+### Fixed
+
+- **`pip install quoth[dense]` works again.** `tokenizers` 1.0 (16 December) renamed the calls quoth uses, and the
+  `dense` extra allowed it, so a fresh install without the release's hash-locked requirements could not embed or
+  rerank. quoth now needs `tokenizers` 1.x. No rebuild: 0.23.3, 1.0.0 and 1.0.1 give the same token ids for both
+  models (compared on 12,514 texts and 3,094 query and passage pairs). Two tests read with the real library.
+
 ## 0.22.0 — an "ok" approves what was shown; dates are computed; five-view memory page; read-only MCP memory tools
 
 0.21.0 was not published. This release has everything under 0.21.0 below too; where the two differ, 0.22.0 holds.
