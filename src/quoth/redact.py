@@ -40,7 +40,7 @@ _REDACTIONS: list[tuple[str, re.Pattern[str]]] = [
                               r"(?=[^\s&#]*[\d\U0010fff0-\U0010ffff]|[^\s&#]{16})[^\s&#]{6,}")),
 ]
 # What is hidden is overwritten character by character, so what is left keeps its place: with a sign for each placeholder's
-# name, the last code points of Unicode, which are private and which no pattern but `link_token` reads.
+# name, the last code points of Unicode, which are private and which no pattern but `link_token` names.
 _NAMES = [name for name, _ in _REDACTIONS] + ["api_key_label", "password_pair"]  # the last two: found by `_LABELLED`
 _SIGNS = [chr(0x110000 - len(_NAMES) + i) for i in range(len(_NAMES))]
 
@@ -72,7 +72,7 @@ _LABELLED = re.compile(r"(?i)(?:\b(password|passwd|pwd|парол[ьи])|(?:api|
                        r"(?P<use>\s+(?:for|to|of|on|at|от|для|к|на)\s(?:[^\n.,;!?:=]|,[^\n.,;!?:=]{1,60},"
                        r"|\.(?:(?=\S)|(?=\s)(?-i:(?<=\.[A-ZА-ЯЁ]\.)|(?<=\b[A-ZА-ЯЁ]\w\.)))){1,120}?(?=" + _IS + "|" + _GIVES + r"))?"
                        r"(?:" + _IS + r")?(?P<gives>" + _GIVES + r"\s*|\s+)(?=(?(1)\S{4}|\S{8}))"
-                       r"(?P<value>[\"'`\u201c\u201e\u00ab][^\n\"\u201c\u201d\u00bb`]{6,200}?[\"'`\u201c\u201d\u00bb](?!\w)\S*"
+                       r"(?P<value>(?:'[^\n]{1,200}?'|[\"`\u201c\u201e\u00ab][^\n\"\u201c\u201d\u00bb`]{1,200}[\"`\u201c\u201d\u00bb])(?!\w)\S*"
                        r"|\S+(?:(?<=\d)[ -]{1,3}\d\S*)*)")
 # A password in a link, whatever its signs, and a private key's first line.
 _IN_LINK_OR_KEY = re.compile(r"(?i)\b[a-z][a-z0-9+.\-]{1,15}://[^\s/:@]*:[^\s/]+@|-----BEGIN [A-Z ]{0,30}PRIVATE KEY")
@@ -96,9 +96,9 @@ def _is_value(m: re.Match[str]) -> bool:
 
 
 def holds_secret(text: str) -> bool:
-    """`text` holds a credential the ledger must refuse. Chat text is masked on any match of the list above
-    (`redact`); here a word after a label must look like a value (`_is_value`), and a long number is a card only
-    when it has a card's start, length and check digit (a phone number or two dates have not)."""
+    """`text` holds a credential the ledger must refuse. Chat text is masked on the same and on any match of
+    the list above (`redact`); here a word after a label must look like a value (`_is_value`), and a long number is a card
+    only when it has a card's start, length and check digit (a phone number or two dates have not)."""
     if _IN_LINK_OR_KEY.search(text) or any(map(_is_value, _LABELLED.finditer(text))):
         return True
     read = 0  # a run of digits is read once, from the first match in it

@@ -31,6 +31,8 @@ def test_redact_password_pair():
     ("The password is `correct horse battery`", "The password is [REDACTED:password_pair]"),
     ("Your wifi password is 4821 7730 1192 5064 3377", "Your wifi password is [REDACTED:password_pair]"),
     ("Router password: 4821 7730 1192, as printed", "Router password: [REDACTED:password_pair] as printed"),
+    ("The password is \"rock 'n' roll forever 42\"", "The password is [REDACTED:password_pair]"),
+    ("password: 'root', user: 'admin'", "password: [REDACTED:password_pair] user: 'admin'"),
     # What one reader hides takes no label and no part of a value from the other.
     ("curl -d 'user=admin&password=Xk7q9p#pL2mvT' http://192.0.2.1/login",
      "curl -d 'user=admin[REDACTED:password_pair] http://192.0.2.1/login"),
