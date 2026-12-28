@@ -287,7 +287,9 @@ a snapshot (`evidence_unconfigured`) passes here; one whose snapshot cannot be s
 sidecar's health: a pointer it rejected (`FAIL quoth mcp: health (pointer_rejected)`) fails
 even while the old snapshot still answers.
 
-Through `--socket` the check loads no model: the sidecar's own copy answers. Through `--db`
+Through `--socket` the check loads no model: the sidecar's own copy answers. Each run searches
+for a new text, so the sidecar embeds it every time instead of answering from its cache of
+query vectors. Through `--db`
 the check opens the snapshot itself and loads the model again, in its own process: a second
 copy of BGE-M3, next to the sidecar's. So a host's scheduled job runs the `--socket` form,
 hourly; the `--db` form is for checking one snapshot by hand, before a client is pointed at

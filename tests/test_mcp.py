@@ -278,6 +278,19 @@ def test_the_socket_self_check_goes_red_where_the_db_form_would(monkeypatch, sea
     assert (caught.value.tool, caught.value.error) == failed
 
 
+def test_the_socket_self_check_embeds_on_every_run(served):
+    """The sidecar keeps query vectors: a repeated probe would be answered without its model."""
+    app, server = served
+    model = app.evidence.queries.embedder("hash-ngram")
+    embedded = []
+    app.evidence.queries.seed("hash-ngram", SimpleNamespace(
+        spec=model.spec, embed_query=lambda text: embedded.append(text) or model.embed_query(text)))
+
+    for run in (1, 2, 3):
+        mcp_server.self_check(socket=str(server.socket_path))
+        assert len(embedded) == run, embedded
+
+
 def test_the_nightly_loads_the_self_check_before_any_pointer_moves():
     """A late import after the switch could load another release or a broken `mcp` and skip
     the rollback (main restored the pointer). The nightly holds the module from its own import."""
@@ -588,7 +601,7 @@ def test_self_check_calls_each_served_tool_once_in_this_process(bge_db, tmp_path
     assert mcp_server.self_check(db_path=str(bge_db), embedder=model) == {
         "in_process": True, "snapshot_id": sha(bge_db), "hits": 1, "tools": ["evidence_bundle"]}
     assert mcp_server.self_check(socket=SOCKET) == {"in_process": True, "tools": MEMORY_TOOLS}
-    assert asked == ["core", mcp_server.PROBE_QUERY]
+    assert asked[0] == "core" and asked[1].startswith(mcp_server.PROBE_QUERY + " ") and len(asked) == 2
     assert model.calls == 1
     assert not [t for t in threading.enumerate() if t.name == "quoth-snapshot-watch"]  # nothing left running
 

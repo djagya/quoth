@@ -19,6 +19,7 @@ import argparse
 import json
 import os
 import re
+import secrets
 import sys
 import threading
 from typing import Annotated
@@ -39,7 +40,7 @@ MAX_K = 20
 MAX_QUERY_CHARS = 2048
 # A memory tool waits this long for the sidecar (the Hermes plugin's own tool timeout).
 SIDECAR_TIMEOUT = 20.0
-PROBE_QUERY = "memory snapshot health check"  # the self-check's one evidence call
+PROBE_QUERY = "memory snapshot health check"  # what the self-check searches for
 _TOKEN = re.compile(r"[a-z0-9_]{1,64}")
 # Every tool of this server: a client may read, never write.
 READ_ONLY = ToolAnnotations(read_only_hint=True, destructive_hint=False, idempotent_hint=True,
@@ -234,7 +235,9 @@ def self_check(*, db_path: str | None = None, socket: str | None = None, vault: 
         tools.append("evidence_bundle")
     if socket is not None:
         views = MemoryViews(sidecar_socket=socket, sidecar_timeout=SIDECAR_TIMEOUT)
-        for name, call in (("memory_core", core_text), ("memory_search", lambda v: search_text(PROBE_QUERY, v))):
+        # The sidecar caches query vectors: only a text it has not seen makes it run its model.
+        probe = f"{PROBE_QUERY} {secrets.token_hex(8)}"
+        for name, call in (("memory_core", core_text), ("memory_search", lambda v: search_text(probe, v))):
             try:
                 answer = call(views)
             except Exception as exc:
