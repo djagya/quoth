@@ -198,7 +198,7 @@ class MemoryViews:
                  allow_partial: bool = False) -> dict:
         if self.sidecar_socket is None:
             raise MemoryViewError(503, "sidecar_unconfigured")
-        # Ledger views are cheap SQLite reads; only recall/episodes share the evidence worker.
+        # Ledger views and health are cheap reads; only recall/episodes share the evidence worker.
         slot = self.sidecar_slot if single_flight else threading.BoundedSemaphore(1)
         if not slot.acquire(blocking=False):
             raise MemoryViewError(429, "busy")
@@ -454,9 +454,9 @@ class MemoryViews:
                          for h in out.get("hits", []) if isinstance(h, dict)]}
 
     def sidecar_health(self) -> dict:
-        """The sidecar's status, and always the page's own version: a down or busy sidecar says why in `error`."""
+        """The sidecar's status, and always the page's own version: a down sidecar says why in `error`."""
         try:
-            out = self._sidecar("GET", "/v1/health", allow_unhealthy=True)
+            out = self._sidecar("GET", "/v1/health", single_flight=False, allow_unhealthy=True)
         except MemoryViewError as exc:
             return {"page_version": __version__, "error": exc.code}
         return {**{k: out.get(k) for k in ("version", "status", "ledger", "core_picks", "evidence",
