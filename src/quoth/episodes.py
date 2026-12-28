@@ -6,9 +6,8 @@ and heartbeat; neither touches the serving snapshot or the ledger:
 - ``assistant`` (default ``$QUOTH_HOME/episodes.db``): what the assistant said.
   Assistant-origin, never the owner's authority, never evidence or memory; by default
   reachable only through the ``episode_search`` tool, not injected into recall.
-- ``owner`` (default ``$QUOTH_HOME/owner-episodes.db``): what the owner wrote, as
-  owner-authored payload only (transport wrappers, quoted replies of the assistant's
-  text, machine captions and synthetic runtime messages are dropped, failing closed).
+- ``owner`` (default ``$QUOTH_HOME/owner-episodes.db``): what the owner wrote, each message
+  as it was sent, by the reader a memory's quote is checked with (``ledger.authored``).
   The owner's words at the time: verbatim, but unreviewed and possibly outdated, so
   never accepted memory.
 
@@ -17,7 +16,8 @@ A DB records its lane on creation and refuses to be opened as the other one.
 - ``ingest``: incremental, read-only scan of Hermes ``state.db`` (``mode=ro``):
   rows of the lane's role of Telegram sessions, active or compaction originals,
   newer than a stored watermark (max ``messages.id`` seen). Credential redaction as
-  in session ingest; empty or tool-call-only rows are skipped.
+  in session ingest; empty or tool-call-only rows are skipped. The owner lane is read
+  again from the start when the rules for whose words a row holds have changed.
 - ``embed``: passage vectors for pending chunks, bounded per call so a background
   tick never starves serving.
 - ``search``: brute-force cosine over the stored vectors (numpy), with an
@@ -39,7 +39,7 @@ import numpy as np
 
 from . import paths
 from . import recall_defaults as D
-from .ledger.authored import _CARRIERS, ALLOWED_SOURCES, _authored, _clean_text, _transport_text, injected_sql, not_injected_sql
+from .ledger import authored
 from .redact import redact
 
 log = logging.getLogger(__name__)
@@ -81,6 +81,8 @@ LOCK_WANTED = threading.Event()
 YIELD_WAIT_SECONDS = 30.0  # how long a tick waits for live traffic to pass before giving up
 MAX_K = 20
 MAX_QUERY = 2048
+# The rules for whose words a row holds, as loaded: the owner lane is read again when they differ from those it was read by.
+OWNER_RULES = hashlib.sha256(Path(authored.__file__).read_bytes()).hexdigest()
 
 _MIGRATIONS = (
     (1, "episodes_init", """
@@ -125,27 +127,18 @@ _THINK_RE = re.compile(r"<think>.*?</think>", re.S | re.I)
 _BLANKS_RE = re.compile(r"\n{3,}")
 
 
-def clean_assistant(content) -> tuple[str, int]:
-    """Assistant text as the owner saw it, credential-redacted; ("", 0) when nothing to keep."""
-    text = _clean_text(content)
+def _kept(text: str | None) -> tuple[str, int]:
+    """(`text` as stored, credential-redacted; credentials found), or ("", 0) when there is too little to find again."""
+    return redact(_BLANKS_RE.sub("\n\n", text)) if text and len(text) >= MIN_CHARS else ("", 0)
+
+
+def _shown(row: authored._Row) -> str | None:
+    """An assistant row's text as the owner saw it, or None."""
     try:
-        text = _transport_text(text)
+        text = _THINK_RE.sub("", authored._transport_text(row.content)).strip()
     except ValueError:
-        return "", 0
-    text = _THINK_RE.sub("", text).strip()
-    if len(text) < MIN_CHARS or text.startswith(_CARRIERS):
-        return "", 0
-    text = _BLANKS_RE.sub("\n\n", text)
-    return redact(text)
-
-
-def clean_user(content, source: str) -> tuple[str, int]:
-    """The owner's words in a user message, by the ledger's quote rules, credential-redacted; ("", 0) when nothing to keep,
-    and for what a compaction wrote: the message in it was read where it was sent, and it can be the assistant's."""
-    text = _authored(content, source)
-    if text is None or len(text) < MIN_CHARS or _transport_text(_clean_text(content)).startswith(_CARRIERS):
-        return "", 0
-    return redact(_BLANKS_RE.sub("\n\n", text))
+        return None
+    return text if row.visible and not text.startswith(authored._CARRIERS) else None
 
 
 def chunk_text(text: str, size: int = CHUNK_CHARS, overlap: int = CHUNK_OVERLAP) -> list[str]:
@@ -323,75 +316,96 @@ class Episodes:
 
     # ------------------------------------------------------------ ingest
 
-    def ingest(self, state_db: str | Path) -> dict:
-        """Copy new messages of this lane's role (id > watermark) from Hermes state.db, read-only."""
+    def ingest(self, state_db: str | Path, *, stop: threading.Event | None = None) -> dict:
+        """Copy new messages of this lane's role (id > watermark) from Hermes state.db, read-only, a page at a time;
+        the next call goes on from the last row read. The owner lane holds each message as it was sent, once
+        (`authored._Sent`): it goes on from where these rules last read, so it starts again when they have changed, and
+        reads again what an older release added since; what a page no longer gives is deleted."""
         p = Path(state_db).resolve()
         if not p.is_file():
             raise FileNotFoundError("state_db_missing")
         key = f"watermark:{p}"
         with self.lock:
-            last = int(self._get_state(key) or 0)
-        start = last
+            start = int(self._get_state(key) or 0)
+            if self.role == "owner":
+                rules, _, read = (self._get_state(f"rules:{p}") or "").partition(" ")
+                start = int(read) if rules == OWNER_RULES else 0
+            held = set(map(tuple, self.conn.execute("SELECT session_id, message_id FROM episode_messages")))
+        last = start
         stats = {"scanned": 0, "added": 0, "skipped": 0, "duplicates": 0, "injected": 0,
                  "redactions": 0, "chunks": 0}
-        src = sqlite3.connect(f"file:{p}?mode=ro", uri=True, timeout=5.0)
-        try:
-            injected = injected_sql(src) if self.role == "owner" else None
-            while True:
-                page_start = last
-                rows = src.execute(
-                    "SELECT m.id, m.session_id, m.role, m.content, m.timestamp, m.active,"
-                    " m.compacted, s.source FROM messages m LEFT JOIN sessions s ON s.id = m.session_id"
-                    " WHERE m.id > ?" + (not_injected_sql(src) if self.role == "owner" else "")
-                    + " ORDER BY m.id LIMIT ?", (last, SCAN_PAGE)).fetchall()
-                if not rows:
-                    break
-                keep = []
-                for mid, sid, role, content, ts, active, compacted, source in rows:
-                    if role != MESSAGE_ROLE[self.role] or source not in ALLOWED_SOURCES or not (active or compacted):
+
+        def wanted() -> bool:  # the review assist waits for the lane's lock, or the sidecar stops
+            return LOCK_WANTED.is_set() or stop is not None and stop.is_set()
+
+        done = False
+        while not (done or wanted()):
+            with authored._open(p) as src:
+                sent = authored._Sent(src)
+                newest = src.execute("SELECT max(id) FROM messages").fetchone()[0] or 0
+                rows = list(sent.rows(f"m.id > ? AND m.role = ? AND m.session_id IN {authored._CHATS_SQL} ORDER BY m.id"
+                                      " LIMIT ?", last, MESSAGE_ROLE[self.role], *authored.ALLOWED_SOURCES, SCAN_PAGE))
+                done = len(rows) < SCAN_PAGE
+                before, keep = last, {}
+                for row in rows:
+                    if wanted():
+                        done = False
+                        break
+                    last = row.id
+                    stats["scanned"] += 1
+                    if self.role == "assistant":
+                        text, hits = _kept(_shown(row))
+                    elif row.injected:
+                        stats["injected"] += 1
                         continue
-                    text, hits = (clean_assistant(content) if self.role == "assistant"
-                                  else clean_user(content, source))
-                    if not text:
+                    elif sent.message(row).id != row.id:
+                        stats["duplicates"] += 1  # a copy: the message is read where it was sent
+                        continue
+                    else:  # one the owner took back (/undo) is not read; one the lane holds stays
+                        words = sent.owners(row)
+                        shown = words and any(r.visible or (r.session, r.id) in held for r in sent.copies(row))
+                        text, hits = _kept(words if shown else None)
+                    if text:
+                        keep[row.id] = row, text, hits, _text_sha(text)
+                    else:
                         stats["skipped"] += 1
-                        continue
-                    keep.append((str(sid), int(mid), float(ts or 0.0), text, hits))
-                last = int(rows[-1][0])
-                stats["scanned"] += len(rows)
-                if injected is not None:  # Hermes-injected turns, filtered out by the query above
-                    stats["injected"] += src.execute(
-                        "SELECT count(*) FROM messages m WHERE m.id > ? AND m.id <= ? AND m.role = 'user'"
-                        + injected, (page_start, last)).fetchone()[0]
+                if done:
+                    last = max(last, newest)
                 with self.lock:
-                    self.conn.execute("BEGIN IMMEDIATE")
-                    try:
-                        for sid, mid, ts, text, hits in keep:
-                            sha = _text_sha(text)
-                            if self.conn.execute("SELECT 1 FROM episode_messages WHERE text_sha = ? LIMIT 1",
-                                                 (sha,)).fetchone():
-                                stats["duplicates"] += 1  # a compaction copy of a stored message
-                                continue
-                            cur = self.conn.execute(
-                                "INSERT OR IGNORE INTO episode_messages(session_id, message_id, ts, text,"
-                                " redactions, text_sha) VALUES (?, ?, ?, ?, ?, ?)", (sid, mid, ts, text, hits, sha))
-                            if not cur.rowcount:
-                                continue
-                            ref = cur.lastrowid
-                            for seq, piece in enumerate(chunk_text(text)):
-                                self.conn.execute("INSERT INTO episode_chunks(message_ref, seq, text)"
-                                                  " VALUES (?, ?, ?)", (ref, seq, piece))
-                                stats["chunks"] += 1
-                            stats["added"] += 1
-                            stats["redactions"] += hits
-                        self._set_state(key, last)
-                        self.conn.execute("COMMIT")
-                    except BaseException:
-                        self.conn.execute("ROLLBACK")
-                        raise
-                if len(rows) < SCAN_PAGE:
-                    break
-        finally:
-            src.close()
+                    stored = self.conn.execute("SELECT id, session_id, message_id, text_sha FROM episode_messages"
+                                               " WHERE message_id > ? AND message_id <= ?", (before, last)).fetchall()
+                # A stored text whose row Hermes has deleted since (also to write it anew: /retry) cannot be checked: it stays.
+                gone = [(r["id"],) for r in stored if r["text_sha"] != keep.get(r["message_id"], [None])[-1]
+                        and (row := sent.row(r["message_id"])) and row.session == r["session_id"]]
+            with self.lock:
+                self.conn.execute("BEGIN IMMEDIATE")
+                try:
+                    self.conn.executemany("DELETE FROM episode_messages WHERE id = ?", gone)
+                    for row, text, hits, sha in keep.values():
+                        if self.conn.execute("SELECT 1 FROM episode_messages WHERE text_sha = ? LIMIT 1", (sha,)).fetchone():
+                            stats["duplicates"] += 1  # a compaction copy of a stored message, or the same words again
+                            self.conn.execute("UPDATE episode_messages SET session_id = ?, message_id = ?, ts = ?"
+                                              " WHERE text_sha = ? AND message_id > ?",
+                                              (row.session, row.id, float(row.at or 0.0), sha, row.id))
+                            continue
+                        ref = self.conn.execute(
+                            "INSERT INTO episode_messages(session_id, message_id, ts, text,"
+                            " redactions, text_sha) VALUES (?, ?, ?, ?, ?, ?)",
+                            (row.session, row.id, float(row.at or 0.0), text, hits, sha)).lastrowid
+                        for seq, piece in enumerate(chunk_text(text)):
+                            self.conn.execute("INSERT INTO episode_chunks(message_ref, seq, text)"
+                                              " VALUES (?, ?, ?)", (ref, seq, piece))
+                            stats["chunks"] += 1
+                        stats["added"] += 1
+                        stats["redactions"] += hits
+                    self._set_state(key, last)
+                    if self.role == "owner":
+                        self._set_state(f"rules:{p}", f"{OWNER_RULES} {last}")
+                    self.conn.execute("COMMIT")
+                except BaseException:
+                    self.conn.execute("ROLLBACK")
+                    raise
+                self._gen += bool(gone)
         with self.lock:
             for name in TOTAL_COUNTERS:
                 if stats[name]:
@@ -560,7 +574,7 @@ class Episodes:
         started = time.monotonic()
         try:
             if state_db:
-                out["ingest"] = self.ingest(state_db)
+                out["ingest"] = self.ingest(state_db, stop=stop)
             out["embedded"] = self.embed(limit, max_seconds=max_seconds, yield_to=yield_to, stop=stop)
         except FileNotFoundError:
             error = "state_db_missing"

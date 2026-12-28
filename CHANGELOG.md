@@ -28,6 +28,9 @@ Index rebuild needed: no, from 0.17.0 to 0.20.5 and from 0.22.0. Yes from 0.15.0
   has `on_memory_write` and the sidecar no longer serves `/v1/mirror`, so what Hermes writes to USER.md or
   MEMORY.md no longer reaches quoth. Turn the built-in memory off, after moving what you want to keep. Claims
   copied earlier stay readable and reviewable. Update the plugin with the sidecar.
+- **The models `multilingual-e5-small` and `multilingual-e5-large` (breaking).** They needed `fastembed`, which quoth
+  never installed and which cannot be installed beside `tokenizers` 1.x. An index built with one has to be rebuilt with
+  `bge-m3`, the default.
 
 ### Snapshots
 
@@ -70,6 +73,9 @@ Index rebuild needed: no, from 0.17.0 to 0.20.5 and from 0.22.0. Yes from 0.15.0
   `[screenshot]`) and about where a message came from, the transcript of a voice note replied to, and the page or file an
   `@url:` or `@file:` brought in are cut from the owner's text. The words after a reply to a scheduled report (Hermes from
   November 2026) are the owner's, the report is not. A message with a line such as `[Your Name]` in it stays the owner's.
+- **`episode_search` over the owner's chats follows the same rules.** Its index holds each message as it was sent, once. After
+  this upgrade, and any later one that changes the rules, the sidecar reads the chats again in the background (some ten
+  minutes for 90,000 messages) and deletes what is not the owner's; new messages are found once it has caught up.
 - **A message is found by its id.** `owner_messages` with a right message id under a wrong session returns the message with its
   true `locator`, and `propose_claim` stores the true one. Before, it answered `message_not_found`.
 - **More credentials stay out.** "The password for the router is …", a JWT and a token in a link (`?token=…`) are refused

@@ -189,7 +189,7 @@ def test_worker_ticks_in_background(eps, state_db):
     worker = ep.EpisodeWorker(eps, state_db, interval=60).start()
     try:
         for _ in range(200):
-            if eps.stats()["embedded"] == 3:
+            if eps.stats()["last_tick_at"]:  # the end of a tick
                 break
             time.sleep(0.02)
         assert eps.stats()["embedded"] == 3 and eps.stats()["last_tick_at"]
@@ -396,6 +396,119 @@ def test_owner_lane_keeps_only_the_owners_own_words(tmp_path, state_db):
     d.embed(100)
     hit = d.search("shed roof leak", k=1)["hits"][0]
     assert hit["origin"] == "owner" and hit["authority"] == "unreviewed"
+    d.close()
+
+
+def test_owner_lane_holds_each_message_as_it_was_sent(tmp_path, state_db):
+    """A compaction folds the assistant's reply into the owner's row, and puts a summary before one."""
+    db = sqlite3.connect(state_db)
+    db.execute("INSERT INTO sessions(id, source, parent_session_id) VALUES ('tg3', 'telegram', 'tg1')")
+    felt, slate = "The shed roof needs new felt before winter.", "Slate tiles would last longer than the felt."
+    db.executemany("INSERT INTO messages(id, session_id, role, active, compacted, timestamp, content, message_uid,"
+                   " absorbed_message_uids) VALUES (?,?,?,?,?,?,?,?,?)", [
+        (50, "tg1", "user", 0, 1, 1_760_500_000.0, felt, "u1", None),
+        (51, "tg1", "assistant", 0, 1, 1_760_500_010.0, slate, "a1", None),
+        (52, "tg1", "user", 0, 1, 1_760_500_020.0, "Then order the slate tiles.", "u2", None),
+        (53, "tg3", "user", 1, 0, 1_760_500_000.0, f"{felt}\n\n{slate}", "u1", '["a1"]'),
+        (54, "tg3", "user", 1, 0, 1_760_500_020.0, "[CONTEXT COMPACTION — REFERENCE ONLY] A roof.\n--- END OF CONTEXT SUMMARY"
+         + " — respond to the message below, not the summary above ---\n\nThen order the slate tiles.", "u2", None)])
+    db.commit()
+    db.close()
+    d = ep.Episodes(tmp_path / "owner.db", model="hash-ngram", role="owner")
+    stats = d.ingest(state_db)
+
+    def texts():
+        return {r[0]: r[1] for r in d.conn.execute("SELECT message_id, text FROM episode_messages WHERE message_id >= 50")}
+
+    assert texts() == {50: felt, 52: "Then order the slate tiles."} and stats["duplicates"] == 2
+    # An older release ran for a while: it knows the watermark alone, and stores a joined row as it is.
+    _add(state_db, [(56, "tg3", "user", 1, 0, 1_760_500_000.0, f"{felt}\n\n{slate} Really.")])
+    d.conn.executescript(f"""
+        INSERT INTO episode_messages(session_id, message_id, ts, text, text_sha) VALUES
+            ('tg3', 56, 1.0, '{felt} {slate} Really.', 'x');
+        UPDATE episode_state SET value = 56 WHERE key LIKE 'watermark:%'""")
+    assert d.ingest(state_db)["watermark"] == 56
+    assert texts() == {50: felt, 52: "Then order the slate tiles."}
+    d.close()
+
+
+def test_a_page_ends_at_the_next_row_when_the_assist_waits(tmp_path, state_db, monkeypatch):
+    _add(state_db, OWNER_ROWS)
+    whole = ep.Episodes(tmp_path / "whole.db", model="hash-ngram", role="owner")
+    d = ep.Episodes(tmp_path / "owner.db", model="hash-ngram", role="owner")
+    all_rows, kept = whole.ingest(state_db), ep._kept
+    monkeypatch.setattr(ep, "_kept", lambda text: ep.LOCK_WANTED.set() or kept(text))
+    try:
+        first = d.ingest(state_db)
+    finally:
+        ep.LOCK_WANTED.clear()
+    monkeypatch.undo()
+    assert first["scanned"] == 1 < all_rows["scanned"]
+    rest = d.ingest(state_db)
+    assert first["scanned"] + rest["scanned"] == all_rows["scanned"] and rest["watermark"] == all_rows["watermark"]
+    stored = [[tuple(r) for r in e.conn.execute("SELECT message_id, text FROM episode_messages")] for e in (d, whole)]
+    assert stored[0] == stored[1]
+    whole.close()
+    d.close()
+
+
+@pytest.mark.parametrize("page", [1, 2, 2000])
+def test_owner_lane_is_read_again_when_the_rules_change(tmp_path, state_db, monkeypatch, page):
+    """What an older version stored and the rules no longer give is deleted; all else keeps its row and its vectors."""
+    monkeypatch.setattr(ep, "SCAN_PAGE", page)
+    _add(state_db, OWNER_ROWS)
+    notice = "You've reached the maximum number of tool-calling iterations allowed. Please summarise."
+    asleep = "The bees are asleep until March."
+    _add(state_db, [(60, "tg1", "user", 1, 0, 1_760_600_000.0, notice),
+                    (61, "tg1", "user", 1, 0, 1_760_300_000.0, f"[Ari] {asleep}\n\n[Ari] The kayak is sold."),
+                    (62, "tg1", "user", 1, 0, 1_760_300_100.0, "The hens lay again in May."),
+                    (63, "tg1", "user", 0, 0, 1_760_300_200.0, "The greenhouse needs a new pane."),
+                    (64, "tg1", "user", 1, 0, 1_760_300_200.0, "The greenhouse needs a new pane."),
+                    (65, "tg1", "user", 1, 0, 1_760_300_300.0, "The well froze over last night.")])
+    with sqlite3.connect(state_db) as db:  # two messages /retry wrote anew as one row: nobody's words now
+        db.execute("UPDATE messages SET absorbed_message_uids = '[\"k\"]' WHERE id = 61")
+        db.execute("UPDATE messages SET message_uid = 'pane' WHERE id IN (63, 64)")  # 64: what a compaction carried on
+    d = ep.Episodes(tmp_path / "owner.db", model="hash-ngram", role="owner")
+    d.ingest(state_db)
+    d.embed(100)
+
+    def rows():
+        return {r[0]: tuple(r[1:]) for r in d.conn.execute(
+            "SELECT m.message_id, m.id, m.text, c.vector FROM episode_messages m JOIN episode_chunks c ON c.message_ref = m.id")}
+
+    before = rows()
+    assert 60 not in before and {62, 63, 65} <= before.keys()
+    with sqlite3.connect(state_db) as db:
+        db.execute("UPDATE messages SET active = 0 WHERE id IN (62, 64, 65)")  # Hermes's /undo: the lane keeps what it holds
+        db.execute("INSERT INTO messages(id, session_id, role, active, compacted, timestamp, content)"
+                   " VALUES (66, 'tg1', 'user', 0, 0, 1760300400.0, 'Taken back before the lane read it.')")
+    d.conn.executescript(f"""
+        INSERT INTO episode_messages(id, session_id, message_id, ts, text, text_sha) VALUES
+            (900, 'tg1', 60, 1.0, '{notice.replace("'", "''")}', 'x'), (901, 'gone', 45, 1.0, 'A message Hermes has deleted since.', 'y'),
+            (902, 'tg1', 46, 1760300000.0, '{asleep}', 'w');
+        INSERT INTO episode_chunks(message_ref, seq, text) VALUES (900, 0, 'n'), (901, 0, 'g'), (902, 0, 'w');
+        UPDATE episode_messages SET text = 'The words of an older rule.', text_sha = 'z' || id WHERE message_id IN (20, 65);
+        UPDATE episode_messages SET message_id = 55 WHERE message_id = 24;
+        UPDATE episode_messages SET message_id = 64 WHERE message_id = 63;
+        UPDATE episode_state SET value = 'older' WHERE key LIKE 'rules:%'""")
+    ep.LOCK_WANTED.set()  # the review assist waits: nothing is read, and the next call goes on
+    try:
+        assert d.ingest(state_db)["watermark"] == 0 and 60 in rows()
+    finally:
+        ep.LOCK_WANTED.clear()
+    d.ingest(state_db)
+    after = rows()
+    assert after.pop(45)[1] == "A message Hermes has deleted since."
+    assert after.pop(46)[1] == asleep  # stored while it had a row of its own
+    for stored_under_a_copy in (24, 63):
+        assert after.pop(stored_under_a_copy)[1] == before.pop(stored_under_a_copy)[1]
+    for read_anew in (20, 65):  # to be embedded again
+        assert after.pop(read_anew)[1:] == (before.pop(read_anew)[1], None)
+    assert after == before
+    assert d.conn.execute("SELECT count(*) FROM episode_chunks WHERE message_ref = 900").fetchone()[0] == 0
+    d.embed(100)
+    assert d.search("maximum number of tool-calling iterations", k=1)["hits"][0]["message_id"] != 60
+    assert d.ingest(state_db)["scanned"] == 0
     d.close()
 
 

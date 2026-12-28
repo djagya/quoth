@@ -53,7 +53,7 @@ Clients usually see it as `mcp__<server name>__evidence_bundle`.
 | `k` | integer | 10 | 1 to 20 |
 | `path_prefix` | string | — | only notes under this vault folder (`PROJECTS/Atlas`); a pre-filter. Use it when a name is ambiguous across projects |
 | `include_explicit` | boolean | false | also search the explicit recall tier (`quoth.scopes.explicit_scopes()`), only when the owner asks about that area |
-| `model` | string | `bge-m3` | one of the known embedders (`bge-m3`, `hash-ngram`, `multilingual-e5-large`, `multilingual-e5-small`); the snapshot must hold vectors for it |
+| `model` | string | `bge-m3` | one of the known embedders (`bge-m3`, `hash-ngram`); the snapshot must hold vectors for it |
 
 Tool annotations: read-only, not destructive, idempotent, closed world.
 

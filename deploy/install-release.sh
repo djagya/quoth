@@ -58,7 +58,7 @@ except FileNotFoundError:
 manifest = pathlib.Path(sys.argv[1]).resolve(strict=True).with_suffix(".manifest.json")
 print(json.loads(manifest.read_text())["vault_root"])' "$index") \
     || fail "quoth-$1 is not activated: it cannot read the index $index or its manifest.
-Where both can be read, run --activate $1"
+Make both readable, or point serving.db at another index, then run --activate $1"
   [ -n "$vault" ] || { echo "index not checked: there is none at $index"; return; }
   code=0
   report=$("$dir/bin/quoth" freshness --source "$index" --vault "$vault") || code=$?
@@ -68,7 +68,7 @@ Where both can be read, run --activate $1"
 Point serving.db at an index quoth-$1 built (for a newer version, build one with it while the active one serves),
 then run --activate $1: docs/FRESHNESS.md, 'Rebuilding across an index change'" ;;
     *) fail "quoth-$1 is not activated: it could not check the index $index against $vault: $report
-Where both can be read, and once the vault is not changing, run --activate $1" ;;
+Once both can be read and the vault is not changing, run --activate $1. A damaged index: point serving.db at another" ;;
   esac
 }
 

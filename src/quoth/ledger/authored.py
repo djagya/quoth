@@ -262,15 +262,6 @@ def not_injected_sql(db: sqlite3.Connection, alias: str = "m") -> str:
     return f" AND COALESCE({alias}.display_kind, '') NOT IN ({kinds})"
 
 
-def injected_sql(db: sqlite3.Connection, alias: str = "m") -> str | None:
-    """SQL clause selecting only injected display kinds; None when state.db does not record them."""
-    columns = {r[1] for r in db.execute("PRAGMA table_info(messages)")}
-    if "display_kind" not in columns:
-        return None
-    kinds = ", ".join(f"'{k}'" for k in INJECTED_DISPLAY_KINDS)
-    return f" AND COALESCE({alias}.display_kind, '') IN ({kinds})"
-
-
 def _authored(content: str | None, source: str) -> str | None:
     """The owner-authored payload of a user message's `content` from a session of `source`: the owner's own text,
     the turn a compaction carrier holds, as listed and quoted."""

@@ -25,23 +25,16 @@ class EmbedderUnavailable(RuntimeError):
 @dataclass(frozen=True)
 class ModelSpec:
     name: str            # value stored in embeddings.model and passed to --model
-    backend: str         # 'fastembed' | 'onnx' | 'hash'
-    source_id: str       # fastembed model id (HF repo) or '' for built-ins
+    backend: str         # 'onnx' | 'hash'
+    source_id: str       # HF repo, or '' for built-ins
     dim: int
     query_prefix: str = ""
     passage_prefix: str = ""
     note: str = ""
 
 
-# Supported models. e5 models require "query: " / "passage: " prefixes.
 MODELS: dict[str, ModelSpec] = {m.name: m for m in (
-    ModelSpec("multilingual-e5-small", "fastembed", "intfloat/multilingual-e5-small", 384,
-              "query: ", "passage: ", "118M params"),
-    ModelSpec("multilingual-e5-large", "fastembed", "intfloat/multilingual-e5-large", 1024,
-              "query: ", "passage: ", "560M params"),
-    # bge-m3 is the default model. fastembed (locked
-    # >=0.8) does not ship BAAI/bge-m3, so backend='onnx' runs the official ONNX
-    # export from the BAAI/bge-m3 HF repo (onnx/model.onnx + tokenizer) through
+    # The official ONNX export from the BAAI/bge-m3 HF repo (onnx/model.onnx + tokenizer), through
     # onnxruntime with CLS pooling + L2 normalisation (the model card's dense recipe).
     ModelSpec("bge-m3", "onnx", "BAAI/bge-m3", 1024, "", "",
               "default; official ONNX export, CLS pooling + L2 norm; XLM-RoBERTa tokenizer"),
@@ -96,40 +89,6 @@ class HashEmbedder:
 
     def embed_query(self, text: str) -> np.ndarray:
         return _l2(self._one(text))
-
-
-class FastEmbedder:
-    """fastembed TextEmbedding (ONNX Runtime, CPU). Imported lazily; local files only."""
-
-    def __init__(self, spec: ModelSpec, cache_dir: str | None = None, threads: int | None = None,
-                 batch_size: int = 32):
-        try:
-            from fastembed import TextEmbedding  # type: ignore[import-not-found]
-        except ImportError as e:  # pragma: no cover - depends on the install
-            raise EmbedderUnavailable(
-                "fastembed is not installed (offline uv cache has no wheel); "
-                "install it into this project's venv to use " + spec.name) from e
-        supported = {m["model"] for m in TextEmbedding.list_supported_models()}
-        if spec.source_id not in supported:
-            raise EmbedderUnavailable(
-                f"{spec.source_id} is not supported by the installed fastembed version")
-        kw: dict = {"model_name": spec.source_id, "threads": threads,
-                    "cache_dir": str(cache_dir or paths.model_cache()), "local_files_only": True}
-        try:
-            self._m = TextEmbedding(**{k: v for k, v in kw.items() if v is not None})
-        except Exception as e:  # pragma: no cover - depends on the install
-            raise EmbedderUnavailable(f"cannot load {spec.source_id} locally: {e}") from e
-        self.spec = spec
-        self.batch_size = batch_size
-
-    def embed_passages(self, texts: list[str]) -> np.ndarray:
-        if not texts:
-            return np.zeros((0, self.spec.dim), dtype=np.float32)
-        docs = [self.spec.passage_prefix + t for t in texts]
-        return _l2(np.stack(list(self._m.embed(docs, batch_size=self.batch_size))))
-
-    def embed_query(self, text: str) -> np.ndarray:
-        return _l2(next(iter(self._m.embed([self.spec.query_prefix + text]))))
 
 
 class OnnxEmbedder:
@@ -218,6 +177,4 @@ def get_embedder(name: str, **kw) -> Embedder:
         raise ValueError(f"unknown model {name!r}; expected one of {sorted(MODELS)}")
     if spec.backend == "hash":
         return HashEmbedder(spec)
-    if spec.backend == "onnx":
-        return OnnxEmbedder(spec, **kw)
-    return FastEmbedder(spec, **kw)
+    return OnnxEmbedder(spec, **kw)
