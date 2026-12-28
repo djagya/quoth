@@ -180,6 +180,22 @@ async def test_read_only_stdio_registry_and_evidence(db, tmp_path):
     assert db.read_bytes() == before
 
 
+@pytest.mark.parametrize("arguments, code", [
+    ({"path": "PROJECTS/Absent.md"}, "not_found"),
+    ({}, "invalid_evidence_request"),
+    ({"query": "basil", "path": "PROJECTS/Garden.md"}, "invalid_evidence_request"),
+    ({"query": "   "}, "invalid_evidence_request"),
+    ({"query": "basil", "model": "not-a-model"}, "invalid_evidence_request"),
+    ({"path": "../outside.md"}, "invalid_path"),
+    ({"query": "basil", "path_prefix": "/outside"}, "invalid_path_prefix"),
+])
+def test_a_refused_evidence_call_names_its_code(db, arguments, code):
+    server = mcp_server.build_server(str(db))
+    if "query" in arguments:
+        arguments = {"model": "hash-ngram", **arguments}
+    assert _dispatch(server, "evidence_bundle", arguments) == (True, f"Error executing tool evidence_bundle: {code}")
+
+
 def test_read_only_db_denies_writes_and_missing_or_outdated(tmp_path, db):
     from quoth.db import connect_read_only
     from quoth.mcp_server import build_server

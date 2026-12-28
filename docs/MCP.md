@@ -119,6 +119,12 @@ lexical-only fallback: hybrid ranking needs the vectors too. A `path` that names
 note (absent, purged by an exclusion, or in the explicit tier without `include_explicit`)
 fails with the same `not_found`, whatever the reason.
 
+A refused request ends in its code: `not_found`, `invalid_path`, `invalid_path_prefix`, or
+`invalid_evidence_request` (a blank query, both or neither of `query` and `path`, a model this
+build does not know). An argument outside the tool's schema is refused with the field's name.
+A failure on the server's side (no vectors for the model, model files missing) says only that
+the tool failed; its cause is in the server's stderr.
+
 ## Tools: `memory_core` and `memory_search`
 
 These read the same memory the owner's own assistant gets, through the sidecar's socket. They

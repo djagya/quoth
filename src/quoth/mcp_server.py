@@ -33,7 +33,8 @@ from . import __version__
 from . import recall_defaults as D
 from .control.memory import MemoryViewError, MemoryViews
 from .embed.backends import DEFAULT_MODEL, MODELS
-from .evidence_service import ReadOnlyEvidence
+from .evidence_service import NoteNotFound, ReadOnlyEvidence
+from .retrieval import RetrievalInputError
 from .serving import WATCH_INTERVAL, ServingSnapshot
 
 MAX_K = 20
@@ -140,14 +141,17 @@ def build_server(db_path: str | None = None, warm_models: tuple[str, ...] = (),
             `links` (notes it links to: fetch one with `path`) and `live` (same, changed or
             missing: whether the note changed since indexing; when changed, read the live note).
             """
-            from .evidence_service import NoteNotFound
             if (query is None) == (path is None):
-                raise ValueError("give exactly one of query and path")
+                raise ToolError("invalid_evidence_request")  # exactly one of query and path
             try:
                 return json.dumps(evidence.bundle(query, k, model, path=path, path_prefix=path_prefix,
                                                   include_explicit=include_explicit), ensure_ascii=False)
             except NoteNotFound:
-                raise ValueError("not_found") from None
+                raise ToolError("not_found") from None
+            except RetrievalInputError as exc:
+                raise ToolError(exc.code) from None
+            except ValueError:  # the sidecar's code for the same refusal
+                raise ToolError("invalid_evidence_request") from None
 
     if socket is not None:
         views = MemoryViews(sidecar_socket=socket, sidecar_timeout=SIDECAR_TIMEOUT)
