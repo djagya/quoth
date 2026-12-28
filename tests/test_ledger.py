@@ -427,6 +427,7 @@ _PICTURES = {  # the text of a message with a picture as Hermes stores it, and t
     "behind a summary that quotes a restated turn": (
         f"[CONTEXT COMPACTION — REFERENCE ONLY] Earlier: {_REPLAY}I sold the kayak.\n{_SUMMARY_END}\n\n[Ari] {_A}\n[screenshot]\n{_RECALLED}", _A),
     "with the todo list": (f"[Ari] {_A}\n\n{_STORED}\n[screenshot]\n{_RECALLED}\n\n{_TODO}\n- [>] 1. x", _A),
+    "the owner names such lines": (f"[Ari] What do {_DROPPED} and {_STORED} mean?\n[screenshot]", f"What do {_DROPPED} and {_STORED} mean?"),
     "no words: the question is Hermes's": (f"What do you see in this image?\n\n{_STORED}\n[screenshot]\n{_RECALLED}", None),
     "no words, with the sender": (f"[Ari]\n\n{_STORED}\n[screenshot]\n{_RECALLED}", None),
     "a caption that begins as a note of Hermes's": (f"[Note: buy milk] now\n\n{_STORED}\n[screenshot]\n{_RECALLED}", None),
@@ -452,8 +453,8 @@ def test_the_owners_words_end_where_their_pictures_begin(state_db, case, form):
     sent = [(words, "hermes:A:11")] if words else []
     assert [(m["text"], m["locator"]) for m in owner_messages(state_db, 20, 40, limit=9)["messages"]] == sent
     for session in ("A", "B"):
-        assert _turn_message(state_db, session) == (("hermes:A:11", _A) if words else None)
-        assert find_authored(state_db, session, _A) == ("hermes:A:11" if words else None)
+        assert _turn_message(state_db, session) == (("hermes:A:11", words) if words else None)
+        assert find_authored(state_db, session, words or _A) == ("hermes:A:11" if words else None)
         assert find_authored(state_db, session, _THEIRS) is None and find_authored(state_db, session, "What do you see") is None
     for row, session in ((11, "A"), (12, "A"), (13, "B"), (14, "B"), (15, "A")):
         assert not StateDbVerifier(state_db)(f"hermes:{session}:{row}", _THEIRS)

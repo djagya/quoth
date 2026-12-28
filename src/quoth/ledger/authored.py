@@ -95,7 +95,7 @@ _CARRIERS = (*_SUMMARY_PREFIXES, _MERGED_HEADER)
 # Where a message's pictures begin: the line that says where one is stored, the line in place of one, or that a compaction
 # dropped it (/retry puts that behind the first without a new line). Hermes writes the words before the pictures
 # (agent/image_routing.py), and what it recalled, a hook's text and its notes behind them (agent/turn_context.py).
-_PICTURE = r"^\[Image attached(?: at)?: |^\[screenshot(?: detail=\w+)?\]\s*$|\[Attached image — stripped"
+_PICTURE = r"^\[(?:Image attached(?: at)?: |screenshot(?: detail=\w+)?\]\s*$|Attached image — stripped)"
 # What Hermes adds to a turn: all from the pictures on, with its own question when no words came with them, and its todo list.
 _ADDED_RE = re.compile(r"(?sm)(?:(?:\AWhat do you see in this image\?\s+)?(?:" + _PICTURE + ")|"
                        + re.escape(_TODO_HEADER) + ").*")
@@ -142,8 +142,8 @@ def _normalize_quote(text: str) -> str:
 
 def _transport_text(text: str) -> str:
     """The text of a row that Hermes stored as ``NUL + json:`` and content parts, without decoding media payloads (image
-    data URLs make those rows hundreds of kilobytes): the text Hermes itself stores for them elsewhere, a picture as a
-    line (agent/session_persistence.py), so that every copy of a message reads the same. "" for parts that cannot be read."""
+    data URLs make those rows hundreds of kilobytes): as Hermes writes them where it stores text, a picture (here any other
+    part) as a line (agent/session_persistence.py), so that every copy of a message reads the same. "" when unreadable."""
     raw = text.strip()
     if not raw.startswith("\x00json:"):
         return raw
@@ -155,23 +155,26 @@ def _transport_text(text: str) -> str:
                      for part in parts if isinstance(part, dict)).strip() if isinstance(parts, list) else ""
 
 
-def _live_turn(raw: str) -> str:
+def _carried_turn(raw: str) -> str:
     """The user turn a compaction carrier holds, read as Hermes's `split_user_originated_turn` reads it: the
     text before the merged delimiter, or the tail after the summary's end marker; "" for a carrier with
     neither (a standalone handoff, or a format not parsed: fail closed), or with a second end marker (one is
-    not Hermes's: a summary quoting it, or a forwarded file holding it). Hermes restates a still-running task
-    after the carrier's end marker or as its own row, behind a one-line header:
-    that is no message of the owner's (the original row, archived, still is), so "" for it. What Hermes
-    adds to the live turn is cut (`_ADDED_RE`). Any other text as it is. What a reply
-    quotes can hold any of these marks: when the quote may end behind the cut, a reply without an end (nobody's words)."""
-    turn = raw
+    not Hermes's: a summary quoting it, or a forwarded file holding it). Any other text as it is."""
     if _MERGED_DELIMITER in raw:
         prior, _, summary = raw.partition(_MERGED_DELIMITER)
         if summary.lstrip().startswith(_SUMMARY_PREFIXES):
-            prior = prior.strip()
-            turn = prior[len(_MERGED_HEADER):].strip() if prior.startswith(_MERGED_HEADER) else prior
+            return prior.strip().removeprefix(_MERGED_HEADER).strip()
     elif raw.startswith(_SUMMARY_PREFIXES):
-        turn = raw.partition(_SUMMARY_END)[2].strip() if raw.count(_SUMMARY_END) == 1 else ""
+        return raw.partition(_SUMMARY_END)[2].strip() if raw.count(_SUMMARY_END) == 1 else ""
+    return raw
+
+
+def _live_turn(raw: str) -> str:
+    """`_carried_turn` without what Hermes adds to it (`_ADDED_RE`): "" when nothing else is in it. Hermes restates a
+    still-running task after the carrier's end marker or as its own row, behind a one-line header:
+    that is no message of the owner's (the original row, archived, still is), so "" for it. What a reply
+    quotes can hold any of these marks: when the quote may end behind the cut, a reply without an end (nobody's words)."""
+    turn = _carried_turn(raw)
     if turn.startswith(_REPLAY_HEADER):
         return ""
     turn = _ADDED_RE.sub("", turn).rstrip()
@@ -728,8 +731,9 @@ _COMPACTION_ROWS = (_TODO_HEADER.strip(), _REPLAY_HEADER, "Continue from the com
 
 
 def _compaction_row(content: str) -> bool:
-    """Whether a compaction wrote the whole row: no message of the chat."""
-    return content.startswith(_COMPACTION_ROWS) or content.startswith(_SUMMARY_PREFIXES) and not _live_turn(content)
+    """Whether a compaction wrote the whole row: no message of the chat. (A picture without words is one, of nobody's words.)"""
+    turn = _carried_turn(content)
+    return turn.startswith(_COMPACTION_ROWS) or bool(content) and not turn
 
 
 def _turn_message(state_db: str | Path, session_id: str) -> tuple[str, str] | None:

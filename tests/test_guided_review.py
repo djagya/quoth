@@ -1347,6 +1347,8 @@ _TURNS = {
          ("B", "assistant", "b", 3, "Done."), ("tg1", "user", "d", 7, "yes"), ("B", "assistant", "w", 8, "")], None),
     "before a reply whose quote may end behind the todo list": (
         [("tg1", "user", "a", 2, "ok"), ("tg1", "user", "b", 3, f'{_SUMMARY}\n\n[Replying to: "x"]\n\ny\n{_TODO}"]\n\nwait')], None),
+    "before a picture without words, first stored behind a summary": (
+        [("tg1", "user", "a", 2, "ok"), ("tg1", "user", "b", 3, f"{_SUMMARY}\n\nWhat do you see in this image?\n[screenshot]")], None),
     # A notice's turn is compacted: Hermes folds the summary into the assistant's reply and writes it as a user row.
     "the assistant's reply carried as a user row": (
         [("tg1", "user", "o", 2, "ok"), ("tg1", "assistant", "a", 3, _ASKS), ("tg1", "user", "n", 4, _NOTICE),
