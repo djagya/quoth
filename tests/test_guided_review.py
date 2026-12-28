@@ -1495,15 +1495,20 @@ def test_undo_reaches_the_ok_whose_turn_a_restart_cut(state_db):
     assert previous_authored(state_db, say(state_db, "undo")) == [decided]
 
 
-def test_undo_in_a_branch_stops_at_a_copy_of_a_joined_row(state_db):
-    """Hermes's /branch copies the row without the note that it holds two; its /retry then writes the row anew behind the copy."""
+@pytest.mark.parametrize("rows", [
+    [("B", "notice, words", 0, 1, None, None), ("tg1", "notice, words", 0, 1, '["k"]', None)],
+    [("tg1", "notice", 0, 1, None, "process_complete"), ("tg1", "words", 1, 0, None, None), ("B", "notice, words", 0, 1, None, None)],
+], ids=["joined, then /retry", "joined by /branch, then /undo"])
+def test_undo_in_a_branch_stops_at_a_copy_of_two_messages(state_db, rows):
+    """Hermes's /branch copies a notice and the message behind it as one row, without the notice's mark or a note that it holds two."""
     decided = say(state_db, "ok, drop 1")
     assistant_replies(state_db)
-    both, at = "[System: your previous response never produced a visible answer.]\n\n[Ari] what is this?", time.time() + 60
+    at, notice, words = time.time() + 60, "[IMPORTANT: Background process p1 completed]", "[Ari] what is this?"
+    text = {"notice": notice, "words": words, "notice, words": f"{notice}\n\n{words}"}
     with sqlite3.connect(state_db) as db:
         db.execute("INSERT INTO sessions(id, source, parent_session_id) VALUES ('B', 'telegram', 'tg1')")
-        db.executemany("INSERT INTO messages(session_id, role, content, timestamp, active, absorbed_message_uids) VALUES (?, 'user', ?, ?, 1, ?)",
-                       [("B", both, at, None), ("tg1", both, at, '["k"]')])
+        db.executemany("INSERT INTO messages(session_id, role, content, timestamp, active, absorbed_message_uids, display_kind) "
+                       "VALUES (?, 'user', ?, ?, ?, ?, ?)", [(chat, text[what], at + later, *rest) for chat, what, later, *rest in rows])
         undo = db.execute("INSERT INTO messages(session_id, role, content, timestamp, active) VALUES ('B', 'user', 'undo', ?, 1)",
                           (at + 30,)).lastrowid
     assert decided not in previous_authored(state_db, f"hermes:B:{undo}")

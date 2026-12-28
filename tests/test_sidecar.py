@@ -711,15 +711,17 @@ def test_injected_user_turns_never_count_as_owners_words(tmp_path, injected):
     assert not StateDbVerifier(tmp_path / "s.db")("hermes:tg1:1", "moved to Quendorf")
 
 
-def test_injected_display_kind_never_counts_as_owners_words(tmp_path):
+@pytest.mark.parametrize("kind", ["hidden", "internal_notification", "async_delegation_complete", "process_complete"])
+def test_injected_display_kind_never_counts_as_owners_words(tmp_path, kind):
     from quoth.ledger.authored import owner_message
     db = sqlite3.connect(tmp_path / "s.db")
     db.executescript(STATE_SCHEMA + """
         INSERT INTO sessions(id, source) VALUES ('tg1', 'telegram');
         INSERT INTO messages(id, session_id, role, active, timestamp, content, display_kind) VALUES
-            (1, 'tg1', 'user', 1, 1.0, 'I moved to Quendorf last spring.', 'internal_notification'),
+            (1, 'tg1', 'user', 1, 1.0, 'I moved to Quendorf last spring.', NULL),
             (2, 'tg1', 'user', 1, 2.0, 'I moved to Quendorf last spring.', NULL);
     """)
+    db.execute("UPDATE messages SET display_kind = ? WHERE id = 1", (kind,))
     db.commit()
     db.close()
     assert owner_message(tmp_path / "s.db", "hermes:tg1:1") is None

@@ -457,6 +457,8 @@ def _repeats(row: _Row, earlier: _Row) -> bool:
     """Whether `row`, of the time of `earlier`, is that message again. Two ids of the chat platform are two messages."""
     if row.ident and earlier.ident and (row.ident != earlier.ident or row.content.startswith(_RESTARTED)):
         return row.ident == earlier.ident
+    if earlier.kind in BY_ITSELF_KINDS:  # with more behind it, it holds a message of the owner's too (/branch joins neighbours)
+        return row.content == earlier.content
     return _begins(row, earlier)
 
 
