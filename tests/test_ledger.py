@@ -414,18 +414,20 @@ def test_only_words_in_a_message_as_it_was_sent_are_the_owners(state_db, case):
         assert whole is None or whole["locator"] == sent[whole["text"]]
 
 
-def test_what_hermes_recalled_behind_a_picture_is_not_the_owners(state_db):
+@pytest.mark.parametrize("before", ["", f"[CONTEXT COMPACTION — REFERENCE ONLY] Earlier: {_REPLAY}I sold the kayak.\n{_SUMMARY_END}\n\n"],
+                         ids=["alone", "behind a summary that quotes a restated turn"])
+def test_what_hermes_recalled_behind_a_picture_is_not_the_owners(state_db, before):
     """It writes that into the row's text, and what was typed beside it (`typed_ask`), also where a compaction restates the turn."""
     seen = f"[Ari] {_A}\n[screenshot]\n\n<memory-context>\n{_THEIRS}\n</memory-context>"
-    _store(state_db, [("A", "user", "a", 20, seen, 1, None),
-                      ("A", "user", None, 30, f"[STILL IN PROGRESS: the turn below is not finished]\n{seen}", 1, None)])
+    _store(state_db, [("A", "user", "a", 20, before + seen, 1, None), ("A", "user", None, 30, _REPLAY + seen, 1, None)])
     with sqlite3.connect(state_db) as db:
         db.execute("ALTER TABLE messages ADD COLUMN display_metadata TEXT")
         db.execute("UPDATE messages SET display_metadata = ? WHERE id IN (11, 12)",
                    (json.dumps({"typed_ask": f"[Ari] {_A}\n[Image attached at: /tmp/a.jpg]"}),))
     assert [(m["text"], m["locator"]) for m in owner_messages(state_db, 20, 40, limit=9)["messages"]] == [(_A, "hermes:A:11")]
-    verify = StateDbVerifier(state_db)
-    assert verify("hermes:A:11", _A) and not verify("hermes:A:11", _THEIRS)
+    assert _turn_message(state_db, "A") == ("hermes:A:11", _A) and find_authored(state_db, "A", _A) == "hermes:A:11"
+    assert StateDbVerifier(state_db)("hermes:A:11", _A) and find_authored(state_db, "A", _THEIRS) is None
+    assert not any(StateDbVerifier(state_db)(f"hermes:A:{row}", _THEIRS) for row in (11, 12))
 
 
 def test_two_messages_of_one_second_are_two(state_db):

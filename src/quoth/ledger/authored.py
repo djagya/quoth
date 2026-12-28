@@ -324,14 +324,11 @@ class _Sent:
         uid, joined, ident = (f"m.{c}" if c in columns else "NULL"
                               for c in ("message_uid", "absorbed_message_uids", "platform_message_id"))
         tools = "coalesce(trim(m.tool_calls), '') NOT IN ('', '[]', 'null')" if "tool_calls" in columns else "0"
-        # What was typed on a turn with a picture: behind it, in `content`, Hermes writes what it recalled (agent/message_metadata.py).
-        # A compaction that restates an unfinished turn keeps it too: that row is no message (`_live_turn`).
-        content = (f"CASE WHEN json_valid(m.display_metadata) AND instr(m.content, '{_REPLAY_HEADER}') = 0 THEN"
-                   " coalesce(json_extract(m.display_metadata, '$.typed_ask'), m.content) ELSE m.content END"
-                   ) if "display_metadata" in columns else "m.content"
+        typed = ("CASE WHEN json_valid(m.display_metadata) THEN json_extract(m.display_metadata, '$.typed_ask') END"
+                 if "display_metadata" in columns else "NULL")
         rows = "FROM messages m LEFT JOIN sessions s ON s.id = m.session_id WHERE m.role IN ('user', 'assistant') AND"
         self._sql = (f"SELECT m.id, m.session_id, m.role, m.timestamp, {uid}, {joined}, m.active = 1 OR m.compacted = 1,"
-                     f" {content}, s.source, NOT (1{not_injected_sql(db)}), {tools}, {ident} {rows} ")
+                     f" m.content, s.source, NOT (1{not_injected_sql(db)}), {tools}, {ident}, {typed} {rows} ")
         self._family_rows = " m.session_id IN (SELECT value FROM json_each(?)) ORDER BY m.id"
         self._ids_sql = f"SELECT m.id, {uid}, {joined}, m.session_id IN {_CHATS_SQL} {rows}{self._family_rows}"
         self._families: dict[str, tuple[str, dict[str, list[tuple[int, bool, bool]]]]] = {}  # by session
@@ -339,8 +336,14 @@ class _Sent:
         self._messages: dict[int, _Row] = {}  # by row
 
     def rows(self, where: str, *args):
-        for row in map(_Row._make, self.db.execute(f"{self._sql}{where}", args)):
-            yield row._replace(joined=_uids(row.joined), content=_clean_text(row.content))
+        for *fields, typed in self.db.execute(f"{self._sql}{where}", args):
+            row = _Row._make(fields)
+            content = _clean_text(row.content)
+            # What was typed on a turn with a picture: behind it, in `content`, Hermes writes what it recalled
+            # (agent/message_metadata.py). A compaction that restates the unfinished turn keeps it too: that row is no message.
+            if typed and _live_turn(_transport_text(content)):
+                content = _clean_text(typed)
+            yield row._replace(joined=_uids(row.joined), content=content)
 
     def row(self, row_id: int) -> _Row | None:
         return next(self.rows("m.id = ?", row_id), None)
