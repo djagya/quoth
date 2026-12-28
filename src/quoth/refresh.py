@@ -31,6 +31,11 @@ EMBEDDING_CONTRACT = 1
 VERSION_1_CODE = frozenset((
     "734c633dd979c1aa3ce9f4a2e5728a9aa58fc5bec0c5d1004d42ea6cbccc9112",
     "3b2edb616a302eee72445388885da7d865290e4b2433e419e074883b5a55b8a8"))
+# The files that make a passage's vector, the same from 0.15.0 to 0.22.0 whatever the rows were.
+VERSION_1_VECTOR_CODE = {
+    "chunker.py": "78861e311a55d68275cc91f02599f073f64508bff91b64f4aa112864f5aaf429",
+    "embed/backends.py": "9dd79f2ed093203a9058a7ff6911881bdc349a970c091322036425b6577b6e8d",
+    "embed/store.py": "cd8243cad7175f9c2f98176f74ebea321bdffc5259dd6b84b243f66be5e151a1"}
 VERSION_1_SCOPE_RULES = "f91d3d8e0017067a85544d514510408894fe89f177e0d9fa86e85e9018d394ab"
 
 
@@ -43,12 +48,14 @@ def contract() -> dict:
 
 def recorded_contract(manifest: dict) -> dict:
     """The contract an index was built under; None values when its manifest names none we know."""
-    if "index_contract" not in manifest:
-        code = json.dumps(manifest.get("index_code_digests"), sort_keys=True)
-        if hashlib.sha256(code.encode()).hexdigest() in VERSION_1_CODE:
-            return {"index_contract": 1, "embedding_contract": 1,
-                    "scope_rules_sha256": VERSION_1_SCOPE_RULES}
-    return {key: manifest.get(key) for key in contract()}
+    if "index_contract" in manifest:
+        return {key: manifest.get(key) for key in contract()}
+    code = manifest.get("index_code_digests")
+    code = code if isinstance(code, dict) else {}
+    rows = hashlib.sha256(json.dumps(code, sort_keys=True).encode()).hexdigest() in VERSION_1_CODE
+    vectors = all(code.get(name) == digest for name, digest in VERSION_1_VECTOR_CODE.items())
+    return {"index_contract": 1 if rows else None, "embedding_contract": 1 if vectors else None,
+            "scope_rules_sha256": VERSION_1_SCOPE_RULES if rows else None}
 
 
 def rebuild_reason(manifest: dict) -> str | None:

@@ -352,6 +352,16 @@ V0_20_5 = {**V0_22_0,
            "scopes.py": "ad003d8b7ce492f8b50be0b9b2c52969631d37fbc2e844bcdff5e3274f287c71"}
 
 
+# v0.15.0 stored other rows (no links, another schema), with the vector code of v0.22.0.
+V0_15_0 = {name: value for name, value in V0_22_0.items() if name not in ("links.py", "vault.py")} | {
+    "ingest.py": "0a31c4ab19e21d6babe923adc352d1a17341553f9bbf28f19107e597916083d2",
+    "scopes.py": "19c04906ae77b5ad941509e5477168332ecde111e5e37c1ac5579d01848922e6",
+    "scopes.toml": "213cfad6f48c203c90ab0f493ef268b42e811cbe567bf08e16ea1d68b97ea096",
+    "migrations/0001_evidence.sql": "543323533e93e4f0e078b7b420927181a0e18249c215410c689a6702d50e9b15",
+    "refresh.py": "bc1775bdffb0efb4d967dd2433f62c767d15e69ba197d24141fb137eaa36058d",
+    "freshness.py": "14cbc23d0177e8093a87f7cd842ce3dcf70fbde98e4351768ba457e004f69a17"}
+
+
 def built(tmp_path) -> tuple[Path, Path]:
     vault, db = tmp_path / "vault", tmp_path / "live.db"
     write(vault, {"A.md": "# A\nFirst note.\n", "WORK/B.md": "# B\nSecond note.\n"}, 0)
@@ -433,6 +443,24 @@ def test_vectors_of_another_embedder_are_not_reused(tmp_path, change):
     with pytest.raises(ValueError, match="cannot reuse these vectors"):
         R.snapshot(tmp_path / "new.db", vault, embedder=TextEmbedder(), vectors_from=old)
     assert not list(tmp_path.glob("new.*"))
+
+
+def test_an_older_index_with_the_same_vector_code_is_rebuilt_with_its_vectors(tmp_path):
+    old, vault = built(tmp_path)
+    as_published(old, V0_15_0)
+    assert status(old, vault) == {"state": "incompatible", "reasons": ["index_contract"]}
+    with pytest.raises(ValueError, match="index_contract"):
+        R.refresh(old, tmp_path / "no.db", vault, embedder=TextEmbedder())
+    manifest = R.snapshot(tmp_path / "new.db", vault, embedder=TextEmbedder(), vectors_from=old)
+    assert (manifest["embed"]["embedded"], manifest["embed"]["reused"]) == (0, 2)
+
+
+@pytest.mark.parametrize("name", ["chunker.py", "embed/backends.py", "embed/store.py"])
+def test_an_older_index_with_other_vector_code_gives_no_vectors(tmp_path, name):
+    old, vault = built(tmp_path)
+    as_published(old, {**V0_22_0, name: "edited"})
+    with pytest.raises(ValueError, match="cannot reuse these vectors"):
+        R.snapshot(tmp_path / "new.db", vault, embedder=TextEmbedder(), vectors_from=old)
 
 
 def test_the_snapshot_command_passes_the_index_whose_vectors_it_reuses(tmp_path, monkeypatch, capsys):

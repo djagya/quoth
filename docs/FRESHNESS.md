@@ -51,7 +51,8 @@ Releases up to 0.22.0 compared SHA-256 digests of their code files instead. So 0
 every index built by 0.20.5 or earlier, although it stores the same rows: unused code had been
 removed from three files. The indexes of 0.17.0 to 0.20.5 and of 0.22.0 are contract 1, read
 from the file digests in their manifests; older ones, and ones built by edited code, are
-incompatible.
+incompatible. The three files that make a vector did not change from 0.15.0 to 0.22.0, so
+`--vectors-from` also takes the vectors of a 0.15.0 index, whose rows are different.
 
 ### Rebuilding across an index change
 
