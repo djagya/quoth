@@ -604,7 +604,7 @@ def _identity(by_id, key, quote, sources, valid_from, subject_key, supersedes) -
         elif same_words and day and (
                 # memory shows these very words for that day: a past value, before the day it ended
                 live(row) and row is match and supersedes is None and _day(match["since"]) <= day < _day(match["valid_to"])
-                or lost(match) and _day(match["valid_from"]) == day):
+                or _day(match["valid_from"]) == day and lost(match)):
             known = known or match
         removed = removed or row is not match or not live(match)  # anything but a live value
         overlap = overlap or same_quote

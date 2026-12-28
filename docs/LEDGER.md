@@ -101,7 +101,8 @@ among that instant's values:
 So for facts with their own dates, the order in which they arrive, are accepted, dropped or
 undone does not matter: a backfill of old notes after today's chat leaves today's value current
 and files the old ones under it by date, and when the current value leaves memory, the newest
-remaining one stands. An earlier-dated proposal never expires a later-dated pending one with
+remaining one stands. (One exception: a page that repeats a value for a day memory shows it on is not stored, so a value
+that turns up later and starts before that day hides the return until the page is read again.) An earlier-dated proposal never expires a later-dated pending one with
 the same key (a pending claim without a date counts as dated when it was recorded, and a proposal without
 one as dated when it is proposed: it never expires a later-dated pending claim). Two values
 one source gives a subject at one instant are the exception: the second is the current value
