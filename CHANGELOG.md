@@ -43,6 +43,7 @@ Index rebuild needed: no, from 0.17.0 to 0.20.5 and from 0.22.0. Yes from 0.15.0
 - `deploy/README.md` has an upgrade checklist, and `docs/FRESHNESS.md` says how to keep an old snapshot: the
   nightly run deletes older ones from the staging folder.
 ||||||| fe43f25
+
 ### Changed
 
 - **MCP `evidence_bundle` says why it failed.** A refused call ends in its code (`not_found`, `invalid_path`,
