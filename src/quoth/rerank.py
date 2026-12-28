@@ -164,6 +164,7 @@ class OnnxReranker:
         try:
             self._sess = ort.InferenceSession(path, sess_options=so, providers=["CPUExecutionProvider"])
             tokenizer = Tokenizer.from_file(os.path.join(self.model_dir, "tokenizer.json"))
+            tokenizer.padding = None  # one pair at a time, whatever the file says
             tokenizer.truncation = Truncation(max_length=max_tokens, strategy="longest_first")
             self._tok = tokenizer.compile()
         except Exception as e:  # pragma: no cover - depends on host
