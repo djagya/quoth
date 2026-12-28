@@ -37,9 +37,6 @@ HERMES_PROMPTS = (
 INJECTED_DISPLAY_KINDS = ("internal_notification", "hidden", "async_delegation_complete", "process_complete")
 STRIPPABLE_RUNTIME_NOTE_PREFIXES = ("[System note:", "[Note: ")
 _LANGUAGE_SERVER = "[System note: the language server reported"  # what follows this one is Hermes's too
-# How a message begins that Hermes sends by itself, when it lost its mark or never had one.
-_BY_ITSELF = (*HERMES_PROMPTS, _LANGUAGE_SERVER, "[System: ", "[SYSTEM", "[ASYNC ", "[Continuing toward", "[Cron", "[kanban",
-              "[IMPORTANT: Background process", "[IMPORTANT: MCP servers", "[Planning state preserved", "[Your ")
 
 _WS_RE = re.compile(
     r"[ \t\r\f\v\x1e\x1f\x85\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+"
@@ -52,6 +49,12 @@ _NAME = r"(?:[^\[\]\n]|\[[^\[\]\n]{0,240}\]){1,240}"
 SENDER_TAG = (r"\[(?!(?:Goal set|Delivered from|The user|SYSTEM|CONTEXT|OUT-OF-BAND|kanban|browser-control)\b"
               r"|(?:Discussion|IMPORTANT|Note|System(?: note)?):|/|\d{4}-\d|\d\d?:\d|\[[^\[\]\n]*\]\])" + _NAME + r"\]")
 _LEADING_TAG_RE = re.compile(r"^(?:" + SENDER_TAG + r"(?: +|$)|\[" + _NAME + r"\|\d+\]\n)")
+# How a message begins that Hermes sends by itself, when it lost its mark or never had one. Behind its note on a turn that was
+# interrupted, an older Hermes put the owner's next message.
+_BY_ITSELF_RE = re.compile("(?:" + _LEADING_TAG_RE.pattern + ")?(?:" + "|".join(map(re.escape, (
+    *HERMES_PROMPTS, _LANGUAGE_SERVER, "[System: ", "[SYSTEM", "[ASYNC ", "[Continuing toward", "[Cron", "[kanban", "[Heartbeat \u2014",
+    "[Background process", "[IMPORTANT: Background process", "[IMPORTANT: MCP servers", "[Planning state preserved", "[Your active task")))
+    + r"|\[System note: The previous turn was interrupted by [^\]]*\]\s*(?:\Z|The interrupted request was:\n))")
 # How Hermes starts a reply (gateway/inbound_reply_context.py): `[Replying to: "…"]`, or with what it replies to named
 # ("your previous message", a scheduled report). Before the text it can also put where a message sent while it was at work
 # came from, as JSON (gateway/run_busy.py), when it was sent (gateway/message_timestamps.py), and the skills that changed.
@@ -390,18 +393,22 @@ class _Sent:
         same = [r for r in (sent, *self._sent_at(sent.at)) if self.message(r).id == sent.id]
         return [self.row(i) for i in sorted({r.id for r in same} | {i for r in same for i, _, chats in self._holding(r.session, r.uid) if chats})]
 
+    def _joins(self, sent: _Row) -> bool:
+        """Whether the row `sent` holds another message too: it says so, or it is a copy (/branch) of one that does."""
+        return bool(sent.joined) or any(r.joined and r.uid != sent.uid and r.content == sent.content for r in self._sent_at(sent.at))
+
     def owners(self, sent: _Row) -> str | None:
         """The owner's words in the message `sent`, or None when it is not theirs. A row a compaction merged a summary onto can
-        hold the assistant's reply: should the row that was sent be gone, nobody's. So is a copy (/branch) of a joined row."""
-        words = _authored(sent.content, sent.source) if sent.role == "user" and not (sent.injected or sent.joined) else None
+        hold the assistant's reply: should the row that was sent be gone, nobody's."""
+        words = _authored(sent.content, sent.source) if sent.role == "user" and not (sent.injected or self._joins(sent)) else None
         return None if (words is None or _MERGED_DELIMITER in sent.content or _JOINED_RE.search(words)
-                        or any(r.joined and r.content == sent.content for r in self._sent_at(sent.at)) or self._noticed(sent)) else words
+                        or self._noticed(sent)) else words
 
     def hermes(self, sent: _Row) -> bool:
         """Whether Hermes wrote the message `sent` by itself, as far as is known. What came through the chat app (it has an id
         there), a joined row and any form not listed may be the owner's, whether or not their words can be told in it."""
-        return bool(sent.injected) or not (sent.ident or sent.joined) and (self._noticed(sent) or _LEADING_TAG_RE.sub(
-            "", _transport_text(sent.content)).startswith(_BY_ITSELF))
+        return not self._joins(sent) and bool(sent.injected or not sent.ident and (
+            _BY_ITSELF_RE.match(_transport_text(sent.content)) or self._noticed(sent)))
 
     def _noticed(self, sent: _Row) -> bool:
         """Whether `sent` is a notice of Hermes's (or the assistant's text) that lost its mark: a /branch copies it without,

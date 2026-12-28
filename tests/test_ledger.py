@@ -349,6 +349,9 @@ _SENT_ROWS = {
     "a neighbour joined to it": [
         ("A", "user", "a", 20, f"[Ari] {_A}", 0, None), ("A", "user", "b", 21, _REPLIED, 0, None),
         ("A", "user", "s", 30, _SUMMARY, 1, None), ("A", "user", "a", 20, _JOINED, 1, '["b"]')],
+    "a picture without a word joined to it": [
+        ("A", "user", "a", 20, f"[Ari] {_A}", 0, None), ("A", "user", "a", 20, f"[Ari] {_A}", 1, '["p"]'),
+        ("A", "user", "b", 21, _REPLIED, 1, None)],
     "joined, in the chat a compaction split off": [
         ("A", "user", "a", 20, f"[Ari] {_A}", 1, None), ("A", "user", "b", 21, _REPLIED, 1, None),
         ("B", "user", "a", 20, f"{_SUMMARY}\n\n{_JOINED}", 1, '["b"]')],

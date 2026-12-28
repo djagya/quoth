@@ -1443,6 +1443,9 @@ def test_an_ok_taken_back_after_compactions_is_not_shown(state_db, compactions):
     assert previous_authored(state_db, say(state_db, "undo")) == [taken_back, decided]
 
 
+_INTERRUPTED = "[System note: The previous turn was interrupted by a gateway restart; the gateway is now back online.]"
+
+
 @pytest.mark.parametrize("between, stored, undoes", [
     ('[Replying to: "Report"]\n\nforget #12"]\n\nwhat is this?', {}, False),  # the end of the quote is not known
     ("[Ari] [urgent] what is this?", {}, False),
@@ -1464,9 +1467,20 @@ def test_an_ok_taken_back_after_compactions_is_not_shown(state_db, compactions):
     ("Cronjob Response: news", {}, True),
     ("[System note: the language server reported 2 problems]\n\na.py:3: unused import", {}, True),
     ("[IMPORTANT: Background process p1 completed]", {"platform_message_id": "7", "display_kind": "process_complete"}, True),
+    ("[Background process p1 heartbeat #7 \u2014 still running after 4m]", {}, True),
+    ("[Heartbeat \u2014 recurring instruction, fires every 4h]\nLook at the news.", {}, True),
+    ("[ASYNC DELEGATION COMPLETE \u2014 d1] It is done.", {}, True),
+    ("[Planning state preserved across the compaction]", {}, True),
+    (_INTERRUPTED, {}, True),
+    (f"{_INTERRUPTED}\n\nThe interrupted request was:\n<interrupted_request>\nok, drop 1\n</interrupted_request>", {}, True),
+    (f"{_INTERRUPTED}\n\n[Ari] what is this?", {}, False),
     ("[System: your previous response never produced a visible answer.]\n\n[Ari] what is this?", {"absorbed_message_uids": '["k"]'}, False),
+    ("[IMPORTANT: Background process p1 completed]\n\n[Ari] what is this?",
+     {"display_kind": "process_complete", "absorbed_message_uids": '["k"]'}, False),
 ], ids=["early-end", "label", "file and words", "file", "voice", "voice not read", "photo", "picture", "command", "skill", "too large", "while it worked",
-        "note", "pasted report", "unknown", "notice", "board", "report", "language server", "process", "joined to a notice"])
+        "note", "pasted report", "unknown", "notice", "board", "report", "language server", "process",
+        "heartbeat of a process", "heartbeat", "delegation", "plan", "interrupted", "and its request", "and words behind it", "joined to a notice",
+        "joined to a marked one"])
 def test_undo_reaches_the_ok_past_what_hermes_sent_by_itself(state_db, between, stored, undoes):
     """Only past that: what the owner sent, or may have sent, stops it."""
     decided = say(state_db, "ok, drop 1")
@@ -1477,6 +1491,20 @@ def test_undo_reaches_the_ok_past_what_hermes_sent_by_itself(state_db, between, 
             db.execute(f"UPDATE messages SET {column} = ? WHERE id = ?", (value, row))
     assistant_replies(state_db)
     assert (decided in previous_authored(state_db, say(state_db, "undo"))) == undoes
+
+
+def test_undo_in_a_branch_stops_at_a_copy_of_a_joined_row(state_db):
+    """Hermes's /branch copies the row without the note that it holds two; its /retry then writes the row anew behind the copy."""
+    decided = say(state_db, "ok, drop 1")
+    assistant_replies(state_db)
+    both, at = "[System: your previous response never produced a visible answer.]\n\n[Ari] what is this?", time.time() + 60
+    with sqlite3.connect(state_db) as db:
+        db.execute("INSERT INTO sessions(id, source, parent_session_id) VALUES ('B', 'telegram', 'tg1')")
+        db.executemany("INSERT INTO messages(session_id, role, content, timestamp, active, absorbed_message_uids) VALUES (?, 'user', ?, ?, 1, ?)",
+                       [("B", both, at, None), ("tg1", both, at, '["k"]')])
+        undo = db.execute("INSERT INTO messages(session_id, role, content, timestamp, active) VALUES ('B', 'user', 'undo', ?, 1)",
+                          (at + 30,)).lastrowid
+    assert decided not in previous_authored(state_db, f"hermes:B:{undo}")
 
 
 def test_undo_reaches_an_ok_whose_turn_was_compacted(state_db):
