@@ -8,7 +8,7 @@ claims), the compiled core block and the dense vault evidence (bge-m3).
   after the core changes, Hermes's own prompt refresh (``hermes sessions refresh-prompts``)
   makes every running chat rebuild its prompt once, on its next turn. The plugin asks for it right
   after a propose or review reply that changed the core (tool calls and review-card taps), and a
-  background check of the core's digest, at load and every minute, covers changes made elsewhere.
+  background check of the core's digest, when the first chat starts and every minute, covers changes made elsewhere.
   A chat built while the sidecar did not answer is refreshed alone, once it answers
 - ``prefetch``: accepted claims + top vault evidence for the turn (plus the values a claim
   replaced, marked "previously", when the turn asks about the past)
