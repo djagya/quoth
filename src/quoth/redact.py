@@ -41,8 +41,10 @@ _PLACEHOLDER = "[REDACTED:%s]"
 
 
 def redact(text: str) -> tuple[str, int]:
-    """Replace credential-looking fragments. Returns (text, hit_count)."""
-    hits = 0
+    """Replace credential-looking fragments: what the ledger refuses after a label (`_LABELLED`), then any match of
+    the list above. Returns (text, hit_count)."""
+    text = _LABELLED.sub(lambda m: m[0].removesuffix(m["value"]) + _PLACEHOLDER % (
+        "password_pair" if m[1] else "api_key_label") if _is_value(m) else m[0], text)
     for label, pat in _REDACTIONS:
         def _sub(m: re.Match, label: str = label) -> str:
             g = m.groups()
@@ -55,9 +57,8 @@ def redact(text: str) -> tuple[str, int]:
             if label == "uri_credentials":
                 return f"{g[0]}{g[1]}{_PLACEHOLDER % label}"
             return _PLACEHOLDER % label
-        text, n = pat.subn(_sub, text)
-        hits += n
-    return text, hits
+        text = pat.sub(_sub, text)
+    return text, text.count(_PLACEHOLDER.partition("%")[0])
 
 
 # What stands after a label ("password", "passwords", "password's"), which what it is for ("for the router", "for St. Anna",
@@ -68,7 +69,8 @@ _LABELLED = re.compile(r"(?i)(?:\b(password|passwd|pwd|парол[ьи])|(?:api|
                        r"(?:key|token|password|pwd|secret))(?:['\u2019]?s)?\b"
                        r"(?P<use>\s+(?:for|to|of|on|at|от|для|к|на)\s(?:[^\n.,;!?:=]|,[^\n.,;!?:=]{1,60},"
                        r"|\.(?:(?=\S)|(?=\s)(?-i:(?<=\.[A-ZА-ЯЁ]\.)|(?<=\b[A-ZА-ЯЁ]\w\.)))){1,120}?(?=" + _IS + "|" + _GIVES + r"))?"
-                       r"(?:" + _IS + r")?(?P<gives>" + _GIVES + r"\s*|\s+)(?P<value>(?(1)\S{4,}|\S{8,}))")
+                       r"(?:" + _IS + r")?(?P<gives>" + _GIVES + r"\s*|\s+)"
+                       r"(?P<value>[\"\u201c\u201e\u00ab][^\"\u201c\u201d\u00bb\n]{6,200}[\"\u201c\u201d\u00bb]|(?(1)\S{4,}|\S{8,}))")
 # A password in a link, whatever its signs, and a private key's first line.
 _IN_LINK_OR_KEY = re.compile(r"(?i)\b[a-z][a-z0-9+.\-]{1,15}://[^\s/:@]*:[^\s/]+@|-----BEGIN [A-Z ]{0,30}PRIVATE KEY")
 _PLAIN = re.compile(r"[^\w\"'\u201c\u201e\u00ab`]*[^\W\d_]+(?:[-'\u2019/][^\W\d_]+)*\W*")

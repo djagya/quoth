@@ -204,10 +204,10 @@ def _authored_payload(text: str) -> tuple[str, str | None]:
     raw = _ATTACHED_RE.sub("", raw).strip()
     replied_to_voice = "[Any transcript quoted above" in raw
     raw = _FILE_NOTE_RE.sub("", raw).strip()
-    heard, _, answer = _LEADING_TAG_RE.sub("", raw).partition('"\n\n')
-    if replied_to_voice and heard.startswith('"'):
+    untagged = _LEADING_TAG_RE.sub("", raw)
+    if replied_to_voice and untagged.startswith('"'):
         # What was said in the voice note replied to, in quotes, then the owner's words. Nothing in it is escaped either.
-        reply_context, raw = heard[1:], answer
+        reply_context, _, raw = untagged[1:].partition('"\n\n')
         if '"\n\n' in f"{raw}\n\n" or raw.startswith('"'):
             return "", reply_context
 

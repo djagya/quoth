@@ -23,6 +23,17 @@ def test_redact_password_pair():
     assert hits >= 1
 
 
+@pytest.mark.parametrize("text, masked", [
+    ("Your wifi password is sunflower88.", "Your wifi password is [REDACTED:password_pair]"),
+    ("The password for the router is hunter2xyz", "The password for the router is [REDACTED:password_pair]"),
+    ("Пароль от роутера: hunter2x", "Пароль от роутера: [REDACTED:password_pair]"),
+    ("The password is \"correct horse battery\", all small", "The password is [REDACTED:password_pair], all small"),
+    ("password: “correct horse battery”", "password: [REDACTED:password_pair]"),
+    ("Your API key is abcd1234efgh now", "Your API key is [REDACTED:api_key_label] now")])
+def test_what_the_ledger_refuses_after_a_label_is_masked(text, masked):
+    assert redact(text) == (masked, 1) and holds_secret(text)
+
+
 def test_redact_provider_tokens():
     out, _ = redact("sk-proj-abcdefghijklmnop1234567890 and ghp_AbCdEf0123456789AbCdEf0123456789AB")
     assert "sk-proj-" not in out.replace("sk-proj-[REDACTED", "")  # label prefix kept is fine
@@ -37,7 +48,7 @@ def test_redact_iban_and_card():
 
 
 def test_redact_leaves_plain_text_alone():
-    text = "Мы решили использовать SQLite с FTS5 и Python 3.13, встреча в 14:30."
+    text = "Мы решили использовать SQLite с FTS5 и Python 3.13, встреча в 14:30. The password is long."
     out, hits = redact(text)
     assert out == text
     assert hits == 0

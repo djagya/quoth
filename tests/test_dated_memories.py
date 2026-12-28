@@ -1547,7 +1547,7 @@ def test_owner_messages_redacts_credentials_and_a_quote_of_the_redacted_text_is_
 @pytest.mark.parametrize("asked, listed", [
     ("Is Mira your sister?", "Is Mira your sister?"),
     ("Two ways: " + "a" * 1200 + " Which one?", "Two ways: " + "a" * 490 + " […] " + "a" * 489 + " Which one?"),
-    ("The door code is password: hunter2xyz99", "The door code is password: [REDACTED"),
+    ("Your wifi password is hunter2xyz99", "Your wifi password is [REDACTED"),
 ], ids=["whole", "cut in the middle", "redacted"])
 def test_a_reply_is_listed_with_what_it_answers_which_is_never_evidence(app, asked, listed):
     _owner_says(app, 9, "Yes, she is.", wrap=f'[Replying to: "{asked}"]\n\n')

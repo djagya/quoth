@@ -78,7 +78,7 @@ Index rebuild needed: no, from 0.17.0 to 0.20.5 and from 0.22.0. Yes from 0.15.0
 - **`owner_messages` says what a reply answers.** A Telegram reply has `replying_to`, the text Hermes quoted above it (past
   1,000 characters its two ends), so "yes, she is" can be understood. It is never evidence: a quote from it does not verify.
 - **More credentials stay out.** "The password for the router is …", a JWT and a token in a link (`?token=…`) are refused
-  (`credential`) and masked in chat text (the last two).
+  (`credential`) and masked in chat text.
 - The memory-review skill says what to do for "forget #12" when no memory has that id.
 - Recall's header, the plugin's guide and the core header say the same of an `[unreviewed]` memory: your summary of
   the owner's words (the quote was checked, the wording was not).
