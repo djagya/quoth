@@ -5,6 +5,7 @@ import json
 import socket
 import threading
 import time
+from types import SimpleNamespace
 from wsgiref.simple_server import make_server
 
 import jwt
@@ -514,6 +515,29 @@ def test_a_connection_closed_without_a_request_gets_no_reply(live_port):
     with socket.create_connection(("127.0.0.1", live_port), timeout=3) as client:
         client.shutdown(socket.SHUT_WR)
         assert client.recv(1) == b""  # a 400 here would go to a peer that is gone, and log a traceback
+
+
+def test_a_vanished_client_is_closed_quietly(capsys):
+    """While its request is read, and while the busy reply is sent with every slot taken. Any other failure is printed."""
+    def vanished(error):
+        def fails(*_):
+            raise error
+        return SimpleNamespace(settimeout=lambda seconds: None, sendall=fails, shutdown=lambda how: None, close=lambda: None,
+                               makefile=lambda *a: SimpleNamespace(readline=fails, close=lambda: None))
+
+    with BoundedThreadingWSGIServer(("127.0.0.1", 0), QuietHandler) as server:
+        def printed(error):
+            assert server._request_slots.acquire(blocking=False)
+            server.process_request_thread(vanished(error), ("127.0.0.1", 1))  # what a request's thread runs
+            return capsys.readouterr().err
+
+        assert printed(ConnectionResetError()) == printed(TimeoutError()) == ""
+        assert "RuntimeError" in printed(RuntimeError())
+        while server._request_slots.acquire(blocking=False):
+            pass
+        server.get_request = lambda: (vanished(BrokenPipeError()), ("127.0.0.1", 1))
+        server._handle_request_noblock()  # what the accept loop runs
+        assert capsys.readouterr().err == ""
 
 
 def test_an_idle_connection_is_closed(live_port, monkeypatch):

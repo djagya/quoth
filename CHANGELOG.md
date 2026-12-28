@@ -42,6 +42,19 @@ Index rebuild needed: no, from 0.17.0 to 0.20.5 and from 0.22.0. Yes from 0.15.0
   reason and the way out, on an install and on `--activate`. No flag skips it.
 - `deploy/README.md` has an upgrade checklist, and `docs/FRESHNESS.md` says how to keep an old snapshot: the
   nightly run deletes older ones from the staging folder.
+||||||| fe43f25
+### Changed
+
+- **MCP `evidence_bundle` says why it failed.** A refused call ends in its code (`not_found`, `invalid_path`,
+  `invalid_path_prefix`, `invalid_evidence_request`) and a failure on the server's side in `evidence_unavailable`, with the
+  cause in the server's log only. The SDK hid all of these behind "Error executing tool".
+- `quoth mcp --self-check --socket` searches for a new text on every run, so the sidecar has to run its model. It was
+  answered from the cache of query vectors after the first run.
+
+### Fixed
+
+- The memory page's Overview shows the sidecar's state while an Ask is running (it said `busy`).
+- A visitor whose connection breaks off leaves no traceback in the memory page's log.
 
 ## 0.22.0 — an "ok" approves what was shown; dates are computed; five-view memory page; read-only MCP memory tools
 

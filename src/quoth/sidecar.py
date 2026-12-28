@@ -1205,8 +1205,6 @@ class Quoth:
                 raise SidecarError("not_found", 404) from exc
             except RetrievalInputError as exc:
                 raise SidecarError(exc.code) from exc
-            except ValueError as exc:
-                raise SidecarError("invalid_evidence_request") from exc
         except SidecarError as exc:
             exc.extra = shown  # the memories come back with the vault's error
             if shown and not body.get("dry_run"):
