@@ -5,14 +5,17 @@ the `v*` tags.
 
 ## Unreleased
 
-Index rebuild needed: no, from 0.17.0 to 0.20.5 and from 0.22.0.
+Index rebuild needed: no, from 0.17.0 to 0.20.5 and from 0.22.0. Yes from 0.15.0, and
+`--vectors-from` keeps its vectors.
 
 ### Upgrade
 
 - **`--allow-index-contract-rebase` and `--allow-scope-contract-change` are removed (breaking).** A job
   or script that passes one gets a usage error. Neither is needed: see below.
-- **Set `QUOTH_HOME` when you run `install-release.sh`.** It now checks `$QUOTH_HOME/staging/serving.db`
-  before it switches; without an index there it says `index not checked` and goes on.
+- **`install-release.sh` needs `QUOTH_HOME`, as an absolute path, to activate (breaking).** Without it,
+  an install or `--activate` installs and switches nothing and exits 2; `--no-activate` does not need it.
+  It checks `$QUOTH_HOME/staging/serving.db` before it switches: with no file there it says
+  `index not checked` and goes on; a folder or manifest it cannot read stops it.
 - **0.22.0 and earlier refuse an index that this release built or refreshed.** To go back, point the
   serving pointer at a snapshot the older version built.
 - An unfinished `snapshot` or `refresh` of an earlier release cannot be resumed by this one: finish it
@@ -27,7 +30,9 @@ Index rebuild needed: no, from 0.17.0 to 0.20.5 and from 0.22.0.
   (`index_contract`, `embedding_contract`) where it said `code_scope_contract`.
 - **A needed rebuild keeps its vectors.** `quoth snapshot --vectors-from DB` copies the vector of every
   passage whose text is unchanged from an existing snapshot of the same embedding contract and model, and
-  embeds only the rest.
+  embeds only the rest. Indexes of 0.15.0 and later have the same embedding contract.
+- **A note under a built-in exclusion, or a scope `scopes.toml` no longer declares, in an index makes it
+  `incompatible` (exit 4), not `invalid` (exit 5).** Both need a rebuild.
 - **Changed scope rules make a snapshot stale (`scope_rules_changed`), not incompatible.** The next refresh
   labels every note again. The nightly gate is strict for that run.
 
