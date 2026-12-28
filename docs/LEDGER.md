@@ -278,7 +278,7 @@ was sent. A copy without that uid (Hermes's `/branch`, a compaction before late 
 words it begins with (two messages with an id each from the chat platform are two; Hermes's note on a turn a restart cut, under its message's id, is that message). A quote that is only in a neighbour, in replied-to text or in the assistant's reply is not the owner's.
 Nor is anything in a message whose first row already holds another one, or a second reply's header (whose words are whose is
 not known there: Hermes's `/retry` stores such rows anew) or a notice of Hermes's, or in a `/branch` copy whose words hold an empty line
-(Hermes joins two messages with one, and the copy does not say so) when no message outside a branch holds the same words, or in a reply that holds `"]` and an empty line
+(Hermes joins two messages with one, and the copy does not say so) when no message that a `/branch` did not copy holds the same words, or in a reply that holds `"]` and an empty line
 twice, wherever they stand, or ends with `"]`: the end of the quoted text is not known then. (A reply by voice is one, in the wrapper Hermes used until
 the summer of 2026.) Ask the owner to say it again. A joined message sent again with `/retry` is a new one, all of it the owner's: nothing in it tells.
 Hermes also writes user rows of its own and marks most of them (`display_kind`). A copy that lost the mark (`/branch`) is

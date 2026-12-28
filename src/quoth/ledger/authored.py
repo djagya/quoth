@@ -388,8 +388,10 @@ class _Sent:
         words = _authored(sent.content, sent.source) if sent.role == "user" and not (sent.injected or sent.joined) else None
         if words is None or _MERGED_DELIMITER in sent.content or _JOINED_RE.search(words) or self._noticed(sent):
             return None
-        return words if not (sent.branched and "\n\n" in words) or any(
-            self.owners(r) == words for r in self._sent_at(sent.at) if not (self._first(r.session, r.uid) or r).branched) else None
+        if not (sent.branched and "\n\n" in words):
+            return words
+        firsts = (self._first(r.session, r.uid) or r for r in self._sent_at(sent.at))
+        return words if any(not r.branched and self.owners(r) == words for r in firsts) else None
 
     def _noticed(self, sent: _Row) -> bool:
         """Whether `sent` is a notice of Hermes's (or the assistant's text) that lost its mark: a /branch copies it without,
