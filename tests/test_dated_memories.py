@@ -5,6 +5,7 @@ Synthetic data only; every ledger call takes a fixed `now`."""
 from __future__ import annotations
 
 import hashlib
+import itertools
 import json
 from pathlib import Path
 import re
@@ -855,9 +856,9 @@ def _undone_reject(conn):
 
 
 def _expired(conn):
-    _fact(conn, BRASK, "2026-12-09", loc=SAME, auto=False)
+    cid = _fact(conn, BRASK, "2026-12-09", loc=SAME, auto=False)["claim"]["id"]
     _fact(conn, "Lives in Ostrava.", "2026-12-10", loc="hermes:tg1:3", auto=False)  # latest wins: Brask expires
-    return BRASK, None
+    return BRASK, cid
 
 
 # How the claim with these words left (or stayed in) memory, and what an auto proposal of its
@@ -873,7 +874,7 @@ ROUTES = {
     "live edit": (lambda c: _edited(c, True), ("noop", "wait", "wait")),  # case B
     "undo of an edit": (lambda c: _edited(c, True, undo=True), ("wait", "wait", "wait")),
     "undo of a reject": (_undone_reject, ("noop", "noop", "noop")),
-    "expiry by latest-wins": (_expired, ("wait", "wait", "wait")),
+    "expiry by latest-wins": (_expired, ("noop", "wait", "wait")),  # the same proposal again: the newer card waits
 }
 
 
@@ -1981,6 +1982,12 @@ def _rows(conn):
     return [dict(r) for r in conn.execute("SELECT * FROM claims ORDER BY id")]
 
 
+def _noted(conn, city, quote, n, loc="People/Me.md"):
+    """A line of a note, which has no date."""
+    return core.propose(conn, text=f"Lives in {city}.", kind="identity", origin="owner_note", proposer="job", evidence_quote=quote,
+                        evidence_locator=loc, verifier=lambda loc, q: True, subject_key="city", now=T[n])
+
+
 def _shown(conn, cid):
     return core.timeline(conn)[cid][:2]
 
@@ -2164,9 +2171,350 @@ def test_words_the_owner_dropped_never_restate_a_date(conn):
 def test_a_restatement_counts_as_a_re_proposal_in_health(conn):
     _quendorf_since_september(conn)
     _fact(conn, "Lives in Quendorf.", "2026-05-01")
-    _fact(conn, "Lives in Brask.", "2026-03-01")  # Brask is a past value: no match, a pending claim (has_history)
+    _fact(conn, "Lives in Brask.", "2026-03-01")  # a past value, from the message that said it first
     _fact(conn, "Lives in Quendorf.", "2026-10-01")
-    assert core.health(conn, now=NOW)["last_7d"]["re_proposed"] == 2
+    assert core.health(conn, now=NOW)["last_7d"]["re_proposed"] == 3
+
+
+# ------------------------------------------------------------------ a past value said again
+
+PAGES = [("Lives in Brask.", "2026-03-01"), ("Lives in Brask.", "2026-01-01"), ("Lives in Brask.", "2026-04-01"),
+         ("Lives in Quendorf.", "2026-06-01")]
+
+
+@pytest.mark.parametrize("first", list(itertools.permutations(range(4))), ids=lambda order: "".join(map(str, order)))
+def test_a_second_backfill_over_the_same_pages_stores_nothing_and_changes_no_date(conn, first):
+    said = {n: _fact(conn, *PAGES[n], loc="page:" + PAGES[n][1])["claim"]["id"] for n in first}
+    assert len(set(said.values())) == 2 or first != tuple(range(4))  # in date order, the pages say two values
+    rows, shown = _rows(conn), core.timeline(conn)
+    for second in itertools.permutations(range(4)):
+        for n in second:
+            assert _fact(conn, *PAGES[n], loc="page:" + PAGES[n][1])["decision"] == "noop_duplicate"
+    assert _rows(conn) == rows and core.timeline(conn) == shown
+
+
+def _wrongly_in_quendorf(conn):
+    """Brask since March, then Quendorf since June, both added at once. Returns their ids."""
+    return [_fact(conn, f"Lives in {city}.", day)["claim"]["id"] for city, day in
+            (("Brask", "2026-03-01"), ("Quendorf", "2026-06-01"))]
+
+
+@pytest.mark.parametrize("day", ["2026-01-01", "2026-04-01", "2026-08-01"])
+@pytest.mark.parametrize("source", ["hermes:tg1:no", "hermes:tg1:Lives in Brask."])  # a new message, or the first one
+def test_a_correction_back_to_a_past_value_reaches_the_owner(conn, day, source):
+    _brask, quendorf = _wrongly_in_quendorf(conn)
+    back = _fact(conn, "Lives in Brask.", day, loc=source, supersedes=quendorf, auto=False)["claim"]
+    assert back["review_status"] == "pending"
+    core.accept(conn, back["id"], now=NOW)
+    assert [c["text"] for c in core.accepted_current(conn)] == ["Lives in Brask."]
+
+
+def test_a_return_to_a_past_value_is_stored(conn):
+    brask, quendorf = _wrongly_in_quendorf(conn)
+    back = _fact(conn, "Lives in Brask.", "2026-08-01", loc="hermes:tg1:back", quote="moved back to Brask")
+    assert back["auto_accepted"] and back["claim"]["current"]
+    assert [p["id"] for p in core.history(conn, [back["claim"]["id"]])[back["claim"]["id"]]] == [quendorf, brask]
+
+
+def test_a_page_that_repeated_a_value_is_news_once_another_value_started_in_between(conn):
+    brask = _fact(conn, "Lives in Brask.", "2026-03-01")["claim"]["id"]
+    assert _fact(conn, "Lives in Brask.", "2026-07-01", loc="page:july")["claim"]["id"] == brask
+    quendorf = _fact(conn, "Lives in Quendorf.", "2026-06-01")["claim"]["id"]
+    again = _fact(conn, "Lives in Brask.", "2026-07-01", loc="page:july")["claim"]
+    assert again["id"] not in (brask, quendorf) and again["current"]
+
+
+def test_an_earlier_stretch_before_a_correction_dated_back_is_stored(conn):
+    brask = _fact(conn, "Lives in Brask.", "2026-03-01")["claim"]["id"]
+    quendorf = _fact(conn, "Lives in Quendorf.", "2026-02-01", auto=False, supersedes=brask)["claim"]["id"]
+    core.accept(conn, quendorf, now=NOW)
+    earlier = _fact(conn, "Lives in Brask.", "2026-01-01", loc="page:january")["claim"]["id"]
+    assert earlier not in (brask, quendorf) and _shown(conn, earlier) == (D[1], D[2])
+
+
+def test_a_page_of_the_day_the_next_value_starts_waits_for_the_owner(conn):
+    _fact(conn, "Lives in Brask.", "2026-03-01")
+    _fact(conn, "Lives in Quendorf.", "2026-06-10T10:00")
+    out = _fact(conn, "Lives in Brask.", "2026-06-10", loc="page:june")
+    assert out["claim"]["review_status"] == "pending" and out["auto_refused"] == "same_date"
+
+
+def test_a_page_of_the_day_a_past_value_ended_is_stored_once(conn):
+    """Which value held that day is not in the dates: it is answered as any value of its date, then known."""
+    pages = [("Brask", "2026-03-01"), ("Brask", "2026-06-10"), ("Quendorf", "2026-06-10T10:00"), ("Ostrava", "2026-08-01")]
+    stored = []
+    for _run in range(3):
+        for city, day in pages:
+            _fact(conn, f"Lives in {city}.", day, loc=f"page:{day}")
+        stored.append(len(_rows(conn)))
+    assert stored == [3, 4, 4] and _accepted_now(conn) == ["Lives in Ostrava."]
+
+
+def test_a_backfill_of_five_cities_settles_after_one_run(conn):
+    """Only the pages of a day one ended add a claim, once; the one of the current value's day waits."""
+    cities = ["Brask", "Quendorf", "Ostrava", "Ember", "Fennel"]
+    pages = [(city, f"2026-0{month}-01") for city, month in zip(cities, range(2, 7))]
+    pages += [(city, f"2026-0{month}-01") for city, month in zip(cities, range(3, 7))]  # what the page says of the city left
+    counts = []
+    for _run in range(3):
+        for n, (city, day) in enumerate(pages):
+            _fact(conn, f"Lives in {city}.", f"{day}T0{n // 5}:00:00.000Z" if n < 5 else day, loc=f"page:{n}")
+        counts.append([sum(r["review_status"] == status for r in _rows(conn)) for status in ("accepted", "pending", "expired")])
+    assert counts == [[8, 1, 0]] * 3 and _accepted_now(conn) == ["Lives in Fennel."]
+
+
+@pytest.mark.parametrize("then", ["forgets", "rewords", "drops", "leaves"])
+def test_a_value_a_note_changes_every_day_leaves_one_card(conn, then):
+    """The newest day's, whatever the owner did with the first, and the note read again stores nothing."""
+    def noted(day, auto=True):
+        return core.propose(conn, text=f"Weighs {80 + day} kilos.", kind="identity", origin="owner_note", proposer="job",
+                            evidence_quote=f"the scale said {80 + day} today", evidence_locator="Health/Weight.md", auto=auto,
+                            verifier=lambda loc, q: True, subject_key="weight", valid_from=f"2026-06-0{day}", now=NOW)
+
+    first = noted(1)["claim"]["id"]
+    if then == "forgets":
+        core.forget(conn, first, "wrong", now=NOW)
+    elif then == "rewords":
+        core.edit(conn, first, text="Weighs about 81 kilos.", now=NOW)
+    elif then == "drops":
+        core.reject(conn, first, now=NOW)
+    for run in range(3):
+        for day in range(2, 9):
+            assert (noted(day, auto=then != "leaves")["decision"] == "noop_duplicate") == (run > 0)
+        assert [r["text"] for r in _rows(conn) if r["review_status"] == "pending"] == ["Weighs 88 kilos."]
+
+
+def test_the_newest_page_of_a_value_that_comes_back_is_the_card_that_waits(conn):
+    """A note with a history says Brask, Quendorf, Brask: approving what waits must not leave Quendorf current."""
+    _fact(conn, "Lives in Brask.", "2026-03-01", loc="Home.md")
+    _fact(conn, "Lives in Quendorf.", "2026-05-01", loc="Home.md")
+    core.reject(conn, _fact(conn, "Has a cat.", "2026-05-02", loc="Home.md", key="pet")["claim"]["id"], now=NOW)
+    _fact(conn, "Lives in Ostrava.", "2026-06-01")
+    for _run in range(2):
+        for city, day in (("Brask", "2026-08-01"), ("Quendorf", "2026-09-01"), ("Brask", "2026-10-01")):
+            _fact(conn, f"Lives in {city}.", day, loc="Home.md")
+        [card] = [r for r in _rows(conn) if r["review_status"] == "pending"]
+        assert (card["text"], card["valid_from"][:10]) == ("Lives in Brask.", "2026-10-01")
+    core.accept(conn, card["id"], now=NOW)
+    assert _accepted_now(conn) == ["Lives in Brask."]
+
+
+@pytest.mark.parametrize("correct", [True, False])
+def test_two_pages_of_one_day_do_not_end_each_other_run_after_run(conn, correct):
+    """Nor do two corrections of one memory: the last one said waits."""
+    ember = _fact(conn, "Lives in Ember.", "2026-03-01")["claim"]["id"]
+    for _run in range(3):
+        for city in ("Brask", "Quendorf"):
+            _fact(conn, f"Lives in {city}.", "2026-06-01", loc=f"page:{city}", auto=False, supersedes=ember if correct else None)
+        assert [r["text"] for r in _rows(conn) if r["review_status"] == "pending"] == ["Lives in Quendorf."]
+        assert len(_rows(conn)) == 3
+
+
+def test_pages_read_again_after_an_approval_bring_back_the_cards_it_ended(conn):
+    """The newest page waits alone, so each approval leaves the next one to review until memory holds them all."""
+    pages = [("Brask", "2026-03-01"), ("Quendorf", "2026-06-01"), ("Ostrava", "2026-08-01")]
+    for waits in ("Ostrava", "Quendorf", "Brask"):
+        for city, day in pages:
+            _fact(conn, f"Lives in {city}.", day, auto=False)
+        [card] = [r for r in _rows(conn) if r["review_status"] == "pending"]
+        assert card["text"] == f"Lives in {waits}."
+        core.accept(conn, card["id"], now=NOW)
+    assert {_fact(conn, f"Lives in {city}.", day, auto=False)["decision"] for city, day in pages} == {"noop_duplicate"}
+    held = {r["text"]: _shown(conn, r["id"]) for r in _rows(conn) if r["review_status"] == "accepted"}
+    assert held == {"Lives in Brask.": (D[3], D[6]), "Lives in Quendorf.": (D[6], D[8]), "Lives in Ostrava.": (D[8], None)}
+
+
+def test_a_card_that_a_value_added_at_once_ended_comes_back_from_its_page(conn):
+    """The page waits, as one of its facts was dropped; a chat message then says a newer value."""
+    core.reject(conn, _fact(conn, "Has a cat.", "2026-03-01", loc="Home.md", key="pet")["claim"]["id"], now=NOW)
+    page = {"text": "Lives in Brask.", "valid_from": "2026-03-01", "loc": "Home.md"}
+    card = _fact(conn, **page)["claim"]
+    assert _fact(conn, "Lives in Quendorf.", "2026-06-01")["auto_accepted"]
+    assert core.get(conn, card["id"])["review_status"] == "expired"
+    again = _fact(conn, **page)["claim"]
+    assert again["id"] != card["id"] and again["review_status"] == "pending"
+    assert _fact(conn, **page)["claim"]["id"] == again["id"]
+
+
+@pytest.mark.parametrize("said, news", [
+    ("2026-06-10", False), ("2026-06-10T15:00", False), ("2026-06-01", True), ("2026-07-15", True), ("2026-08-02", True),
+])
+def test_a_card_a_newer_one_ended_repeats_for_its_own_day(conn, said, news):
+    _fact(conn, "Lives in Brask.", "2026-06-10", auto=False)
+    _fact(conn, "Lives in Quendorf.", "2026-08-01", auto=False)
+    out = _fact(conn, "Lives in Brask.", said, auto=False)
+    assert (out["decision"] != "noop_duplicate") == news
+
+
+def test_a_page_is_answered_with_the_live_memory_of_its_words_not_an_ended_one(conn):
+    ended = _fact(conn, "Lives in Brask.", "2026-06-10", auto=False)["claim"]["id"]
+    _fact(conn, "Lives in Quendorf.", "2026-08-01", auto=False)
+    live = _fact(conn, "Lives in Brask.", "2026-10-01", loc="page:october", auto=False)["claim"]["id"]
+    out = _fact(conn, "Lives in Brask.", "2026-06-10", auto=False)
+    assert out["decision"] == "noop_duplicate" and out["claim"]["id"] == live != ended
+
+
+def test_an_earlier_date_for_a_current_value_is_kept_though_a_past_value_has_its_words(conn):
+    """Brask, Quendorf, then Brask again, said without the subject: "since April" is about the one that holds."""
+    _fact(conn, "Lives in Brask.", "2026-03-01")
+    _fact(conn, "Lives in Quendorf.", "2026-06-10")
+    back = _fact(conn, "Lives in Brask.", "2026-08-01", key=None)["claim"]["id"]
+    out = _fact(conn, "Lives in Brask.", "2026-04-01", key=None)
+    assert (out["decision"], out["claim"]["id"], out.get("restated")) == ("noop_duplicate", back, "2026-04-01T00:00:00.000Z")
+
+
+@pytest.mark.parametrize("said", ["2026-06-10", "2026-07-15"])
+def test_another_source_of_a_card_that_a_newer_one_ended_waits_for_the_owner(conn, said):
+    """Nobody decided on the card (the assistant's guess, say): the owner's own words for it are never dropped."""
+    core.propose(conn, text="Lives in Brask.", kind="identity", origin="assistant_proposal", proposer="assistant",
+                 subject_key="city", valid_from="2026-06-10", now=NOW)
+    assert _fact(conn, "Lives in Quendorf.", "2026-08-01")["auto_accepted"]
+    for _run in range(2):
+        _fact(conn, "Lives in Brask.", said, loc="hermes:tg1:june")
+        [card] = [r for r in _rows(conn) if r["review_status"] == "pending"]
+        assert (card["text"], card["valid_from"][:10]) == ("Lives in Brask.", said)
+    core.accept(conn, card["id"], now=NOW)
+    assert _accepted_now(conn) == ["Lives in Quendorf."]
+
+
+@pytest.mark.parametrize("what", ["another source", "a correction"])
+def test_while_the_newer_card_waits_only_the_same_proposal_repeats_the_one_it_ended(conn, what):
+    ember = _fact(conn, "Lives in Ember.", "2026-03-01")["claim"]["id"]
+    ended = _fact(conn, "Lives in Brask.", "2026-06-10", auto=False)["claim"]["id"]
+    _fact(conn, "Lives in Quendorf.", "2026-08-01", auto=False)
+    again = _fact(conn, "Lives in Brask.", "2026-06-10", auto=False,
+                  **({"loc": "page:june"} if what == "another source" else {"supersedes": ember}))["claim"]
+    assert again["id"] != ended and again["review_status"] == "pending"
+
+
+def test_a_return_between_a_card_and_the_one_that_ended_it_is_news_once_another_value_started(conn):
+    _fact(conn, "Lives in Brask.", "2026-06-10", auto=False)
+    _fact(conn, "Lives in Ostrava.", "2026-08-01", auto=False)
+    _fact(conn, "Lives in Quendorf.", "2026-06-20", auto=False, accept=True)
+    for _run in range(2):
+        back = _fact(conn, "Lives in Brask.", "2026-07-15", loc="page:july", auto=False)["claim"]
+        assert (back["review_status"], back["valid_from"][:10]) == ("pending", "2026-07-15")
+
+
+def test_a_page_that_lost_to_a_newer_one_waits_again_once_that_one_is_dropped(conn):
+    def read(*pages):
+        for city, day in pages:
+            _fact(conn, f"Lives in {city}.", day, loc=f"page:{city}", auto=False)
+        return [r["text"] for r in _rows(conn) if r["review_status"] == "pending"]
+
+    pages = ("Brask", "2026-06-01"), ("Quendorf", "2026-07-01"), ("Ostrava", "2026-08-01")
+    assert read(*pages) == read(*pages) == ["Lives in Ostrava."] and len(_rows(conn)) == 3
+    core.reject(conn, _rows(conn)[-1]["id"], now=NOW)
+    assert read(*pages[:2]) == ["Lives in Quendorf."]
+
+
+def test_a_page_of_the_day_a_past_value_ended_does_not_swallow_a_later_return(conn):
+    for city, day in (("Brask", "2026-03-01"), ("Quendorf", "2026-06-10"), ("Ostrava", "2026-08-01")):
+        _fact(conn, f"Lives in {city}.", day)
+    _fact(conn, "Lives in Brask.", "2026-06-10", loc="page:june")
+    back = _fact(conn, "Lives in Brask.", "2026-10-01T09:00", loc="hermes:tg1:back", quote="moved back to Brask")
+    assert back["auto_accepted"] and _accepted_now(conn) == ["Lives in Brask."]
+
+
+def test_a_later_page_repeats_a_correction_that_waits(conn):
+    """The owner's "ok" then dates Ostrava from March: a second value of August beside the card would have taken that."""
+    quendorf = _fact(conn, "Lives in Quendorf.", "2026-06-01")["claim"]["id"]
+    card = _fact(conn, "Lives in Ostrava.", "2026-03-01", supersedes=quendorf)["claim"]
+    assert card["review_status"] == "pending"
+    assert _fact(conn, "Lives in Ostrava.", "2026-08-01", loc="page:august")["claim"]["id"] == card["id"]
+    core.accept(conn, card["id"], now=NOW)
+    assert _shown(conn, card["id"]) == (D[3], None)
+
+
+def test_a_later_page_repeats_a_rewording_that_waits(conn):
+    page = {"valid_from": "2026-07-01", "loc": "page:july", "quote": "home is Brask these days"}
+    _fact(conn, "Lives in Brask.", **page)
+    card = _fact(conn, "Home is Brask.", **page)["claim"]
+    assert card["review_status"] == "pending"
+    assert _fact(conn, "Home is Brask.", "2026-09-01", loc="page:september")["claim"]["id"] == card["id"]
+    assert core.get(conn, card["id"])["review_status"] == "pending"
+
+
+@pytest.mark.parametrize("said", ["filed under Brask by the owner", "corrected to Brask that day"])
+def test_a_value_that_lost_only_its_own_day_is_said_again_at_once(conn, said):
+    """Not so when the correction is dated before the value (test_old_words_of_a_value_the_owner_changed_wait_once)."""
+    if "filed" in said:
+        _fact(conn, "Lives in Brask.", "2026-06-10", loc="page:1")
+        _fact(conn, "Lives in Quendorf.", "2026-06-10", loc="page:1", auto=False, accept=True)
+    else:
+        quendorf = _fact(conn, "Lives in Quendorf.", "2026-06-10", loc="page:1")["claim"]["id"]
+        _fact(conn, "Lives in Brask.", "2026-06-10", loc="page:2", supersedes=quendorf)
+    assert _accepted_now(conn) == ["Lives in Brask."]
+    out = _fact(conn, "Lives in Quendorf.", "2026-06-20", loc="page:3")
+    assert out["auto_accepted"] and _accepted_now(conn) == ["Lives in Quendorf."]
+
+
+@pytest.mark.parametrize("at", ["2026-06-10", "2026-06-10T15:00:00Z"])
+def test_a_correction_of_the_day_the_value_changed_holds_at_once(conn, at):
+    _fact(conn, "Lives in Brask.", "2026-03-01")
+    note = _fact(conn, "Lives in Quendorf.", "2026-06-10", loc="page:1")["claim"]["id"]
+    out = _fact(conn, "Lives in Brask.", at, loc="page:2", supersedes=note)  # "no, I still live in Brask"
+    assert out["auto_accepted"] and _accepted_now(conn) == ["Lives in Brask."]
+
+
+def test_pages_out_of_order_keep_each_stretch(conn):
+    pages = [("Ostrava", 6), ("Brask", 8), ("Quendorf", 10), ("Ostrava", 2), ("Brask", 4)]
+    ids = {month: _fact(conn, f"Lives in {city}.", D[month][:10], loc=f"page:{month}")["claim"]["id"] for city, month in pages}
+    assert [_shown(conn, ids[m]) for m in (2, 4, 6, 8, 10)] == \
+        [(D[2], D[4]), (D[4], D[6]), (D[6], D[8]), (D[8], D[10]), (D[10], None)]
+
+
+@pytest.mark.parametrize("approved", [True, False], ids=["approved each time", "all still waiting"])
+@pytest.mark.parametrize("said", [["Daily.md"], ["People/Me.md"], ["Daily.md", "People/Me.md"]],
+                         ids=["the note is read twice", "it changed and changed back", "it followed another note and changed back"])
+def test_a_note_without_a_date_that_says_a_past_value_waits_for_the_owner(conn, said, approved):
+    """Nothing tells a note read twice from one that changed back: one card, however often it is read."""
+    for n, (city, loc) in enumerate([("Brask", "People/Me.md"), *(("Quendorf", loc) for loc in said)]):
+        card = _noted(conn, city, f"home is in {city} now", 2 * n + 1, loc=loc)["claim"]
+        if approved and card["review_status"] == "pending":
+            core.accept(conn, card["id"], now=T[2 * n + 2])
+    back = [_noted(conn, "Brask", "home is in Brask now", 7)["claim"] for _run in range(3)]
+    assert len({c["id"] for c in back}) == 1 and back[0]["id"] > card["id"] and back[0]["review_status"] == "pending"
+    assert [r["text"] for r in _rows(conn) if r["review_status"] == "pending"] == ["Lives in Brask."]
+
+
+def test_notes_without_a_date_keep_one_card_each(conn):
+    """Three notes say past values, and are read every night: a decision on one's card adds no second card of another."""
+    cities = "Brask", "Quendorf", "Ember"
+    for month, city in enumerate(cities, 1):
+        core.accept(conn, _noted(conn, city, f"home is in {city} now", month, loc=city)["claim"]["id"], now=T[month])
+    _fact(conn, "Lives in Ostrava.", T[4], now=T[4])
+    for night in range(5, 12):
+        for city in cities:
+            _noted(conn, city, f"home is in {city} now", night, loc=city)
+        waiting = {r["id"]: r["text"] for r in _rows(conn) if r["review_status"] == "pending"}
+        assert list(waiting.values()).count("Lives in Brask.") == 1
+        if others := [i for i, text in waiting.items() if text != "Lives in Brask."]:
+            core.accept(conn, others[0], now=T[night])
+
+
+@pytest.mark.parametrize("since", [False, True], ids=["still so", "then Ostrava"])
+@pytest.mark.parametrize("changed", ["reworded", "corrected", "reworded, then corrected"])
+def test_old_words_of_a_value_the_owner_changed_wait_once(conn, changed, since):
+    """The pages that repeated Brask, after the owner reworded it, or said Quendorf held from an earlier date, or both (and
+    Ostrava came later): memory says something else for those days, so the words are news, and one claim is all a re-run
+    leaves: the owner reviews it, unless it is only history (dated before the current value)."""
+    brask = _fact(conn, "Lives in Brask.", "2026-03-01")["claim"]["id"]
+    pages = [(D[month][:10], f"page:{month}") for month in (4, 5)]
+    for day, loc in pages:
+        assert _fact(conn, "Lives in Brask.", day, loc=loc)["claim"]["id"] == brask
+    current = brask
+    if "reworded" in changed:
+        current = core.edit(conn, brask, text="Lives in Brask, by the river.", now=NOW)["id"]
+    if "corrected" in changed:
+        current = _fact(conn, "Lives in Quendorf.", "2026-02-01", auto=False, supersedes=current)["claim"]["id"]
+        core.accept(conn, current, now=NOW)
+    if since:
+        current = _fact(conn, "Lives in Ostrava.", "2026-08-01", auto=False, accept=True)["claim"]["id"]
+    card = {_fact(conn, "Lives in Brask.", day, loc=loc)["claim"]["id"] for _ in range(2) for day, loc in pages}
+    history = changed == "corrected" and since
+    assert len(card) == 1 and core.get(conn, *card)["review_status"] == ("accepted" if history else "pending")
+    assert [c["id"] for c in core.accepted_current(conn)] == [current]
 
 
 # ------------------------------------------------------------------ since, or said on
