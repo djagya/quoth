@@ -181,14 +181,13 @@ class Walk:
                            verifier=(lambda l, q: True) if verified else None, subject_key=key, valid_from=day,
                            supersedes=sup, auto=verified and rnd.random() < 0.8, now=now)
         after = _rows(self.conn)
-        words, by_id = normalize(text), {r["id"]: r for r in rows}
-        assert repeat == (out["decision"] == "noop_duplicate"), \
+        words = normalize(text)
+        assert bool(repeat) == (out["decision"] == "noop_duplicate"), \
             ("a repeat was stored, or news was not", repeat, text, loc, at, out)
         if out["decision"] == "noop_duplicate":
             assert _stored(self.conn) == stored, "a no-op changed or stored a claim"  # a restatement too: no date moves
             target = out["claim"]["id"]
-            assert _live(rows, by_id[target]) or by_id[target]["evidence_locator"] == loc and self.outlived(by_id, target), \
-                ("already known, but neither in memory nor in review", target)
+            assert target in repeat, ("already known, but as another claim than the one that says it", target, repeat)
             history = [r for r in rows if (normalize(r["text"]) == words or r["evidence_locator"] == loc
                                            or verified and r["evidence_quote"] == quote)
                        and not _live(rows, r)]  # what an auto-add may not have: neither may a restatement
@@ -534,21 +533,21 @@ class Walk:
         self.over |= {(value, m) if above else (m, value) for m in mate_roots}
 
     def repeats(self, rows, text, loc, day, at, sup):
-        """Whether these words, said by `loc` as true on `day` (None: undated), repeat what the ledger holds: a current claim
-        or, dated, a live value of that day, this source's card of that day which a newer one ended, or (unless they
+        """The claims these words, said by `loc` as true on `day` (None: undated), may repeat: the current ones and, dated, the
+        live values of that day. Only without one: this source's card of that day which a newer one ended, or (unless they
         name a claim to correct, `sup`) the latest words of a past value memory shows for that day, not the day it ended."""
-        by_id = {r["id"]: r for r in rows}
+        by_id, live, known = {r["id"]: r for r in rows}, set(), set()
         for r in (r for r in rows if normalize(r["text"]) == normalize(text)):
             last = by_id[self.last(by_id, r["id"])]
             if _live(rows, last):
                 if _cur(r) or day and _on(self.date[last["id"]]) == _on(at):
-                    return True
-                if day and sup is None and last is r and _on(r["since"]) <= _on(at) < _on(r["valid_to"]):
-                    return True  # `check_spans` judges the dates shown
+                    live.add(last["id"])
+                elif day and sup is None and last is r and _on(r["since"]) <= _on(at) < _on(r["valid_to"]):
+                    known.add(r["id"])  # `check_spans` judges the dates shown
             elif day and r["evidence_locator"] == loc and self.sup[r["id"]] == sup and self.outlived(by_id, r["id"]) \
                     and _on(self.date[r["id"]]) == _on(at):
-                return True
-        return False
+                known.add(r["id"])
+        return live or known
 
     def outlived(self, by_id, cid):
         """Whether `cid` was a card a newer one ended (`check_expired`), and that one, or the one it lost to itself, still

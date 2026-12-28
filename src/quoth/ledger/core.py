@@ -590,7 +590,7 @@ def _identity(by_id, key, quote, sources, valid_from, subject_key, supersedes) -
         return (last and last is not c and last["review_status"] == "pending"
                 and c["evidence_locator"] in sources and c["supersedes"] == supersedes)
 
-    day, removed, overlap, same = _day(valid_from), False, False, None
+    day, removed, overlap, same, known = _day(valid_from), False, False, None, None
     for match in by_id.values():
         same_words, same_quote = normalize(match["text"]) == key, quotes_overlap(quote, match["evidence_quote"])
         if not (same_words or same_quote or match["evidence_locator"] in sources):
@@ -599,14 +599,16 @@ def _identity(by_id, key, quote, sources, valid_from, subject_key, supersedes) -
         while (edit := by_id.get(row["superseded_by"])) and edit["supersedes"] == row["id"] \
                 and edit["proposer"] == "review_edit" and edit["review_status"] == "accepted":
             row = edit  # the owner's edit words the same value anew
-        if same is None and same_words and (live(row) or lost(match)) and (
-                match["current"] or day and _day(row["valid_from"]) == day
+        if same_words and live(row) and (match["current"] or day and _day(row["valid_from"]) == day):
+            same = same or row
+        elif same_words and day and (
                 # memory shows these very words for that day: a past value, before the day it ended
-                or row is match and supersedes is None and _day(match["since"]) <= day < _day(match["valid_to"])):
-            same = row
+                live(row) and row is match and supersedes is None and _day(match["since"]) <= day < _day(match["valid_to"])
+                or lost(match) and _day(match["valid_from"]) == day):
+            known = known or match
         removed = removed or row is not match or not live(match)  # anything but a live value
         overlap = overlap or same_quote
-    if same is not None:
+    if same := same or known:
         return same, "has_history" if removed else None
     if removed or overlap:
         return None, "has_history" if removed else "same_quote"  # the owner decides, or tells which

@@ -2346,6 +2346,23 @@ def test_a_card_a_newer_one_ended_repeats_for_its_own_day(conn, said, news):
     assert (out["decision"] != "noop_duplicate") == news
 
 
+def test_a_page_is_answered_with_the_live_memory_of_its_words_not_an_ended_one(conn):
+    ended = _fact(conn, "Lives in Brask.", "2026-06-10", auto=False)["claim"]["id"]
+    _fact(conn, "Lives in Quendorf.", "2026-08-01", auto=False)
+    live = _fact(conn, "Lives in Brask.", "2026-10-01", loc="page:october", auto=False)["claim"]["id"]
+    out = _fact(conn, "Lives in Brask.", "2026-06-10", auto=False)
+    assert out["decision"] == "noop_duplicate" and out["claim"]["id"] == live != ended
+
+
+def test_an_earlier_date_for_a_current_value_is_kept_though_a_past_value_has_its_words(conn):
+    """Brask, Quendorf, then Brask again, said without the subject: "since April" is about the one that holds."""
+    _fact(conn, "Lives in Brask.", "2026-03-01")
+    _fact(conn, "Lives in Quendorf.", "2026-06-10")
+    back = _fact(conn, "Lives in Brask.", "2026-08-01", key=None)["claim"]["id"]
+    out = _fact(conn, "Lives in Brask.", "2026-04-01", key=None)
+    assert (out["decision"], out["claim"]["id"], out.get("restated")) == ("noop_duplicate", back, "2026-04-01T00:00:00.000Z")
+
+
 @pytest.mark.parametrize("said", ["2026-06-10", "2026-07-15"])
 def test_another_source_of_a_card_that_a_newer_one_ended_waits_for_the_owner(conn, said):
     """Nobody decided on the card (the assistant's guess, say): the owner's own words for it are never dropped."""
