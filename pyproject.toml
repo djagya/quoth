@@ -8,7 +8,7 @@ license-files = ["LICENSE"]
 dependencies = ["mcp>=2.4.0,<3", "numpy>=2.5.5", "pyjwt[crypto]>=2.15.1"]
 
 [project.optional-dependencies]
-dense = ["onnxruntime>=1.32.0", "tokenizers>=0.20"]
+dense = ["onnxruntime>=1.32.0", "tokenizers>=1.0.0"]
 
 [project.scripts]
 quoth = "quoth.cli:main"
