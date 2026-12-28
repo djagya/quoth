@@ -391,7 +391,9 @@ class _Sent:
         if row.id not in self._messages:
             first = self._first(row.session, row.uid) or row
             twin = next((r for r in self._sent_at(first.at) if r.id < first.id and _repeats(first, r)), None)
-            self._messages[row.id] = self.message(twin) if twin else first
+            sent = self.message(twin) if twin else first
+            # With more in it than a notice of Hermes's, a copy holds a message of the owner's too (/branch joins neighbours).
+            self._messages[row.id] = first if sent.kind in BY_ITSELF_KINDS and sent.content != first.content else sent
         return self._messages[row.id]
 
     def copies(self, sent: _Row) -> list[_Row]:
@@ -457,8 +459,6 @@ def _repeats(row: _Row, earlier: _Row) -> bool:
     """Whether `row`, of the time of `earlier`, is that message again. Two ids of the chat platform are two messages."""
     if row.ident and earlier.ident and (row.ident != earlier.ident or row.content.startswith(_RESTARTED)):
         return row.ident == earlier.ident
-    if earlier.kind in BY_ITSELF_KINDS:  # with more behind it, it holds a message of the owner's too (/branch joins neighbours)
-        return row.content == earlier.content
     return _begins(row, earlier)
 
 
