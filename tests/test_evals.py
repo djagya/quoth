@@ -501,6 +501,8 @@ def test_online_counts_probable_misses_per_session(tmp_path):
          "stores": {"vault": []}, "status": {"vault": "slow"}, "ms": {"total": 1500.0}},
         {"type": "prefetch", "ts": f"{day}T10:02:00", "session": "b", "query_len": 4,
          "stores": {"claims": [{"id": 1, "score": None, "injected": True}]}, "status": {}, "ms": {"total": 2.0}},
+        {"type": "tool", "ts": f"{day}T10:02:05", "session": "b", "tool": "episode_search",
+         "outcome": "episodes_unconfigured", "results": []},  # it failed: no miss
     ]
     (tmp_path / f"prefetch-{day}.jsonl").write_text("".join(json.dumps(r) + "\n" for r in recs) + "garbage\n")
     out = online(tmp_path, days=7)

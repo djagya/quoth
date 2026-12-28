@@ -1,8 +1,8 @@
 """Dense index over accepted ledger claims, so recall matches meaning, not only shared words.
 
 Vectors live in memory only (claims are few and short); they are derived data, rebuilt
-after a restart by the sidecar's background sync, a bounded batch at a time so serving
-is never starved. A claim's vector is keyed by its text: an edit is a new claim id anyway.
+after a restart by the sidecar's background sync, a small batch at a time, each once live
+turns go quiet. A claim's vector is keyed by its text: an edit is a new claim id anyway.
 """
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from .recall_defaults import CLAIM_INDEX_MIN_SIMILARITY
 
 # Cosine floor for a claim to count as relevant to a turn (bge-m3, normalised vectors).
 MIN_SIMILARITY = CLAIM_INDEX_MIN_SIMILARITY
-SYNC_BATCH = 32
+SYNC_BATCH = 4  # as a lane's (`episodes.EMBED_SUB_BATCH`): a live turn never waits long behind one
 
 
 class ClaimIndex:

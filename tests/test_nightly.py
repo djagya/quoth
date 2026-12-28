@@ -347,6 +347,19 @@ def test_retention_leaves_a_held_targets_lock_in_place(tmp_path):
         assert lock.stat().st_ino == inode
 
 
+def test_retention_drops_the_old_locks_nobody_holds(tmp_path):
+    src, vault, pointer = setup(tmp_path)
+    current, old = tmp_path / 'nightly-current.db', tmp_path / 'nightly-old.db'
+    for db in (current, old):
+        successor(src, db, vault, embedder=FakeEmbedder())
+    replace_pointer(pointer, current)
+    # One left by an earlier run, one of the target removed now, one of a target still kept, one not ours.
+    for name in ('nightly-gone', 'nightly-old', 'nightly-current', 'foreign'):
+        (tmp_path / (name + '.lock')).touch()
+    assert nightly.retention(tmp_path, pointer, current, None) == ['nightly-old.db']
+    assert sorted(p.name for p in tmp_path.glob('*.lock')) == ['foreign.lock', 'nightly-current.lock']
+
+
 def test_cli_help_exposes_command(capsys):
     from quoth.cli import main
     with pytest.raises(SystemExit) as exc:

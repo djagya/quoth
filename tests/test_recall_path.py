@@ -15,10 +15,11 @@ from quoth import recall_defaults as D
 from quoth import relevance, sidecar
 from quoth.claim_index import ClaimIndex
 from quoth.ledger import core
+from quoth.ledger.compile import HEADER as CORE_HEADER
 from quoth.relevance import Gate
 from quoth.serving_cache import QueryEmbedder
 
-from test_sidecar import state_db  # noqa: F401  (fixture)
+from test_sidecar import REPO, _load_plugin, state_db  # noqa: F401  (fixture)
 
 
 # ------------------------------------------------------------------ one query vector per turn
@@ -220,8 +221,8 @@ def test_memory_search_returns_up_to_six_claims_and_logs_their_ids(tmp_path, sta
             tools = ["teapot", "kettle", "saucer", "ladle", "colander", "whisk", "skillet", "grater"]
             ids = [_accept(app.conn, f"Alex keeps a {w} at home.") for w in tools]
             _accept(app.conn, "The bike is in the garage.")
-        found = app.evidence_bundle({"query": " ".join(tools), "session_id": "s"})
-        assert len(found["memories"]) == sidecar.PREFETCH_CLAIMS == 6 and {m["id"] for m in found["memories"]} < set(ids)
+        status, found = app.call("evidence_bundle", {"query": " ".join(tools), "session_id": "s"})
+        assert status == 200 and len(found["memories"]) == sidecar.PREFETCH_CLAIMS == 6 and {m["id"] for m in found["memories"]} < set(ids)
         assert found["memories"][0].keys() == {"id", "kind", "authority", "text", "since", "reviewed"}
         [record] = records
         assert record["tool"] == "evidence_bundle" and record["memories"] == [m["id"] for m in found["memories"]]
@@ -335,16 +336,16 @@ def test_the_owners_searches_are_not_logged_as_the_assistants(tmp_path, state_db
         assert "#%d [preference]" % cid in sidecar.render_view(app, "recall green tea tin")  # /quoth recall
         lane = types.SimpleNamespace(episodes=types.SimpleNamespace(search=lambda query, k: {"hits": []}))
         monkeypatch.setattr(app, "assistant_lane", lane)
-        app.episodes_search({"query": "green tea", "dry_run": True})  # what the memory page sends
+        app.call("episodes_search", {"query": "green tea", "dry_run": True})  # what the memory page sends
         assert records == []
         from quoth.control.memory import MemoryViews
         sent = []
         monkeypatch.setattr(MemoryViews, "_sidecar", lambda self, method, route, body=None, **kw:
                             sent.append(body) or {"hits": []})
         MemoryViews(sidecar_socket=tmp_path / "s").episodes({"query": "green tea"})
-        app.episodes_search(sent[0])  # the page's own request, as it reaches the sidecar
+        app.call("episodes_search", sent[0])  # the page's own request, as it reaches the sidecar
         assert sent[0]["dry_run"] is True and records == []
-        app.episodes_search({"query": "green tea", "session_id": "s"})  # the assistant's tool call
+        app.call("episodes_search", {"query": "green tea", "session_id": "s"})  # the assistant's tool call
         assert [r["tool"] for r in records] == ["episode_search"]
         monkeypatch.setattr(app, "assistant_lane", None)
     finally:
@@ -367,18 +368,18 @@ def test_memories_sent_with_a_vault_error_are_logged_and_a_bad_query_searches_no
         with app.lock:
             cid = _accept(app.conn, "Alex keeps the green tea tin on the top shelf.")
         monkeypatch.setattr(app, "evidence", None)  # the vault search fails: evidence_unconfigured
-        with pytest.raises(sidecar.SidecarError) as err:
-            app.evidence_bundle({"query": "green tea tin", "session_id": "s"})
-        assert err.value.code == "evidence_unconfigured" and [m["id"] for m in err.value.extra["memories"]] == [cid]
+        status, reply = app.call("evidence_bundle", {"query": "green tea tin", "session_id": "s"})
+        assert status == 503 and reply["error"] == "evidence_unconfigured"
+        assert [m["id"] for m in reply["memories"]] == [cid]
         [record] = records
-        assert record["memories"] == [cid] and record["results"] == []
+        assert record["memories"] == [cid] and record["results"] == [] and record["outcome"] == "evidence_unconfigured"
         searched = []
         monkeypatch.setattr(app, "memories", lambda query: searched.append(query) or [])
         for bad in ("", "   ", "x" * 2049):
-            with pytest.raises(sidecar.SidecarError) as err:
-                app.evidence_bundle({"query": bad})
-            assert err.value.code == "invalid_evidence_request" and err.value.extra == {}
-        assert searched == [] and len(records) == 1  # refused before memory was searched or logged
+            status, reply = app.call("evidence_bundle", {"query": bad})
+            assert status == 400 and reply == {"ok": False, "error": "invalid_evidence_request"}
+        assert searched == []  # refused before memory was searched
+        assert [(r["outcome"], "memories" in r) for r in records[1:]] == [("invalid_evidence_request", False)] * 3
     finally:
         app.close()
 
@@ -518,3 +519,11 @@ def test_the_assistant_lane_floor_has_a_sidecar_flag(monkeypatch):
     with pytest.raises(SystemExit):
         sidecar.main(["--ledger", ":memory:", "--state-db", ""])
     assert seen["episode_min_score"] == D.ASSISTANT_MIN_SCORE and seen["gate"] == relevance.default_gate()
+
+
+def test_recall_guide_and_core_say_the_same_of_an_unreviewed_memory(monkeypatch):
+    plugin = _load_plugin(monkeypatch, REPO / "hermes_plugin" / "quoth")
+    said = "your summary of the owner's words (the quote was checked, the wording was not)"
+    for text in (sidecar.CLAIMS_HEADER, sidecar.CLAIMS_HEADER_PAST, CORE_HEADER, plugin.GUIDE):
+        flat = " ".join(text.split())
+        assert said in flat and "your inference, reviewed by the owner" in flat

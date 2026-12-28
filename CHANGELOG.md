@@ -5,6 +5,31 @@ the `v*` tags.
 
 ## Unreleased
 
+### Removed
+
+- **Breaking for a Hermes that still has its built-in memory on: the mirror of its writes.** The plugin no longer
+  has `on_memory_write` and the sidecar no longer serves `/v1/mirror`, so what Hermes writes to USER.md or
+  MEMORY.md no longer reaches quoth. Turn the built-in memory off, after moving what you want to keep. Claims
+  copied earlier stay readable and reviewable. Update the plugin with the sidecar.
+
+### Changed
+
+- Recall's header, the plugin's guide and the core header say the same of an `[unreviewed]` memory: your summary of
+  the owner's words (the quote was checked, the wording was not).
+- The prefetch log has one `tool` line for every tool call of the assistant, with its `outcome` (`ok`, a decision or
+  an error code; a review call that changed nothing logs why): most failed searches and all `owner_messages` calls
+  left none before. The miss rate and the join of `eval online` leave failed searches out; its call counts now include every
+  tool call.
+- After a restart the claim index refills 4 claims at a time (was 32), so a turn waits for less of it.
+- The `memory-review` skill says how to bring a forgotten memory back (`undo` cannot): propose it again, with
+  its date and subject, and accept it on the owner's next reply. The results of `review_claims` and `propose_claim`
+  now carry `subject_key`, and a forget names in `restored` the memory that is current again.
+- **MCP `evidence_bundle` says why it failed.** A refused call ends in its code (`not_found`, `invalid_path`,
+  `invalid_path_prefix`, `invalid_evidence_request`) and a failure on the server's side in `evidence_unavailable`, with the
+  cause in the server's log only. The SDK hid all of these behind "Error executing tool".
+- `quoth mcp --self-check --socket` searches for a new text on every run, so the sidecar has to run its model. It was
+  answered from the cache of query vectors after the first run.
+
 ### Fixed
 
 - **Hermes plugin: every open chat ends on the current core, with fewer prompt rebuilds.** A failed prompt refresh
@@ -16,6 +41,10 @@ the `v*` tags.
 - **A gateway started before quoth's sidecar was ever run has the memory tools** (they answer `sidecar_unavailable`
   until it is up); no restart is needed. The provider no longer reports itself unavailable while the socket's
   folder is missing.
+- A successful nightly refresh now removes the `nightly-*.lock` files whose database is gone and that no process
+  holds; they stayed forever.
+- The memory page's Overview shows the sidecar's state while an Ask is running (it said `busy`).
+- A visitor whose connection breaks off leaves no traceback in the memory page's log.
 
 ## 0.22.0 — an "ok" approves what was shown; dates are computed; five-view memory page; read-only MCP memory tools
 

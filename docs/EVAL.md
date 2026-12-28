@@ -734,14 +734,13 @@ served with, so it can be replayed. `live` is the freshness check of the injecte
 `--vault`).
 
 It also writes one `instance` line per sidecar process (`code_sha256`, `pid`, `python`); one
-line per `evidence_bundle` and `episode_search` call of the assistant (`{"type": "tool",
-"tool", "session", "k", "who", "results": [locators]}`; dry runs, such as the memory page's
-searches and `/quoth recall`, are not logged); one per `propose_claim` and `review_claims`
-call with its outcome (`{"type": "tool", "tool", "session", "action", "outcome": decision or
-error code, "auto_refused"}`; only the assistant's own calls, which carry a `proposer`: a review-card
-tap is not logged); and one per skipped injected turn (`{"type": "skip", "reason":
-"not_authored"}`). No query, excerpt or claim text is logged (tests check the encoded bytes);
-the query hash is unsalted and locators carry note paths, so treat the log as private. Writes
+line per tool call of the assistant (`{"type": "tool", "tool", "session", "outcome"}`: `ok`,
+a proposal's decision or the error code). `evidence_bundle` and `episode_search` add `k`,
+`results` (locators), `memories` (ids) and, for the latter, `who`; `propose_claim` and
+`review_claims` add `action` and `auto_refused`. Dry runs, such as the memory page's searches
+and `/quoth recall`, and review-card taps are not logged. One more line per skipped injected
+turn (`{"type": "skip", "reason": "not_authored"}`). No query, excerpt or claim text is logged
+(tests check the encoded bytes); the query hash is unsalted and locators carry note paths, so treat the log as private. Writes
 go through a bounded queue to one thread and are never fsynced; a full queue or an I/O error
 drops the record (warned once), so a turn is never slowed. Files older than
 `--prefetch-log-days` are pruned when a new day's file opens.
@@ -752,7 +751,8 @@ and before the next one), score distributions, statuses, query length and latenc
 stage. Aggregates only. One join answers the host question:
 
 - **`explicit_join`**: each `evidence_bundle` call is joined to the last prefetch of its
-  session, note by note (a locator's path). `rate.injected` / `passed_not_injected` /
+  session, note by note (a locator's path; failed calls are left out). `rate.injected` /
+  `passed_not_injected` /
   `pooled_not_passed` / `candidate_not_pooled` / `never_candidate` are the share of calls that
   returned at least one such note; `rate.pooled_not_injected` (the turn had judged the note but
   did not inject it) and `rate.never_pooled` (the turn's pool never had it) separate a ranking

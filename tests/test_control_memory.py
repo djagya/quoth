@@ -12,6 +12,7 @@ import sqlite3
 import tempfile
 import threading
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -368,7 +369,7 @@ def test_ask_is_the_sidecars_evidence_dry_run(control, quoth_socket, monkeypatch
     mn, socket_path = quoth_socket
     app.memory.sidecar_socket = socket_path
     logged = []
-    monkeypatch.setattr(mn, "_log_tool", lambda *args: logged.append(args))
+    monkeypatch.setattr(mn, "prefetch_log", SimpleNamespace(write=logged.append, close=lambda: None))
     headers, out = call(app, PREFIX + "/memory/ask", "POST", {"text": "where is the kayak shed"})
     assert headers["status"] == 200
     assert [c["id"] for c in out["memories"]] == [ids["second"]]  # accepted + current only
@@ -417,11 +418,6 @@ def test_the_pages_version_shows_without_the_sidecar(control, tmp_path):
     assert health() == {"page_version": __version__, "error": "sidecar_unconfigured"}
     app.memory.sidecar_socket = tmp_path / "absent.sock"
     assert health() == {"page_version": __version__, "error": "sidecar_unavailable"}
-    assert app.memory.sidecar_slot.acquire(blocking=False)
-    try:
-        assert health() == {"page_version": __version__, "error": "busy"}
-    finally:
-        app.memory.sidecar_slot.release()
 
 
 def test_sidecar_calls_are_single_flight(control, quoth_socket):
@@ -432,6 +428,18 @@ def test_sidecar_calls_are_single_flight(control, quoth_socket):
     try:
         headers, out = call(app, PREFIX + "/memory/ask", "POST", {"text": "kayak"})
         assert headers["status"] == 429 and out["error"] == {"code": "busy", "retryable": True}
+    finally:
+        app.memory.sidecar_slot.release()
+
+
+def test_the_sidecars_health_answers_while_ask_is_running(control, quoth_socket):
+    app, _, _ = control
+    _, socket_path = quoth_socket
+    app.memory.sidecar_socket = socket_path
+    assert app.memory.sidecar_slot.acquire(blocking=False)  # the slot a running Ask holds
+    try:
+        headers, out = call(app, PREFIX + "/memory/sidecar")
+        assert headers["status"] == 200 and "error" not in out and out["ledger"]
     finally:
         app.memory.sidecar_slot.release()
 
@@ -592,8 +600,8 @@ def test_a_memorys_last_lookup_comes_from_the_prefetch_log(tmp_path, quoth_socke
     assert call(page, PREFIX + "/memory/ask", "POST", {"text": "where is the kayak shed"})[0]["status"] == 200
     mn.prefetch_log.flush()
     assert claim(ids["second"])["lookup"]["at"] == "2001-02-05T00:00:00.000+00:00"
-    with pytest.raises(sidecar.SidecarError):  # no vault here; the memories are still returned and logged
-        mn.evidence_bundle({"query": "where is the kayak shed", "session_id": "s"})
+    # No vault here: the search fails, and the memories are still returned and logged.
+    assert mn.call("evidence_bundle", {"query": "where is the kayak shed", "session_id": "s"})[0] == 503
     mn.prefetch_log.flush()
     at = claim(ids["second"])["lookup"]["at"]
     assert datetime.fromisoformat(at).date() == datetime.now(timezone.utc).date()

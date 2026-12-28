@@ -3,6 +3,7 @@ pick, the other reviewed claims); the pick's input pages and its health. Invente
 from __future__ import annotations
 
 import math
+import types
 
 import pytest
 
@@ -396,8 +397,12 @@ def test_only_a_scheduled_job_picks_the_core_and_the_pick_publishes_it(provider,
                  stamp=stamp)["error"] == "too_many_ids"
     assert _call(provider, "review_claims", action="core_pick", ids=[cello])["error"] == "stamp_required"
     assert _call(provider, "review_claims", action="core_pick", ids=[cello], stamp="soon")["error"] == "invalid_stamp"
+    lines = []
+    app.prefetch_log = types.SimpleNamespace(write=lines.append, close=lambda: None)
+    assert _call(provider, "review_claims", **args | {"ids": [999]})["picked"] == []
     out = _call(provider, "review_claims", **args)
     assert out["picked"] == [cello] and out["refused"] == [{"id": 999, "error": "not_found"}]
+    assert [r["outcome"] for r in lines] == ["not_found", "ok"]  # nothing picked, then one of two
     assert out["core"]["claims"] == 1 and "Plays the cello." in (app.core_dir / "core.md").read_text()
     assert "Likes green tea." not in (app.core_dir / "core.md").read_text()
     health = app.health()

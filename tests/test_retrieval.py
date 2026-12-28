@@ -487,7 +487,9 @@ def test_online_joins_explicit_results_to_the_last_prefetch(tmp_path):
     tools = [{"type": "tool", "ts": "2", "session": "s", "tool": "evidence_bundle", "results": ["b.md:5-6"]},
              {"type": "tool", "ts": "3", "session": "s", "tool": "evidence_bundle",
               "results": ["a.md:1-2", "z.md:1-1"]},
-             {"type": "tool", "ts": "4", "session": "other", "tool": "evidence_bundle", "results": ["a.md:1-2"]}]
+             {"type": "tool", "ts": "4", "session": "other", "tool": "evidence_bundle", "results": ["a.md:1-2"]},
+             {"type": "tool", "ts": "5", "session": "s", "tool": "evidence_bundle", "results": [],
+              "outcome": "not_found"}]  # a failed call: not a search to join
     join = summarize([turn, *tools])["explicit_join"]
     assert join["calls"] == 2
     assert join["rate"]["pooled_not_injected"] == 0.5 and join["rate"]["never_pooled"] == 0.5

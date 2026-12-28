@@ -22,7 +22,7 @@ from quoth.ingest import ingest_vault
 mcp = pytest.importorskip("mcp")
 from mcp import ClientSession, StdioServerParameters  # noqa: E402
 from mcp.client.stdio import stdio_client  # noqa: E402
-from mcp.server.mcpserver.exceptions import ToolError  # noqa: E402
+from mcp.server.mcpserver.exceptions import ToolError, UnexpectedToolError  # noqa: E402
 # A real sidecar on a Unix socket, and the Hermes plugin talking to it (what Sera gets).
 from test_sidecar import _call, provider, served, snapshot_db, state_db  # noqa: E402,F401  (fixtures)
 
@@ -178,6 +178,27 @@ async def test_read_only_stdio_registry_and_evidence(db, tmp_path):
             assert (await session.call_tool("remember", {"text": "forbidden"})).is_error
             assert (await session.call_tool("evidence_bundle", {"query": ""})).is_error
     assert db.read_bytes() == before
+
+
+@pytest.mark.parametrize("arguments, code", [
+    ({"path": "PROJECTS/Absent.md"}, "not_found"),
+    ({}, "invalid_evidence_request"),
+    ({"query": "basil", "path": "PROJECTS/Garden.md"}, "invalid_evidence_request"),
+    ({"query": "   "}, "invalid_evidence_request"),
+    ({"query": "basil", "model": "not-a-model"}, "invalid_evidence_request"),
+    ({"path": "../outside.md"}, "invalid_path"),
+    ({"query": "basil", "path_prefix": "/outside"}, "invalid_path_prefix"),
+    ({"query": "basil", "model": "multilingual-e5-small"}, "evidence_unavailable"),  # the snapshot has no such vectors
+])
+def test_a_failed_evidence_call_names_its_code(db, arguments, code):
+    server = mcp_server.build_server(str(db))
+    if "query" in arguments:
+        arguments = {"model": "hash-ngram", **arguments}
+    with pytest.raises(ToolError) as failed:
+        asyncio.run(server.call_tool("evidence_bundle", arguments))
+    assert str(failed.value) == f"Error executing tool evidence_bundle: {code}"
+    # The SDK logs an UnexpectedToolError with its cause: the server's own failures, never a refusal.
+    assert isinstance(failed.value, UnexpectedToolError) == (code == "evidence_unavailable")
 
 
 def test_read_only_db_denies_writes_and_missing_or_outdated(tmp_path, db):
@@ -555,7 +576,7 @@ def test_memory_tools_touch_only_the_read_routes_and_log_no_tool_use(provider, s
     logged = [json.loads(line) for f in (tmp_path / "plog").glob("*.jsonl") for line in f.open()]
     assert [r["type"] for r in logged if r["type"] != "instance"] == []  # not Sera's tool use
     assert miss.calls == []  # and not a missed recall of hers
-    assert sorted(set(touched)) == ["core", "evidence_bundle"]  # propose, review, mirror: never
+    assert sorted(set(touched)) == ["core", "evidence_bundle"]  # propose, review: never
     with app.lock:
         assert app.conn.execute("SELECT count(*) FROM claims").fetchone()[0] == claims
 
@@ -584,13 +605,27 @@ def test_self_check_calls_each_served_tool_once_in_this_process(bge_db, tmp_path
     from quoth.control import memory
     monkeypatch.setattr(memory, "_UnixConnection", _ScriptedSidecar(_HEALTHY))
     model = Loaded()
+    before = set(threading.enumerate())
 
     assert mcp_server.self_check(db_path=str(bge_db), embedder=model) == {
         "in_process": True, "snapshot_id": sha(bge_db), "hits": 1, "tools": ["evidence_bundle"]}
     assert mcp_server.self_check(socket=SOCKET) == {"in_process": True, "tools": MEMORY_TOOLS}
-    assert asked == ["core", mcp_server.PROBE_QUERY]
+    assert asked[0] == "core" and asked[1].startswith(mcp_server.PROBE_QUERY + " ") and len(asked) == 2
     assert model.calls == 1
-    assert not [t for t in threading.enumerate() if t.name == "quoth-snapshot-watch"]  # nothing left running
+    assert not [t for t in set(threading.enumerate()) - before if t.name == "quoth-snapshot-watch"]  # nothing left running
+
+
+def test_the_socket_self_check_embeds_on_every_run(served):  # noqa: F811  (the fixture)
+    """The sidecar keeps query vectors: a repeated probe would be answered without its model."""
+    app, server = served
+    model = app.evidence.queries.embedder("hash-ngram")
+    embedded = []
+    app.evidence.queries.seed("hash-ngram", SimpleNamespace(
+        spec=model.spec, embed_query=lambda text: embedded.append(text) or model.embed_query(text)))
+
+    for run in (1, 2, 3):
+        mcp_server.self_check(socket=str(server.socket_path))
+        assert len(embedded) == run, embedded
 
 
 def test_self_check_names_the_tool_that_failed_never_a_path(tmp_path, capsys):
