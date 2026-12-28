@@ -9,9 +9,10 @@ the `v*` tags.
 
 - **Hermes plugin: every open chat ends on the current core, with fewer prompt rebuilds.** A failed prompt refresh
   followed by an undo no longer leaves a chat on the undone core. A sidecar outage no longer rebuilds every chat's
-  prompt: only chats built without the current core are refreshed, once, when the sidecar answers. The first core check
-  runs when Hermes loads the plugin, and a core change is one refresh however many copies of the plugin or Hermes
-  processes run. After the update, every chat rebuilds its prompt once.
+  prompt: only chats that took a turn during it and may not hold the current core are refreshed, once, when the
+  sidecar answers. A core change is one refresh however many copies of the plugin or Hermes processes run. The record
+  is now `$HERMES_HOME/quoth-core.json`: after the update every chat rebuilds its prompt once, and the old
+  `quoth-core.sha256` can be deleted.
 - **A gateway started before quoth's sidecar was ever run has the memory tools** (they answer `sidecar_unavailable`
   until it is up); no restart is needed. The provider no longer reports itself unavailable while the socket's
   folder is missing.

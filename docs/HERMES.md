@@ -74,18 +74,18 @@ write) the plugin asks Hermes to refresh: it runs `hermes --profile <name> sessi
 (one prompt-cache miss per chat). The plugin asks right after a `propose_claim` or
 `review_claims` reply, or a review-card tap, whose `core.published` says the core changed, and when a
 prompt build fetches a core it did not know; a
-background check of the core's sha256 when Hermes loads the plugin and every 60 seconds after (off the turn
+background check of the core's sha256, when the first chat starts and every 60 seconds after (off the turn
 path: a hung sidecar delays no turn) notices changes made elsewhere (the CLI, the nightly job, a sidecar
 restart). Hermes loads a memory provider at the first message after a gateway restart, so a core that changed
 while the gateway was down may reach that chat one turn later.
 
-`$HERMES_HOME/quoth-core.sha256` records, under a file lock, the newest core, whether Hermes took a refresh for
-it, and when the running request began. Every copy of the plugin and every Hermes process of that home reads it,
-so a change is asked for once. One request runs at a time; a change that arrives during it gets one more as soon
-as it ends. A failed request, or one whose process ended before it reported back (after 4 minutes), is asked again
-by the next check. A sidecar outage refreshes no other chat: a chat whose turn found the sidecar down is listed in
-that file with the core its prompt would hold, and once the sidecar answers, only the listed chats that hold no
-core or another one are refreshed (`--session <id>`), once. A Hermes without
+`$HERMES_HOME/quoth-core.json` records, under a file lock, the newest core, whether Hermes took a refresh for
+it, and what the running request asks and since when. Every copy of the plugin and every Hermes process of that
+home reads it, so a change is asked for once. One request runs at a time; a change that arrives during it gets one
+more as soon as it ends. A failed request, or one whose process ended before it reported back (after 4 minutes),
+is asked again by the next check, for the same chats. A sidecar outage refreshes no other chat: a chat whose turn
+found the sidecar down is listed in that file with the core its prompt would hold, and once the sidecar answers,
+only the listed chats that hold no core or another one are refreshed (`--session <id>`), once. A Hermes without
 `sessions refresh-prompts` (exit 2) is asked once: the plugin logs one warning and stops asking, and
 `quoth health` shows the sidecar row WARN (running chats keep an old core until they restart). Each
 request names the plugin's version (`User-Agent: quoth-plugin/<version>`, then `refresh-unsupported`

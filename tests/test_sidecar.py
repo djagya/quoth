@@ -968,7 +968,7 @@ def _digest(text):
 
 
 def _asked(home):
-    return json.loads((home / "quoth-core.sha256").read_text())
+    return json.loads((home / "quoth-core.json").read_text())
 
 
 class _Hermes:
@@ -1042,7 +1042,7 @@ def test_a_tool_reply_that_changed_the_core_asks_hermes_to_refresh_once(monkeypa
     for _ in range(5):
         p.handle_tool_call("review_claims", {"action": "forget", "id": 3})
     assert calls == [str(tmp_path)] * 2  # v1 once, then v2
-    assert _asked(tmp_path) == {"core": _digest("v2"), "done": True, "chats": {}, "asking": 0}
+    assert _asked(tmp_path) == {"core": _digest("v2"), "done": True, "chats": {}, "asked": [], "asking": 0}
     p.handle_tool_call("evidence_bundle", {"query": "Alex"})  # searches never change the core
     assert len(calls) == 2
 
@@ -1075,15 +1075,16 @@ def test_an_outside_core_change_is_noticed_by_the_background_check_without_a_tur
     assert looks == [("s.sock", "home"), plugin.CORE_CHECK_SECONDS] * 2
 
 
-def test_loading_the_plugin_starts_the_background_check_once_per_hermes_home(monkeypatch, tmp_path):
-    """At load, before any chat: a core that changed while the gateway was down is asked for at once."""
+def test_the_background_check_starts_with_a_chat_once_per_hermes_home(monkeypatch, tmp_path):
+    """Not at load: `hermes doctor` loads the plugin too, and would take a refresh and exit before it was made."""
     plugin = _load_plugin(monkeypatch, REPO / "hermes_plugin" / "quoth")
     started = queue.Queue()
     monkeypatch.setattr(plugin, "_watch_core", started.put)
     ctx = types.SimpleNamespace(register_memory_provider=lambda provider: None)
-    for home in ("a", "a", "b"):  # Hermes registers the provider again for every agent it builds
-        monkeypatch.setattr(plugin, "_hermes_home", lambda home=home: home)
-        plugin.register(ctx)
+    plugin.register(ctx)
+    assert started.empty() and not plugin._watched
+    for home in ("a", "a", "b"):  # Hermes builds a provider for every agent
+        plugin.QuothMemoryProvider().initialize("s1", hermes_home=home, platform="telegram")
     assert sorted([started.get(timeout=5), started.get(timeout=5)]) == ["a", "b"] and started.empty()
 
 
@@ -1275,6 +1276,48 @@ def test_a_refresh_cut_off_by_a_restart_is_asked_again(monkeypatch, tmp_path):
     assert hermes.asked == [None, None] and hermes.turn(gateway, "a") == "v2"
 
 
+def test_a_refresh_of_single_chats_cut_off_midway_is_asked_again_for_the_rest_only(monkeypatch, tmp_path):
+    hermes = _Hermes(monkeypatch, tmp_path)
+    gateway = hermes.gateway()
+    hermes.look(gateway)
+    hermes.sidecar.down = True
+    gateway = hermes.gateway()  # restarted: no core to fall back on
+    assert [hermes.turn(gateway, c) for c in "abc"] == ["", "", ""]
+    hermes.sidecar.down = False
+
+    def killed():
+        raise KeyboardInterrupt
+
+    hermes.during = lambda: setattr(hermes, "during", killed)  # "a" is asked; the process dies while it asks "b"
+    with pytest.raises(KeyboardInterrupt):
+        hermes.look(gateway)
+    gateway = hermes.gateway()
+    hermes.look(gateway)
+    assert hermes.asked == [None, "a", "b"]  # it may still run
+    hermes.now += gateway.ASK_SECONDS
+    hermes.look(gateway)
+    assert hermes.asked == [None, "a", "b", "b", "c"]
+    assert [hermes.turn(gateway, c) for c in "abc"] == ["v1"] * 3
+
+
+def test_a_slow_refresh_of_several_chats_is_not_taken_for_dead(monkeypatch, tmp_path):
+    hermes = _Hermes(monkeypatch, tmp_path)
+    gateway, other = hermes.gateway(), hermes.gateway()
+    hermes.look(gateway)
+    hermes.sidecar.down = True
+    assert [hermes.turn(other, c) for c in "abc"] == ["", "", ""]
+    hermes.sidecar.down = False
+
+    def slow():  # each request takes most of its time limit, and another process looks meanwhile
+        hermes.now += gateway.REFRESH_TIMEOUT - 1
+        hermes.look(other)
+        hermes.during = slow
+
+    hermes.during = slow
+    hermes.look(gateway)
+    assert hermes.asked == [None, "a", "b", "c"]
+
+
 def test_the_refresh_record_is_locked_while_it_changes_and_free_while_hermes_runs(monkeypatch, tmp_path):
     """Two threads or processes cannot both read, then both write: the second would undo the first."""
     hermes = _Hermes(monkeypatch, tmp_path)
@@ -1291,10 +1334,10 @@ def test_the_refresh_record_is_locked_while_it_changes_and_free_while_hermes_run
         lock()
 
 
-@pytest.mark.parametrize("text", ["", "{", "12", "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\n"])
+@pytest.mark.parametrize("text", ["", "{", "12"])
 def test_an_unreadable_refresh_record_asks_once_more(monkeypatch, tmp_path, text):
-    hermes = _Hermes(monkeypatch, tmp_path)  # new, cut off, not a record, an older plugin's
-    (tmp_path / "quoth-core.sha256").write_text(text)
+    hermes = _Hermes(monkeypatch, tmp_path)  # new, cut off, not a record
+    (tmp_path / "quoth-core.json").write_text(text)
     gateway = hermes.gateway()
     hermes.look(gateway, gateway)
     assert hermes.asked == [None]

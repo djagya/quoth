@@ -58,12 +58,12 @@ COMMAND = "quoth"  # chat command for the read-only views
 PREFETCH_TIMEOUT = 3.0
 TOOL_TIMEOUT = 20.0
 REFRESH_TIMEOUT = 120.0
-ASK_SECONDS = 2 * REFRESH_TIMEOUT  # a request older than this never ended: the process that made it is gone
+ASK_SECONDS = 2 * REFRESH_TIMEOUT  # one request older than this never ended: the process that made it is gone
 CORE_CHECK_SECONDS = 60.0  # how often the background check looks at the core
 EXIT_NO_COMMAND = 2  # argparse's exit when this Hermes has no `sessions refresh-prompts`
 UNSUPPORTED = "refresh-unsupported"  # told to the sidecar (client.NOTES), which shows it in health
 # In $HERMES_HOME: the core and what Hermes was asked to rebuild for it (JSON, see _asked).
-CORE_SEEN_FILE = "quoth-core.sha256"
+CORE_SEEN_FILE = "quoth-core.json"
 KINDS = ["identity", "preference", "consent", "correction", "environment", "person", "taste",
          "project_state", "episode", "pointer"]
 # Bounds the sidecar enforces; the schemas state them so a call is right the first time.
@@ -402,13 +402,14 @@ def _request_prompt_refresh(hermes_home: str, chat: str | None) -> int | None:
 def _asked(home: str) -> Iterator[dict]:
     """The one record of what Hermes was asked, to read and change under a file lock: every thread, copy of
     this module and process of this Hermes home shares it. Never held across a request. An unreadable
-    record (a cut write, an older plugin's) counts as never asked."""
+    record (a cut write) counts as never asked."""
     state = {
         "core": "",  # sha256 of the newest core seen
         "done": False,  # Hermes was asked to rebuild every chat since the core became this one
         "chats": {},  # chats that may have been built while the sidecar did not answer: session id -> sha256 of
                       # the core they would hold, "" for none or unknown
-        "asking": 0,  # when the request now running began, 0 when none runs
+        "asked": [],  # what the process now asking has not had answered yet, as _claim returned it
+        "asking": 0,  # when its current request began, 0 when none runs
     }
     with open(Path(home) / CORE_SEEN_FILE, "a+", encoding="utf-8") as file:
         fcntl.flock(file, fcntl.LOCK_EX)
@@ -427,8 +428,17 @@ def _claim(state: dict) -> list[str | None]:
     holds another core than the newest."""
     stale = [chat for chat, held in state["chats"].items() if held != state["core"]]
     ask = stale if state["done"] else [None]
-    state.update(done=True, chats={}, asking=time.time() if ask else 0)
+    state.update(done=True, chats={}, asked=ask, asking=time.time() if ask else 0)
     return ask
+
+
+def _put_back(state: dict) -> None:
+    """What was asked and not answered with success is wanted again; nobody asks now."""
+    if None in state["asked"]:
+        state["done"] = False
+    else:
+        state["chats"].update(dict.fromkeys(state["asked"], ""))
+    state.update(asked=[], asking=0)
 
 
 def note_core(home: str | None, digest: str) -> None:
@@ -442,8 +452,7 @@ def note_core(home: str | None, digest: str) -> None:
                 state.update(core=digest, done=False)
             if abs(time.time() - state["asking"]) < ASK_SECONDS:
                 return
-            if state["asking"]:
-                state["done"] = False  # its process ended first: nobody knows what Hermes took
+            _put_back(state)  # a process that ended first left it
             ask = _claim(state)
     except OSError as exc:
         logger.warning("quoth: cannot record the core in %s (%s); running chats keep an old core", home, exc)
@@ -456,7 +465,7 @@ def _refresh(home: str, ask: list[str | None]) -> None:
     """Makes the claimed requests; one more at once when the core changed during them."""
     while ask:
         failed = []
-        for chat in ask:
+        for i, chat in enumerate(ask, 1):
             status = _request_prompt_refresh(home, chat)
             if status == EXIT_NO_COMMAND:
                 _client.NOTES.append(UNSUPPORTED)
@@ -466,13 +475,11 @@ def _refresh(home: str, ask: list[str | None]) -> None:
                 logger.warning("quoth: Hermes prompt refresh failed; retrying on the next change or check")
             if status != 0:
                 failed.append(chat)
+            with contextlib.suppress(OSError), _asked(home) as state:
+                state.update(asked=failed + ask[i:], asking=time.time())
         ask = []
         with contextlib.suppress(OSError), _asked(home) as state:  # not recorded: asked again after ASK_SECONDS
-            if None in failed:
-                state["done"] = False
-            else:
-                state["chats"].update(dict.fromkeys(failed, ""))
-            state["asking"] = 0
+            _put_back(state)
             if not failed and not state["done"]:
                 ask = _claim(state)
 
@@ -558,6 +565,7 @@ class QuothMemoryProvider(MemoryProvider):
         self._platform = kwargs.get("platform") or "cli"
         self._auto_recall = (self._context == "primary"
                              and self._platform in _auto_recall_platforms(kwargs.get("hermes_home")))
+        start_core_watch(self._home)  # at a chat, not at load: `hermes doctor` and the like load the plugin and exit
 
     def on_session_switch(self, new_session_id: str, **kwargs) -> None:
         self._session_id = new_session_id or self._session_id
@@ -568,7 +576,7 @@ class QuothMemoryProvider(MemoryProvider):
         core, fresh = _fetch_core(self._client) if self._client else (None, False)
         if fresh:
             note_core(self._home, _digest(core))
-        elif self._home and self._context == "primary":
+        elif self._home and self._session_id and self._context == "primary":
             # This chat's prompt may now hold no core, or the last one served, which may predate a forget:
             # the next look that finds the sidecar compares. A cron or subagent prompt is never kept.
             with contextlib.suppress(OSError), _asked(self._home) as state:
@@ -697,7 +705,6 @@ def handle_quoth_command(raw_args: str = "") -> str | None:
 
 def register(ctx) -> None:
     ctx.register_memory_provider(QuothMemoryProvider())
-    start_core_watch(_hermes_home())  # here, not at the first chat: the core may have changed while Hermes was down
     # Bracketed hint: Telegram's menu builder drops commands whose hint starts with "<".
     register_command = getattr(ctx, "register_command", None)
     if register_command is not None:
