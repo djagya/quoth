@@ -70,7 +70,7 @@ _LABELLED = re.compile(r"(?i)(?:\b(password|passwd|pwd|парол[ьи])|(?:api|
                        r"(?P<use>\s+(?:for|to|of|on|at|от|для|к|на)\s(?:[^\n.,;!?:=]|,[^\n.,;!?:=]{1,60},"
                        r"|\.(?:(?=\S)|(?=\s)(?-i:(?<=\.[A-ZА-ЯЁ]\.)|(?<=\b[A-ZА-ЯЁ]\w\.)))){1,120}?(?=" + _IS + "|" + _GIVES + r"))?"
                        r"(?:" + _IS + r")?(?P<gives>" + _GIVES + r"\s*|\s+)"
-                       r"(?P<value>[\"\u201c\u201e\u00ab][^\"\u201c\u201d\u00bb\n]{6,200}[\"\u201c\u201d\u00bb]|(?(1)\S{4,}|\S{8,}))")
+                       r"(?P<value>[\"\u201c\u201e\u00ab][^\"\u201c\u201d\u00bb\n]{6,200}[\"\u201c\u201d\u00bb]|(?(1)(?:\d{4,}(?: \d{2,})+\S*|\S{4,})|\S{8,}))")
 # A password in a link, whatever its signs, and a private key's first line.
 _IN_LINK_OR_KEY = re.compile(r"(?i)\b[a-z][a-z0-9+.\-]{1,15}://[^\s/:@]*:[^\s/]+@|-----BEGIN [A-Z ]{0,30}PRIVATE KEY")
 _PLAIN = re.compile(r"[^\w\"'\u201c\u201e\u00ab`]*[^\W\d_]+(?:[-'\u2019/][^\W\d_]+)*\W*")

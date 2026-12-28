@@ -29,6 +29,8 @@ def test_redact_password_pair():
     ("Пароль от роутера: hunter2x", "Пароль от роутера: [REDACTED:password_pair]"),
     ("The password is \"correct horse battery\", all small", "The password is [REDACTED:password_pair], all small"),
     ("password: “correct horse battery”", "password: [REDACTED:password_pair]"),
+    ("Your wifi password is 4821 7730 1192 5064, as printed", "Your wifi password is [REDACTED:password_pair] as printed"),
+    ("Пароль от вайфая: 48217 73011 92506", "Пароль от вайфая: [REDACTED:password_pair]"),
     ("Your API key is abcd1234efgh now", "Your API key is [REDACTED:api_key_label] now")])
 def test_what_the_ledger_refuses_after_a_label_is_masked(text, masked):
     assert redact(text) == (masked, 1) and holds_secret(text)
