@@ -22,13 +22,12 @@ _REDACTIONS: list[tuple[str, re.Pattern[str]]] = [
     ("sk_token", re.compile(r"\b(sk-[A-Za-z0-9\-_]{10,}|gh[pousr]_[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9\-]{10,})")),
     ("password_pair", re.compile(
         r"(?i)\b(password|passwd|pwd|пароль)\b" + _SEP + r"(?P<value>\S{4,})")),
-    # Password class includes '@' and is greedy: the match backtracks to the
-    # LAST '@' in the run, so `user:p@ss@host` redacts the full userinfo even
-    # when the password contains '@'. Worst case it swallows the host too —
-    # over-redaction, never a leak. '/' is excluded so the match cannot run
-    # past the path into a later '@'.
+    # A password in a link may have any sign, '@' too: the match goes back to the
+    # LAST '@' in the run, so `user:p@ss@host` redacts the full userinfo. Worst
+    # case it swallows the host too — over-redaction, never a leak. '/' is
+    # excluded so the match cannot run past the path into a later '@'.
     ("uri_credentials", re.compile(
-        r"(?i)\b([a-z][a-z0-9+.\-]{1,15}://)([A-Za-z0-9._%\-]{1,})(?P<value>:[A-Za-z0-9._%\-@]{1,}@)")),
+        r"(?i)\b([a-z][a-z0-9+.\-]{1,15}://)[^\s/:@]*(?P<value>:[^\s/]+@)")),
     ("iban", re.compile(r"\b[A-Z]{2}\d{2}(?:[ ]?[A-Z0-9]{4}){2,7}(?:[ ]?[A-Z0-9]{1,3})?\b")),
     ("card", re.compile(r"\b(?:\d[ -]?){13,19}\b")),
     # Bare key ids that no label or prefix above names.
@@ -38,22 +37,26 @@ _REDACTIONS: list[tuple[str, re.Pattern[str]]] = [
     ("jwt", re.compile(r"\beyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]*")),
     ("link_token", re.compile(r"(?i)[?&#][\w-]*(?:token|secret|password|pwd|api_?key|signature)="
                               r"(?=[^\s&#]*[\d\U0010fff0-\U0010ffff]|[^\s&#]{16})[^\s&#]{6,}")),
+    # To its last line, or to the end of a text that is cut.
+    ("private_key", re.compile(r"(?s)-----BEGIN [A-Z ]{0,30}PRIVATE KEY.*?(?:-----END [A-Z ]{0,30}PRIVATE KEY-----|\Z)")),
 ]
 # What is hidden is overwritten character by character, so what is left keeps its place: with a sign for each placeholder's
-# name, the last code points of Unicode, which are private and which no pattern but `link_token` names.
-_NAMES = [name for name, _ in _REDACTIONS] + ["api_key_label", "password_pair"]  # the last two: found by `_LABELLED`
-_SIGNS = [chr(0x110000 - len(_NAMES) + i) for i in range(len(_NAMES))]
+# name, the last code points of Unicode, which are private and which no pattern but `link_token` names. Where rules hide the
+# same, the first of these names it (the highest sign).
+_NAMES = ["password_pair", "api_key_label"] + [name for name, _ in _REDACTIONS]  # the first two: found by `_LABELLED`
+_SIGNS = [chr(0x10ffff - i) for i in range(len(_NAMES))]
 
 
 def redact(text: str) -> tuple[str, int]:
-    """Replace credential-looking fragments. Returns (text, hit_count). Two readers, and what either hides is hidden: the
-    list above, one pattern after another, and the ledger's label rule (`_LABELLED`), which reads the text as it came."""
-    listed = text
-    for sign, (_, pat) in zip(_SIGNS, _REDACTIONS):
-        listed = pat.sub(partial(_hidden, sign), listed)
-    labelled = _LABELLED.sub(lambda m: _hidden(_SIGNS[-1 if m[1] else -2], m) if _is_value(m) else m[0], text)
-    return re.subn(f"[{_SIGNS[0]}-{_SIGNS[-1]}]+", lambda m: f"[REDACTED:{_NAMES[_SIGNS.index(max(m[0]))]}]",
-                   "".join(map(max, listed, labelled)))
+    """Replace credential-looking fragments. Returns (text, hit_count). Every rule the ledger refuses by (the list above and
+    `_LABELLED`) reads the text as it came, and the list also what its rules before have left: what any of them finds is hidden."""
+    masks, left = [_LABELLED.sub(lambda m: _hidden(_SIGNS[0 if m[1] else 1], m) if _is_value(m) else m[0], text)], text
+    for sign, (_, pat) in zip(_SIGNS[2:], _REDACTIONS):
+        hide = partial(_hidden, sign)
+        masks.append(pat.sub(hide, text))
+        left = pat.sub(hide, left)
+    return re.subn(f"[{_SIGNS[-1]}-{_SIGNS[0]}]+", lambda m: f"[REDACTED:{_NAMES[_SIGNS.index(max(m[0]))]}]",
+                   "".join(map(max, left, *masks)))
 
 
 def _hidden(sign: str, m: re.Match[str]) -> str:
@@ -74,8 +77,6 @@ _LABELLED = re.compile(r"(?i)(?:\b(password|passwd|pwd|парол[ьи])|(?:api|
                        r"(?:" + _IS + r")?(?P<gives>" + _GIVES + r"\s*|\s+)(?=(?(1)\S{4}|\S{8}))"
                        r"(?P<value>(?:'[^\n]{1,200}?'|[\"`\u201c\u201e\u00ab][^\n\"\u201c\u201d\u00bb`]{1,200}[\"`\u201c\u201d\u00bb])(?!\w)\S*"
                        r"|\S+(?:(?<=\d)[ -]{1,3}\d\S*)*)")
-# A password in a link, whatever its signs, and a private key's first line.
-_IN_LINK_OR_KEY = re.compile(r"(?i)\b[a-z][a-z0-9+.\-]{1,15}://[^\s/:@]*:[^\s/]+@|-----BEGIN [A-Z ]{0,30}PRIVATE KEY")
 _PLAIN = re.compile(r"[^\w\"'\u201c\u201e\u00ab`]*[^\W\d_]+(?:[-'\u2019/][^\W\d_]+)*\W*")
 _SITE = re.compile(r"[^\W\d_]+(?:\.[^\W\d_]+)+[.,;]?")
 _MIXED_CASE = re.compile(r"[a-zа-яё][A-ZА-ЯЁ]")
@@ -96,10 +97,10 @@ def _is_value(m: re.Match[str]) -> bool:
 
 
 def holds_secret(text: str) -> bool:
-    """`text` holds a credential the ledger must refuse. Chat text is masked on the same and on any match of
-    the list above (`redact`); here a word after a label must look like a value (`_is_value`), and a long number is a card
+    """`text` holds a credential the ledger must refuse. Chat text is masked on the same rules
+    (`redact`), on any match; here a word after a label must look like a value (`_is_value`), and a long number is a card
     only when it has a card's start, length and check digit (a phone number or two dates have not)."""
-    if _IN_LINK_OR_KEY.search(text) or any(map(_is_value, _LABELLED.finditer(text))):
+    if any(map(_is_value, _LABELLED.finditer(text))):
         return True
     read = 0  # a run of digits is read once, from the first match in it
     for label, pat in _REDACTIONS:

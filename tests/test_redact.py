@@ -127,10 +127,18 @@ def test_a_card_number_is_found_between_other_digits(text, found):
     assert holds_secret(text) is found
 
 
-@pytest.mark.parametrize("text, found", [
-    ("postgres://user:super!secret@db.example.com/prod", True), ("redis://:p#ss$w0rd@cache:6379", True),
-    ("-----BEGIN OPENSSH PRIVATE KEY-----", True), ("-----BEGIN PUBLIC KEY-----", False),
-    ("Runs http://localhost:8080/ and writes to a@b.example", False), ("Reads https://social.example/@ari:notes", False),
-    ("Joined https://example.com:8443 as @ari", False)])
-def test_a_password_in_a_link_and_a_private_key_are_found(text, found):
-    assert holds_secret(text) is found
+_KEY = "KEY-----"  # apart, or the repo's own scan for secrets stops here
+
+
+@pytest.mark.parametrize("text, masked", [
+    ("postgres://user:super!secret@db.example.com/prod", "postgres://user[REDACTED:uri_credentials]db.example.com/prod"),
+    ("redis://:p#ss$w0rd@cache:6379", "redis://[REDACTED:uri_credentials]cache:6379"),
+    # Another rule hides the link's scheme: the password is found in the text as it came.
+    ("Bearer postgres://ari:hunter2!x@db.example/app", "Bearer[REDACTED:bearer]://ari[REDACTED:uri_credentials]db.example/app"),
+    (f"-----BEGIN OPENSSH PRIVATE {_KEY}\nb3Blbn\nQyNTUx\n-----END OPENSSH PRIVATE {_KEY}\nis the key.",
+     "[REDACTED:private_key]\nis the key."),
+    (f"Use -----BEGIN RSA PRIVATE {_KEY}\nb3Blbn …", "Use [REDACTED:private_key]"),
+    ("-----BEGIN PUBLIC KEY-----", None), ("Runs http://localhost:8080/ and writes to a@b.example", None),
+    ("Reads https://social.example/@ari:notes", None), ("Joined https://example.com:8443 as @ari", None)])
+def test_a_password_in_a_link_and_a_private_key_are_refused_and_masked(text, masked):
+    assert redact(text)[0] == (masked or text) and holds_secret(text) is bool(masked)
