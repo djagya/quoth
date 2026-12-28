@@ -15,8 +15,7 @@ install.
 - `system_prompt_block`: the compiled core memory plus short tool guidance;
 - `prefetch`: recall for each turn (accepted claims, vault evidence, the owner's earlier
   words), only in primary sessions on the platforms in `auto_recall_platforms`;
-- tools: `propose_claim`, `review_claims`, `evidence_bundle`, `episode_search`;
-- `on_memory_write`: Hermes built-in MEMORY/USER writes become pending `imported` claims;
+- tools: `propose_claim`, `review_claims`, `evidence_bundle`, `episode_search`, `owner_messages`;
 - the `/quoth` chat command: read-only views of the core, the review queue, single claims
   and a recall dry run;
 - `/quoth review` (Hermes fork with `register_telegram_handler`): the review card, the
@@ -28,8 +27,8 @@ install.
 Socket: `QUOTH_SOCKET`, else `{"socket": …}` in `$HERMES_HOME/quoth.json`, else
 `$QUOTH_HOME/quoth.sock` (`QUOTH_HOME` defaults to `$XDG_DATA_HOME/quoth`, else
 `~/.local/share/quoth`). `quoth.json` may also set `auto_recall_platforms` (default
-`["telegram"]`). While the socket's directory is missing, the provider reports itself
-unavailable. After the core changes it asks Hermes (`hermes sessions refresh-prompts`) to
+`["telegram"]`). While the sidecar does not answer, the tools return
+`sidecar_unavailable`. After the core changes it asks Hermes (`hermes sessions refresh-prompts`) to
 rebuild each running chat's prompt once, on its next turn.
 
 The socket's file permissions are the only access control: give the gateway and the sidecar

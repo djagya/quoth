@@ -26,8 +26,11 @@ CORE_KINDS = ("correction", "identity", "preference", "environment", "person", "
 TITLES = {"identity": "Identity", "correction": "Corrections",
           "preference": "Preferences", "environment": "Environment", "person": "People",
           "taste": "Taste", "project_state": "Projects", "pointer": "Where things are"}
+# What [unreviewed] marks, in the words every text that introduces memories uses (recall's header, the
+# plugin's GUIDE, which is stdlib-only and so repeats it, and this header).
+UNREVIEWED_MEANS = "your summary of the owner's words (the quote was checked, the wording was not)"
 HEADER = ("Core memory; each line says since when it holds, or the day it was said or noted. Unmarked lines were reviewed by"
-          " the owner. [unreviewed]: your summary of the owner's words (the quote was checked, the wording was not)."
+          f" the owner. [unreviewed]: {UNREVIEWED_MEANS}."
           " [inferred]: your inference, reviewed by the owner.")
 CORE_BUDGET = 6000  # 4,800 characters at the default 0.2 headroom
 PICKED = "core_picked"  # ledger event of a scheduled job's pick: {ids, seen, refused}

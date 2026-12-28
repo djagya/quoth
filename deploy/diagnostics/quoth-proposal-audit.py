@@ -54,7 +54,7 @@ MIRROR_REASON = re.compile(r"^mirrored built-in (\w{1,30}) (add|replace)$")
 LABEL = re.compile(r"[a-z][a-z0-9_-]{0,30}(:[a-z][a-z0-9_-]{0,30})?")
 TEXT_BINS = ((50, "<50"), (100, "50-99"), (200, "100-199"), (300, "200-299"), (450, "300-449"),
              (600, "450-599"))
-TEXT_CAP = 600  # MAX_CLAIM_CHARS; the mirror route truncates longer writes to exactly this
+TEXT_CAP = 600  # MAX_CLAIM_CHARS; the mirror route, removed after 0.22.0, cut longer writes to exactly this
 HOUR = 3600.0
 TIME_BINS = ((HOUR, "<1h"), (24 * HOUR, "1h-1d"), (72 * HOUR, "1-3d"), (168 * HOUR, "3-7d"),
              (336 * HOUR, "7-14d"), (720 * HOUR, "14-30d"))

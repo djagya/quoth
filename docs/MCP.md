@@ -150,7 +150,7 @@ assistant gets from its `evidence_bundle` tool for that question, as a JSON stri
 
 | Field | Meaning |
 |---|---|
-| `memories` | up to 6 accepted memories closest to the question, best first: `id`, `kind`, `authority`, `text`, `since` and `reviewed` (`false`: added from the owner's own words, not yet reviewed by them). An empty list when the question matches none |
+| `memories` | up to 6 accepted memories closest to the question, best first: `id`, `kind`, `authority`, `text`, `since` and `reviewed` (`false`: the assistant's summary of the owner's words, which the owner has not confirmed). An empty list when the question matches none |
 | `hits` | excerpts from the owner's notes, as `evidence_bundle` returns them (`k` 10) |
 | `answer_use` | the caller contract (below); follow it as instructions |
 | `provenance` | `snapshot_id`, `indexed_at`, `retrieval` of the snapshot the excerpts came from |
