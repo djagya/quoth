@@ -22,7 +22,8 @@ in the calling session or in the message the proposal's `locator` names.
 
 **Quote verification** (`ledger/authored.py`) reads only `role='user'` rows of the calling
 session (Hermes source `telegram`), active or compaction originals, after stripping runtime
-wrappers, reply context, captions and attachments. A compaction carrier (a row holding the summary and the
+wrappers, reply context, captions and attachments. The owner's words end where the message's pictures begin: Hermes
+writes what it recalled behind them. A compaction carrier (a row holding the summary and the
 turn it carried) gives the turn after its one end marker, or before its merged delimiter; a carrier with two
 end markers, a message with an image description, and an inlined file give nothing. Turns Hermes injected itself (scheduled
 deliveries, notices, internal notifications) are never authored. The quote (8 to 500

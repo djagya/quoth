@@ -135,10 +135,7 @@ def _kept(text: str | None) -> tuple[str, int]:
 
 def _shown(row: authored._Row) -> str | None:
     """An assistant row's text as the owner saw it, or None."""
-    try:
-        text = _THINK_RE.sub("", authored._transport_text(row.content)).strip()
-    except ValueError:
-        return None
+    text = _THINK_RE.sub("", row.content).strip()
     return text if row.visible and not text.startswith(authored._CARRIERS) else None
 
 

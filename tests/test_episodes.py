@@ -74,7 +74,7 @@ def test_ingest_keeps_only_shown_telegram_assistant_text(eps, state_db):
     rows = eps.conn.execute("SELECT session_id, message_id, text, redactions FROM episode_messages"
                             " ORDER BY message_id").fetchall()
     assert [(r[0], r[1]) for r in rows] == [("tg1", 2), ("tg2", 5), ("tg2", 8)]
-    assert rows[1][2] == BIKE  # transport envelope unwrapped, image part dropped
+    assert rows[1][2] == f"{BIKE}\n[screenshot]"  # as Hermes writes parts as text, the picture a line
     assert "AKIAIOSFODNN7EXAMPLE" not in rows[2][2] and rows[2][3] == 1
     # The source DB is opened read-only: nothing written there.
     assert sqlite3.connect(state_db).execute("SELECT count(*) FROM messages").fetchone()[0] == 9

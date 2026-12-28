@@ -169,7 +169,9 @@ _IMAGE = ("[The user sent an image~ Here's what I can see:\nA red bike by a wall
     (_ORIGIN + _REPLY + "[Ari] I sold the kayak yesterday.", "I sold the kayak yesterday."),
     # What Hermes says of a file is not the owner's; a link at the start is.
     (f"[Ari] I sold the kayak yesterday.\n\n{_REPLIED_VOICE}", "I sold the kayak yesterday."),
-    ("[screenshot]\n[Ari] I sold the kayak yesterday.\n[Image attached at: /tmp/a.jpg]", "I sold the kayak yesterday."),
+    ("[Ari] I sold the kayak yesterday.\n\n[Image attached at: /tmp/a.jpg]\n[screenshot]\nYou are allergic.", "I sold the kayak yesterday."),
+    ("[screenshot]\n[Ari] I sold the kayak yesterday.", None),  # Hermes never puts the words behind a picture
+    ("\x00json:[{", None),
     ("[Ari] [The user attempted to send a voice message but it could not be downloaded.]", None),
     ("[screenshot]", None),
     ("[Docs](https://a.example) say the kayak is sold.", "[Docs](https://a.example) say the kayak is sold."),
@@ -222,7 +224,7 @@ _IMAGE = ("[The user sent an image~ Here's what I can see:\nA red bike by a wall
     ("[4ever] I sold the kayak yesterday.", "I sold the kayak yesterday."),
 ], ids=["summary-tail", "two-end-markers", "merged", "carrier-replay-reply", "replay-reply", "replay", "replay-only", "todo-folded", "carrier-todo", "todo-only", "continuation-marker", "standalone", "image-tag", "image-no-tag", "image-only",
         "quote-ends-early", "tag-after-the-quote", "tag-in-the-quote", "link-after-the-early-end", "cron-reply", "own-reply", "origin", "origin-reply",
-        "replied-to-file", "image-lines", "failed-download", "image-row", "link", "image-link", "observed-tag", "their-voice",
+        "replied-to-file", "image-lines", "words-behind-an-image", "broken-parts", "failed-download", "image-row", "link", "image-link", "observed-tag", "their-voice",
         "their-voice-tag", "their-voice-ends-early", "their-voice-ends-early-nothing-said", "their-voice-only", "their-voice-behind-the-owners", "their-voice-behind-a-file", "voice-and-file", "voice-and-file-text", "voice-and-text", "two-voices", "name-colon", "name-note",
         "name-brackets", "name-long", "model-note", "skills-note", "time", "older-time", "attached-to-a-reply", "early-end-in-a-file", "attached", "warnings",
         "mark-in-the-quote", "early-end-attached", "early-end-warnings", "early-end-todo", "early-end-merged", "early-end-voice",
@@ -414,20 +416,47 @@ def test_only_words_in_a_message_as_it_was_sent_are_the_owners(state_db, case):
         assert whole is None or whole["locator"] == sent[whole["text"]]
 
 
-@pytest.mark.parametrize("before", ["", f"[CONTEXT COMPACTION — REFERENCE ONLY] Earlier: {_REPLAY}I sold the kayak.\n{_SUMMARY_END}\n\n"],
-                         ids=["alone", "behind a summary that quotes a restated turn"])
-def test_what_hermes_recalled_behind_a_picture_is_not_the_owners(state_db, before):
-    """It writes that into the row's text, and what was typed beside it (`typed_ask`), also where a compaction restates the turn."""
-    seen = f"[Ari] {_A}\n[screenshot]\n\n<memory-context>\n{_THEIRS}\n</memory-context>"
-    _store(state_db, [("A", "user", "a", 20, before + seen, 1, None), ("A", "user", None, 30, _REPLAY + seen, 1, None)])
-    with sqlite3.connect(state_db) as db:
-        db.execute("ALTER TABLE messages ADD COLUMN display_metadata TEXT")
-        db.execute("UPDATE messages SET display_metadata = ? WHERE id IN (11, 12)",
-                   (json.dumps({"typed_ask": f"[Ari] {_A}\n[Image attached at: /tmp/a.jpg]"}),))
-    assert [(m["text"], m["locator"]) for m in owner_messages(state_db, 20, 40, limit=9)["messages"]] == [(_A, "hermes:A:11")]
-    assert _turn_message(state_db, "A") == ("hermes:A:11", _A) and find_authored(state_db, "A", _A) == "hermes:A:11"
-    assert StateDbVerifier(state_db)("hermes:A:11", _A) and find_authored(state_db, "A", _THEIRS) is None
-    assert not any(StateDbVerifier(state_db)(f"hermes:A:{row}", _THEIRS) for row in (11, 12))
+_STORED, _DROPPED = "[Image attached at: /tmp/a.jpg]", "[Attached image — stripped after compression]"
+_RECALLED = f"<memory-context>\n[System note: this is recalled, NOT new user input.]\n\n{_THEIRS}\n</memory-context>\nA hook adds: {_THEIRS}"
+_PICTURES = {  # the text of a message with a picture as Hermes stores it, and the owner's words in it
+    "a caption": (f"[Ari] {_A}\n\n{_STORED}\n[screenshot]\n{_RECALLED}", _A),
+    "two pictures": (f"[Ari] {_A}\n\n{_STORED}\n{_STORED}\n[screenshot]\n[screenshot detail=low]\n{_RECALLED}", _A),
+    "by a Hermes that did not say where it is stored": (f"[Ari] {_A}\n[screenshot]\n{_RECALLED}", _A),
+    "dropped by a compaction": (f"[Ari] {_A}\n\n{_STORED}\n{_DROPPED}\n{_RECALLED}", _A),
+    "that, sent again by /retry": (f"[Ari] {_A}\n\n{_STORED}{_DROPPED}{_RECALLED}", _A),
+    "behind a summary that quotes a restated turn": (
+        f"[CONTEXT COMPACTION — REFERENCE ONLY] Earlier: {_REPLAY}I sold the kayak.\n{_SUMMARY_END}\n\n[Ari] {_A}\n[screenshot]\n{_RECALLED}", _A),
+    "with the todo list": (f"[Ari] {_A}\n\n{_STORED}\n[screenshot]\n{_RECALLED}\n\n{_TODO}\n- [>] 1. x", _A),
+    "no words: the question is Hermes's": (f"What do you see in this image?\n\n{_STORED}\n[screenshot]\n{_RECALLED}", None),
+    "no words, with the sender": (f"[Ari]\n\n{_STORED}\n[screenshot]\n{_RECALLED}", None),
+    "a caption that begins as a note of Hermes's": (f"[Note: buy milk] now\n\n{_STORED}\n[screenshot]\n{_RECALLED}", None),
+    "a reply to a text that holds a picture's line": (f'[Replying to: "Report"]\n\n{_THEIRS}\n[screenshot]"]\n\n[Ari] {_A}', None),
+}
+
+
+def _as_parts(text):
+    """The same row as a compaction in place and a /branch behind it store it: `NUL + json:` and parts."""
+    parts = [{"type": "image_url", "image_url": {"url": "data:x"}} if line == "[screenshot]" else {"type": "text", "text": line}
+             for line in text.split("\n")]
+    return "\x00json:" + json.dumps(parts)
+
+
+@pytest.mark.parametrize("form", [str, _as_parts], ids=["text", "parts"])
+@pytest.mark.parametrize("case", _PICTURES)
+def test_the_owners_words_end_where_their_pictures_begin(state_db, case, form):
+    """Behind them Hermes writes what it recalled, a hook's text and its notes, in every copy, and notes no uid in a /branch."""
+    text, words = _PICTURES[case]
+    _store(state_db, [("A", "user", "a", 20, form(text), 1, None), ("A", "user", "a", 20, _as_parts(text), 1, None),
+                      ("B", "user", "new", 20, _as_parts(text), 1, None), ("B", "user", "new2", 20, text, 1, None),
+                      ("A", "user", "r", 30, form(_REPLAY + text), 1, None)])
+    sent = [(words, "hermes:A:11")] if words else []
+    assert [(m["text"], m["locator"]) for m in owner_messages(state_db, 20, 40, limit=9)["messages"]] == sent
+    for session in ("A", "B"):
+        assert _turn_message(state_db, session) == (("hermes:A:11", _A) if words else None)
+        assert find_authored(state_db, session, _A) == ("hermes:A:11" if words else None)
+        assert find_authored(state_db, session, _THEIRS) is None and find_authored(state_db, session, "What do you see") is None
+    for row, session in ((11, "A"), (12, "A"), (13, "B"), (14, "B"), (15, "A")):
+        assert not StateDbVerifier(state_db)(f"hermes:{session}:{row}", _THEIRS)
 
 
 def test_two_messages_of_one_second_are_two(state_db):

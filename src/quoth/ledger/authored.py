@@ -73,7 +73,7 @@ _JOINED_RE = re.compile(r"(?m)^(?:" + SENDER_TAG + r" )?(?:" + re.escape(_REPLY)
 _VOICE_RE = re.compile(r'\[The user sent (?:a voice|an audio) message~ Here\'s what they said: "')
 # A line of Hermes's about a file that came with the message.
 _FILE_NOTE_RE = re.compile(
-    r"(?m)^(?:" + SENDER_TAG + r"\s+)?\[(?:screenshot(?: detail=\w+)?(?=\])|Image attached at|Replied-to \w+|User sent [\w ]+:"
+    r"(?m)^(?:" + SENDER_TAG + r"\s+)?\[(?:Replied-to \w+|User sent [\w ]+:"
     r"|Telegram [^\]\n]+ skipped:|The user attempted to send|voice message could not be transcribed)[^\]\n]*\]"
     r"(?: \[Any transcript quoted above[^\]\n]*\])?\s*$")
 # How a row begins that Hermes writes for something the owner sent (a reply, a file, a command, a message while it works).
@@ -92,6 +92,13 @@ _REPLAY_HEADER = "[STILL IN PROGRESS"
 _TODO_HEADER = "\n[Your active task list was preserved across context compression]"
 _MERGED_HEADER = "[PRIOR CONTEXT — for reference only; not a new message]"
 _CARRIERS = (*_SUMMARY_PREFIXES, _MERGED_HEADER)
+# Where a message's pictures begin: the line that says where one is stored, the line in place of one, or that a compaction
+# dropped it (/retry puts that behind the first without a new line). Hermes writes the words before the pictures
+# (agent/image_routing.py), and what it recalled, a hook's text and its notes behind them (agent/turn_context.py).
+_PICTURE = r"^\[Image attached(?: at)?: |^\[screenshot(?: detail=\w+)?\]\s*$|\[Attached image — stripped"
+# What Hermes adds to a turn: all from the pictures on, with its own question when no words came with them, and its todo list.
+_ADDED_RE = re.compile(r"(?sm)(?:(?:\AWhat do you see in this image\?\s+)?(?:" + _PICTURE + ")|"
+                       + re.escape(_TODO_HEADER) + ").*")
 
 MIN_QUOTE_CHARS = 8
 MAX_QUOTE_CHARS = 500
@@ -134,29 +141,18 @@ def _normalize_quote(text: str) -> str:
 
 
 def _transport_text(text: str) -> str:
-    """Remove Hermes' multimodal JSON envelope without decoding media payloads.
-
-    Historical message rows can contain ``NUL + json:`` followed by content
-    parts. Image data URLs make those rows hundreds of kilobytes even when
-    the owner authored one sentence. Only text parts belong in the semantic packet;
-    binary/data-URL parts remain represented by their text attachment markers.
-    """
+    """The text of a row that Hermes stored as ``NUL + json:`` and content parts, without decoding media payloads (image
+    data URLs make those rows hundreds of kilobytes): the text Hermes itself stores for them elsewhere, a picture as a
+    line (agent/session_persistence.py), so that every copy of a message reads the same. "" for parts that cannot be read."""
     raw = text.strip()
     if not raw.startswith("\x00json:"):
         return raw
     try:
         parts = json.loads(raw[len("\x00json:") :])
-    except json.JSONDecodeError as exc:
-        raise ValueError("transport_envelope_invalid") from exc
-    if not isinstance(parts, list):
-        raise ValueError("transport_envelope_invalid")
-    text_parts: list[str] = []
-    for part in parts:
-        if not isinstance(part, dict):
-            continue
-        if part.get("type") == "text" and isinstance(part.get("text"), str):
-            text_parts.append(part["text"])
-    return "\n".join(text_parts).strip()
+    except json.JSONDecodeError:
+        return ""
+    return "\n".join(part["text"] if part.get("type") == "text" and isinstance(part.get("text"), str) else "[screenshot]"
+                     for part in parts if isinstance(part, dict)).strip() if isinstance(parts, list) else ""
 
 
 def _live_turn(raw: str) -> str:
@@ -165,8 +161,8 @@ def _live_turn(raw: str) -> str:
     neither (a standalone handoff, or a format not parsed: fail closed), or with a second end marker (one is
     not Hermes's: a summary quoting it, or a forwarded file holding it). Hermes restates a still-running task
     after the carrier's end marker or as its own row, behind a one-line header:
-    that is no message of the owner's (the original row, archived, still is), so "" for it. The todo list Hermes
-    appends to the live turn is cut, as its `_strip_stale_todo_snapshot` does. Any other text as it is. What a reply
+    that is no message of the owner's (the original row, archived, still is), so "" for it. What Hermes
+    adds to the live turn is cut (`_ADDED_RE`). Any other text as it is. What a reply
     quotes can hold any of these marks: when the quote may end behind the cut, a reply without an end (nobody's words)."""
     turn = raw
     if _MERGED_DELIMITER in raw:
@@ -178,7 +174,7 @@ def _live_turn(raw: str) -> str:
         turn = raw.partition(_SUMMARY_END)[2].strip() if raw.count(_SUMMARY_END) == 1 else ""
     if turn.startswith(_REPLAY_HEADER):
         return ""
-    turn = turn.partition(_TODO_HEADER)[0].rstrip()
+    turn = _ADDED_RE.sub("", turn).rstrip()
     behind = raw[raw.index(turn) + len(turn):]
     return _REPLY if _REPLY in turn and _REPLY_END in f"{behind}\n\n" else turn
 
@@ -186,10 +182,7 @@ def _live_turn(raw: str) -> str:
 def _authored_payload(text: str) -> tuple[str, str | None]:
     """(the owner's own text, what it replies to) of a message: Hermes's wrappers around it are cut, and a text that is
     not one of the known forms is nobody's ("")."""
-    raw = _transport_text(text)
-    if not raw:
-        return "[non-text attachment]", None
-    raw = _strip_leading_runtime_notes(raw)
+    raw = _strip_leading_runtime_notes(text)
     reply_context: str | None = None
     if raw.startswith(_REPLY):
         quoted, ended, raw = raw.partition(_REPLY_END)
@@ -267,10 +260,7 @@ def _authored(content: str | None, source: str) -> str | None:
     the turn a compaction carrier holds, as listed and quoted."""
     if source not in ALLOWED_SOURCES:
         return None
-    try:
-        authored, _ = _authored_payload(_live_turn(_transport_text(_clean_text(content))))
-    except ValueError:
-        return None
+    authored, _ = _authored_payload(_live_turn(_transport_text(_clean_text(content))))
     return None if authored.strip("\u200b") in ("", "[non-text attachment]") else authored
 
 
@@ -324,11 +314,9 @@ class _Sent:
         uid, joined, ident = (f"m.{c}" if c in columns else "NULL"
                               for c in ("message_uid", "absorbed_message_uids", "platform_message_id"))
         tools = "coalesce(trim(m.tool_calls), '') NOT IN ('', '[]', 'null')" if "tool_calls" in columns else "0"
-        typed = ("CASE WHEN json_valid(m.display_metadata) THEN json_extract(m.display_metadata, '$.typed_ask') END"
-                 if "display_metadata" in columns else "NULL")
         rows = "FROM messages m LEFT JOIN sessions s ON s.id = m.session_id WHERE m.role IN ('user', 'assistant') AND"
         self._sql = (f"SELECT m.id, m.session_id, m.role, m.timestamp, {uid}, {joined}, m.active = 1 OR m.compacted = 1,"
-                     f" m.content, s.source, NOT (1{not_injected_sql(db)}), {tools}, {ident}, {typed} {rows} ")
+                     f" m.content, s.source, NOT (1{not_injected_sql(db)}), {tools}, {ident} {rows} ")
         self._family_rows = " m.session_id IN (SELECT value FROM json_each(?)) ORDER BY m.id"
         self._ids_sql = f"SELECT m.id, {uid}, {joined}, m.session_id IN {_CHATS_SQL} {rows}{self._family_rows}"
         self._families: dict[str, tuple[str, dict[str, list[tuple[int, bool, bool]]]]] = {}  # by session
@@ -336,14 +324,8 @@ class _Sent:
         self._messages: dict[int, _Row] = {}  # by row
 
     def rows(self, where: str, *args):
-        for *fields, typed in self.db.execute(f"{self._sql}{where}", args):
-            row = _Row._make(fields)
-            content = _clean_text(row.content)
-            # What was typed on a turn with a picture: behind it, in `content`, Hermes writes what it recalled
-            # (agent/message_metadata.py). A compaction that restates the unfinished turn keeps it too: that row is no message.
-            if typed and _live_turn(_transport_text(content)):
-                content = _clean_text(typed)
-            yield row._replace(joined=_uids(row.joined), content=content)
+        for row in map(_Row._make, self.db.execute(f"{self._sql}{where}", args)):
+            yield row._replace(joined=_uids(row.joined), content=_transport_text(_clean_text(row.content)))
 
     def row(self, row_id: int) -> _Row | None:
         return next(self.rows("m.id = ?", row_id), None)
@@ -398,10 +380,10 @@ class _Sent:
 
     def hermes(self, sent: _Row) -> bool:
         """Whether Hermes wrote the message `sent` by itself. Not so a joined row, nor what it writes for something the owner
-        sent (a reply, a file, a voice note, a command), whether or not their words can be told in it."""
-        turn = _strip_leading_runtime_notes(_live_turn(_transport_text(sent.content)))
+        sent (a reply, a file, a picture, a voice note, a command), whether or not their words can be told in it."""
+        turn = _strip_leading_runtime_notes(_live_turn(sent.content))
         turn = _LEADING_TAG_RE.sub("", turn) or turn
-        return bool(sent.injected) or self._noticed(sent) or not sent.joined and (
+        return bool(sent.injected) or self._noticed(sent) or not (sent.joined or re.search(_PICTURE, sent.content, re.M)) and (
             not turn or bool(_HERMES_RE.match(turn) and not _FOR_OWNER_RE.match(turn)))
 
     def _noticed(self, sent: _Row) -> bool:
@@ -475,7 +457,7 @@ class StateDbVerifier:
                 sent = _Sent(db)
                 row = sent.row(int(match["message"]))
                 text = sent.quotable(sent.message(row)) if row and row.session == match["session"] else None
-        except (sqlite3.Error, ValueError):  # ValueError: a row whose parts cannot be read
+        except (sqlite3.Error, ValueError):  # ValueError: a list of joined messages that cannot be read
             return False
         return text is not None and normalized in _normalize_quote(text)
 
@@ -760,7 +742,7 @@ def _turn_message(state_db: str | Path, session_id: str) -> tuple[str, str] | No
             row, shown = next(sent.chat(session_id, "user", "assistant"), (None, False))
             text = row and sent.owners(row)
             return (row.locator, text) if text and shown and row.uid and LOCATOR_RE.fullmatch(row.locator) else None
-    except (sqlite3.Error, ValueError):  # ValueError: a row whose parts cannot be read
+    except (sqlite3.Error, ValueError):  # ValueError: a list of joined messages that cannot be read
         pass
     return None
 
