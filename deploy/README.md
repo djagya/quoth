@@ -41,7 +41,7 @@ download directory:
 
 ```bash
 gh release download vX.Y.Z -R OWNER/quoth -D /tmp/quoth-vX.Y.Z
-deploy/install-release.sh --assets /tmp/quoth-vX.Y.Z --sums SHA256SUMS --prefix "$QUOTH_PREFIX"
+QUOTH_HOME="$QUOTH_HOME" deploy/install-release.sh --assets /tmp/quoth-vX.Y.Z --sums SHA256SUMS --prefix "$QUOTH_PREFIX"
 ```
 
 The script verifies the digests, installs with `--require-hashes`, checks the
@@ -58,6 +58,8 @@ Answer these in the upgrade request, before anything on the host changes:
    `"$QUOTH_PREFIX/quoth-X.Y.Z/bin/quoth" freshness --source "$QUOTH_HOME/staging/serving.db" --vault VAULT`.
    Exit 0 or 3: no. Exit 4: yes; build the new index first, while the old release serves
    ([Rebuilding across an index change](../docs/FRESHNESS.md#rebuilding-across-an-index-change)).
+   Exit 5 or 1: it could not be checked (an unreadable or damaged snapshot, a vault that moved
+   under the check); find out why first.
 2. **Ledger migration: yes or no.** If yes, back up `ledger.db` with the sidecar stopped; it is one way.
 3. **Rehearse one run of every scheduled job on the new release** (the refresh, the self-check, the
    nudge, `quoth health`) by its versioned path, before activating it: with the exact command line of
@@ -77,11 +79,12 @@ sidecar and control services, the cron script and the Hermes MCP entry.
 - Before that, on every activation, the version being activated checks the live index,
   `$QUOTH_HOME/staging/serving.db`, with its own `quoth freshness`. An index it would have to
   rebuild, or cannot check, stops the script with the reason; the version stays installed and the old
-  one active. No flag skips this. Run the script with `QUOTH_HOME` set, where the index and the vault can
-  be read. Where there is no index at that path (a first install, or a pointer kept elsewhere) it says
-  `index not checked` in one line and goes on: read that line.
-- `--no-activate` installs only; activate later with
-  `deploy/install-release.sh --activate X.Y.Z --prefix "$QUOTH_PREFIX"`.
+  one active. No flag skips this. Activating needs `QUOTH_HOME` in the script's environment, as an
+  absolute path (without it the script installs nothing and exits 2), and a shell that can read the
+  index and the vault. Where there is no `serving.db` at that path (a first install, or a pointer kept
+  elsewhere) it says `index not checked` in one line and goes on: read that line.
+- `--no-activate` installs only, and needs no `QUOTH_HOME`; activate later with
+  `QUOTH_HOME="$QUOTH_HOME" deploy/install-release.sh --activate X.Y.Z --prefix "$QUOTH_PREFIX"`.
 - For a release whose changelog has a ledger migration, stop the sidecar before activating it, and run no
   `quoth ledger` command until the new sidecar is up: the first one upgrades `ledger.db`.
 - **Rollback** is the same command with the previous version. It refuses a
@@ -183,7 +186,7 @@ reconciliation does.
 
 ## Rollback
 
-Code: `deploy/install-release.sh --activate <previous version> --prefix "$QUOTH_PREFIX"`.
+Code: `QUOTH_HOME="$QUOTH_HOME" deploy/install-release.sh --activate <previous version> --prefix "$QUOTH_PREFIX"`.
 A version up to 0.22.0 accepts no index that a later one built: first point `serving.db` back at a
 snapshot that version built.
 Snapshot: restore the previous accepted DB path with `hermes config set`, or remove only

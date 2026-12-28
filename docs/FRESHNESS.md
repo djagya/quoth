@@ -82,7 +82,8 @@ build first, with the new release installed but not active, while the old one ke
    in the suite's sets, or the nightly gate fails with
    `gold_drift_excessive`.
 4. Point the serving pointer at the new snapshot (an atomic symlink replace), activate the new
-   release (`install-release.sh --activate X.Y.Z`, which checks the index again) and restart
+   release (`QUOTH_HOME="$QUOTH_HOME" deploy/install-release.sh --activate X.Y.Z --prefix "$QUOTH_PREFIX"`,
+   which checks the index again) and restart
    the sidecar, before the next `refresh-nightly` run.
 
 ## What a snapshot holds

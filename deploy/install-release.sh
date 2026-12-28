@@ -1,30 +1,24 @@
 #!/bin/sh
 # Install one verified quoth release into its own immutable, versioned venv.
 #
-#   deploy/install-release.sh --assets DIR --sums FILE [--prefix DIR] [--python VERSION] [--no-activate]
-#   deploy/install-release.sh --activate X.Y.Z [--prefix DIR]      # rollback / roll forward only
+#   QUOTH_HOME=DIR deploy/install-release.sh --assets DIR --sums FILE [--prefix DIR] [--python VERSION]
+#   QUOTH_HOME=DIR deploy/install-release.sh --activate X.Y.Z [--prefix DIR]   # rollback / roll forward only
+#   deploy/install-release.sh --assets DIR --sums FILE [--prefix DIR] [--python VERSION] --no-activate
 #
-# --prefix is the directory that holds every installed version and the
-# quoth-current link; it defaults to $QUOTH_PREFIX and one of the two is required.
+# QUOTH_HOME is quoth's state folder (an absolute path); activating needs it.
+# --prefix (or $QUOTH_PREFIX) holds every installed version and the quoth-current link.
+# DIR holds the three release assets as published (wheel, sdist,
+# quoth-<ver>-requirements.txt). FILE is a sha256sum-format list of the expected
+# digests, from the accepted release record, never from DIR. The venv is built under
+# <prefix>/quoth-<ver>.partial and renamed only after every check passes.
 #
-# DIR holds the three release assets exactly as published (wheel, sdist,
-# quoth-<ver>-requirements.txt). FILE is a sha256sum-format list of the
-# expected digests, taken from the accepted release record, never from DIR.
-# The venv is built under <prefix>/quoth-<ver>.partial and renamed to
-# <prefix>/quoth-<ver> only after every check passes. An existing target
-# is never touched.
-#
-# Fixed path: every caller (s6 services, cron scripts, the Hermes MCP entry, the
-# control container) uses <prefix>/quoth-current/bin/..., a relative symlink to the active
-# version directory. By default a successful install activates the new version by
-# replacing that symlink atomically (rename over it). --no-activate installs only.
-# --activate X.Y.Z repoints the symlink at an already installed version and installs
-# nothing: rollback is `--activate <previous version>`, then restart the
-# sidecar and control services so they exec the new target.
-#
-# Before the symlink moves, the version being activated checks the live index
-# ($QUOTH_HOME/staging/serving.db, the nightly --pointer) with its own `quoth freshness`.
-# An index it would have to rebuild stops the switch; the old version keeps running.
+# Every caller (s6 services, cron scripts, the Hermes MCP entry, the control container)
+# uses <prefix>/quoth-current/bin/..., a relative symlink to the active version,
+# replaced atomically. --activate repoints it at an installed version: rollback is
+# `--activate <previous version>`, then restart the sidecar and control services.
+# First, that version checks the live index ($QUOTH_HOME/staging/serving.db, the nightly
+# --pointer) with its own `quoth freshness`: an index it cannot use or cannot look at
+# stops the switch, and the old version keeps running.
 set -eu
 
 prefix=${QUOTH_PREFIX:-}
@@ -47,25 +41,31 @@ while [ $# -gt 0 ]; do
 done
 fail() { echo "install-release: $*" >&2; exit 1; }
 [ -n "$prefix" ] || { echo "install-release: --prefix (or QUOTH_PREFIX) is required" >&2; exit 2; }
+case "$activate$activate_only:${QUOTH_HOME:-}" in
+  0:*|*:/*) ;;  # --no-activate alone switches nothing
+  *) echo "install-release: QUOTH_HOME (quoth's state folder, an absolute path) is required to activate" >&2; exit 2 ;;
+esac
 
 # Stop unless quoth-$1 (in $dir) can go on from the live index.
 check_index() {
-  index=$("$dir/bin/python" -c 'from quoth.paths import home; print(home())')/staging/serving.db
-  if [ ! -e "$index" ] && [ ! -L "$index" ]; then
-    echo "index not checked: none at $index (set QUOTH_HOME if quoth's state is elsewhere)"
-    return
-  fi
-  vault=$("$dir/bin/python" -c 'import json, pathlib, sys
+  index=$QUOTH_HOME/staging/serving.db
+  # Prints the index's vault, or nothing when there is no index; any other failure stops here.
+  vault=$("$dir/bin/python" -c 'import json, os, pathlib, sys
+try:
+    os.lstat(sys.argv[1])
+except FileNotFoundError:
+    sys.exit()
 db = pathlib.Path(sys.argv[1]).resolve(strict=True)
 print(json.loads(db.with_suffix(".manifest.json").read_text())["vault_root"])' "$index") \
-    || fail "quoth-$1 is not activated: no readable snapshot behind $index"
+    || fail "quoth-$1 is not activated: it cannot read the index $index or its manifest"
+  [ -n "$vault" ] || { echo "index not checked: there is none at $index"; return; }
   code=0
   report=$("$dir/bin/quoth" freshness --source "$index" --vault "$vault") || code=$?
   case $code in
     0|3) echo "index checked: quoth-$1 goes on from $index, no rebuild" ;;
-    4) fail "quoth-$1 is not activated: it needs the index $index rebuilt first: $report
-Rebuild it with quoth-$1 while the active version serves, point serving.db at the new index, then
-run --activate $1: docs/FRESHNESS.md, 'Rebuilding across an index change'" ;;
+    4) fail "quoth-$1 is not activated: it cannot use the index $index: $report
+Point serving.db at an index quoth-$1 built (for a newer version, build one with it while the active one serves),
+then run --activate $1: docs/FRESHNESS.md, 'Rebuilding across an index change'" ;;
     *) fail "quoth-$1 is not activated: it could not check the index $index against $vault: $report
 Run this where both can be read, and again if the vault was changing" ;;
   esac
@@ -146,5 +146,5 @@ if [ "$activate" -eq 1 ]; then
   activate_version "$version"
   echo "next: restart the sidecar and control services; run $prefix/quoth-current/bin/quoth health"
 else
-  echo "not activated, index not checked; later (checks it first): $0 --activate $version --prefix $prefix"
+  echo "not activated, index not checked; later (checks it first, needs QUOTH_HOME): $0 --activate $version --prefix $prefix"
 fi
