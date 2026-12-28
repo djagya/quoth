@@ -300,7 +300,7 @@ def test_memories_come_back_when_vault_evidence_is_unavailable(provider, served,
 def test_built_in_memory_is_not_mirrored_and_what_was_stays_reviewable(provider, served):
     app, _ = served
     assert "on_memory_write" not in vars(type(provider))  # Hermes's own writes stay with Hermes
-    assert provider._client.post("/v1/mirror", {"action": "add", "content": "Alex has a cat."})["error"] == "not_found"
+    assert provider._client.get("/v1/mirror")["error"] == "not_found"  # no such path, whatever the method
     with app.lock:  # what an earlier release copied
         cid = core.propose(app.conn, text="Alex's cat is called Pixel.", kind="unclassified", origin="imported",
                            proposer="builtin_user")["claim"]["id"]
