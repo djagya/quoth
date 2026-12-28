@@ -1503,13 +1503,17 @@ def test_undo_reaches_the_ok_whose_turn_a_restart_cut(state_db):
      ("tg1", "notice, words", 0, 0, '["w"]', None, "n"), ("B", "notice, words", 0, 1, None, None, "b")],
     [("tg1", "notice", 0, 1, None, "process_complete", "n"), ("B", "notice", 0, 0, None, None, "b"),
      ("B", "words", 1, 0, None, None, "w"), ("C", "notice, words", 0, 1, None, None, "c")],
-], ids=["joined, then /retry", "joined by /branch, then /undo", "joined by a compaction, then /branch and /undo", "a branch of a branch"])
-def test_undo_in_a_branch_stops_at_a_copy_of_two_messages(state_db, rows):
-    """Hermes's /branch copies a notice and the message behind it as one row, without the notice's mark or a note that it holds two."""
+    [("tg1", "notice", 0, 1, None, "process_complete", "n"), ("tg1", "a picture", 1, 0, None, None, "w"),
+     ("B", "notice", 0, 1, None, None, "b")],
+], ids=["joined, then /retry", "joined by /branch, then /undo", "joined by a compaction, then /branch and /undo", "a branch of a branch",
+        "a picture without a word joined"])
+def test_undo_in_a_branch_stops_at_the_copy_of_a_notice(state_db, rows):
+    """Hermes's /branch copies a notice and the message behind it as one row, without the notice's mark or a note that it holds two:
+    nothing in the copy says whether the notice is all there is."""
     decided = say(state_db, "ok, drop 1")
     assistant_replies(state_db)
     at, notice, words = time.time() + 60, "[IMPORTANT: Background process p1 completed]", "[Ari] what is this?"
-    text = {"notice": notice, "words": words, "notice, words": f"{notice}\n\n{words}"}
+    text = {"a picture": "", "notice": notice, "words": words, "notice, words": f"{notice}\n\n{words}"}
     with sqlite3.connect(state_db) as db:
         db.execute("INSERT INTO sessions(id, source, parent_session_id) VALUES ('B', 'telegram', 'tg1'), ('C', 'telegram', 'B')")
         db.executemany("INSERT INTO messages(session_id, role, content, timestamp, active, absorbed_message_uids, display_kind, message_uid)"

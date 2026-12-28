@@ -473,6 +473,8 @@ _NOTICE_ROWS = {
         ("C", 20, _NOTICE, "internal_notification", "n"), ("D", 20, _NOTICE, None, "n2")],
     "the same, after a compaction": [
         ("C", 20, _NOTICE, "internal_notification", "n"), ("C", 30, _NOTICE, None, "n"), ("D", 30, _NOTICE, None, "n2")],
+    "a neighbour joined to a copy whose chat is linked to no other": [
+        ("A", 20, _NOTICE, "internal_notification", "n"), ("E", 20, f"{_NOTICE}\n\n[Ari] {_A}", None, "n2")],
     "a neighbour joined to the copy": [
         ("B", 20, f"{_NOTICE}\n\n[Ari] {_A}", None, "n2"), ("A", 20, _NOTICE, "internal_notification", "n")],
 }
@@ -483,7 +485,7 @@ def test_a_notice_copied_without_its_mark_is_not_the_owners(state_db, case):
     rows = [*_NOTICE_ROWS[case], (_NOTICE_ROWS[case][-1][0], 31, f"[Ari] {_B}", None, "b")]
     _store(state_db, [(session, "user", uid, at, text, 1, None) for session, at, text, _, uid in rows])
     db = sqlite3.connect(state_db)
-    db.execute("INSERT INTO sessions(id, source, parent_session_id) VALUES ('D', 'telegram', 'C')")
+    db.execute("INSERT INTO sessions(id, source, parent_session_id) VALUES ('D', 'telegram', 'C'), ('E', 'telegram', NULL)")
     db.executemany("UPDATE messages SET display_kind = ? WHERE id = ?", [(r[3], i) for i, r in enumerate(rows, 11)])
     db.commit()
     db.close()

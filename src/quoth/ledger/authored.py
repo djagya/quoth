@@ -392,8 +392,8 @@ class _Sent:
             first = self._first(row.session, row.uid) or row
             twin = next((r for r in self._sent_at(first.at) if r.id < first.id and _repeats(first, r)), None)
             sent = self.message(twin) if twin else first
-            # With more in it than a notice of Hermes's, a copy holds a message of the owner's too (/branch joins neighbours).
-            self._messages[row.id] = first if sent.kind in BY_ITSELF_KINDS and sent.content != first.content else sent
+            # A notice of Hermes's is known by its uid only: a copy without it can hold a message of the owner's too.
+            self._messages[row.id] = first if sent.kind in BY_ITSELF_KINDS else sent
         return self._messages[row.id]
 
     def copies(self, sent: _Row) -> list[_Row]:
@@ -414,9 +414,9 @@ class _Sent:
 
     def _noticed(self, sent: _Row) -> bool:
         """Whether `sent` is a notice of Hermes's (or the assistant's text) that lost its mark: a /branch copies it without,
-        and the row that has it can be a later one (/retry) or a terminal's (a chat it handed to Telegram)."""
+        and the row that has it can be a later one (/retry), a terminal's (a chat it handed to Telegram) or in a chat no longer linked."""
         family = self._family(sent.session)[0]
-        for row in self.rows(f"m.timestamp = ? AND{self._family_rows}", sent.at, family):
+        for row in (*self._sent_at(sent.at), *self.rows(f"m.timestamp = ? AND{self._family_rows}", sent.at, family)):
             if _begins(sent, row) and any(r.injected or r.role == "assistant" for r in (
                     row, *(self.row(i) for i, own, _ in self._holding(row.session, row.uid) if own))):
                 return True

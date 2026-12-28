@@ -292,7 +292,7 @@ the message can be quoted while any of its rows is visible. Every row of a messa
 `cited_by`), hidden and joined rows included. Nothing is stored for this, so a claim citing any copy keeps its links. A decision is recorded under the approving message's first row, and its cap counts there. `undo` reaches the
 message sent right before it in the chat, also across a Hermes `/branch` or `/new`, by its first copy. It passes over what Hermes marked as written
 by itself (`BY_ITSELF_KINDS`) and stops with `nothing_to_undo` at anything else whose words are not known (a joined row, a file
-without a caption, a command, a scheduled report or a `/goal` step, which Hermes does not mark): it never undoes an older one instead. A message taken back with Hermes's
+without a caption, a command, a scheduled report or a `/goal` step, which Hermes does not mark, a `/branch` copy of a marked row, which has no mark): it never undoes an older one instead. A message taken back with Hermes's
 `/undo` is passed over unless it decided something. The todo list Hermes appends to a message at a
 compaction is cut: it is not the owner's words. `owner_messages` lists a message once, by the row it was sent in.
 
