@@ -22,7 +22,7 @@ from quoth.evals import load_set, write_set
 from quoth.evals.compare import DEFAULT_TOLERANCES, compare
 from quoth.freshness import digest, model_contract
 from quoth.ingest import ingest_vault
-from quoth.refresh import code_digests, inventory, sha, validate
+from quoth.refresh import contract, inventory, sha, validate
 from test_nightly import NO_MEMORY, comparison, setup, suite_file
 from test_refresh import FakeEmbedder
 
@@ -119,6 +119,16 @@ def test_prune_keeps_the_newest_suite_runs_and_nothing_foreign(tmp_path):
     removed = nightly.prune_suite_runs(tmp_path, keep=14)
     assert removed == sorted(names)[:4]
     assert sorted(p.name for p in root.iterdir()) == sorted([*sorted(names)[4:], 'keep-me', 'not-a-run.txt'])
+
+
+def test_a_run_prunes_older_suite_runs(tmp_path):
+    root = tmp_path / 'receipts' / nightly.SUITE_RUNS
+    old = [f'20260101T0000{s:02d}Z-{"a" * 12}' for s in range(nightly.KEEP_SUITE_RUNS + 2)]
+    for name in old:
+        (root / name).mkdir(parents=True)
+    receipt = run_suite_gate(tmp_path)[0]
+    assert receipt['outcome'] == 'SWITCH'
+    assert sorted(p.name for p in root.iterdir()) == [*old[3:], receipt['receipt_id']]
 
 
 # ------------------------------------------------------------------ nightly.run, fake evaluator
@@ -241,7 +251,7 @@ def frozen_snapshot(vault: Path, db: Path) -> Path:
         'db': str(db), 'db_sha256': sha(db), 'db_bytes': db.stat().st_size,
         'status': 'frozen_current_vault_candidate', 'vault_root': str(vault),
         'model': 'BAAI/bge-m3', 'integrity': 'ok', 'schema': 'validate_evidence_db',
-        'counts': counts, 'code_digests': code_digests(),
+        'counts': counts, **contract(),
         'model_manifest_sha256': model_contract(),
         'source_inventory_sha256': digest(inventory(vault))}))
     return db
@@ -310,6 +320,36 @@ def _public_suite(tmp_path):
     return suite_file(tmp_path, [{'id': 'guard', 'path': 'sets/guard.jsonl', 'role': 'regression'},
                                  {'id': 'tune', 'path': 'sets/guard.jsonl', 'role': 'tune'}],
                       fixture='eval/public'), rows
+
+
+@pytest.mark.parametrize('error', ['eval_snapshot_changed', 'eval_inputs_changed'])
+def test_a_run_fails_when_what_it_scores_changes_meanwhile(error, base, tmp_path, monkeypatch):
+    work, vault, pointer = _served(base, tmp_path)
+    switch(vault)
+    suite, _ = _public_suite(tmp_path)
+    score, seen = nightly.run_suite_on_snapshot, []
+
+    def score_and_change(gated, db, out_dir, **kwargs):
+        out = score(gated, db, out_dir, **kwargs)
+        if out_dir.name == 'candidate':  # the last one scored
+            path = db if error == 'eval_snapshot_changed' else tmp_path / 'sets' / 'guard.jsonl'
+            path.chmod(0o644)
+            path.write_bytes(path.read_bytes() + b'\n')
+        return out
+
+    def evaluate(*args, **kwargs):
+        try:
+            return nightly.evaluate_suite_pair(*args, **kwargs)
+        except ValueError as exc:
+            seen.append(str(exc))
+            raise
+    monkeypatch.setattr(nightly, 'run_suite_on_snapshot', score_and_change)
+    monkeypatch.setattr(nightly, 'get_embedder', lambda *a, **kw: EMB)
+    receipt = nightly.run(pointer, vault, tmp_path / 'staging', tmp_path / 'receipts', suite=suite,
+                          suite_fixture='eval/public', embedder=EMB, suite_evaluate=evaluate)
+    assert seen == [error]
+    assert (receipt['outcome'], receipt['reasons']) == ('FAIL', ['eval_failed'])
+    assert pointer.resolve() == work
 
 
 @pytest.mark.parametrize('scenario,outcome,reasons', [

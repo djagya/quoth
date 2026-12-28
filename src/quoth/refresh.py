@@ -5,39 +5,64 @@ import hashlib
 import json
 import os
 import sqlite3
-from contextlib import closing
+from contextlib import closing, nullcontext
 from datetime import UTC, datetime
 from pathlib import Path
 
-from .db import connect_read_only, list_migrations, open_db, validate_evidence_db
+from .db import connect_read_only, open_db, validate_evidence_db
 from . import paths
 from .embed.backends import MODELS, get_embedder
 from .embed.store import embed_chunks
 from .ingest import ingest_vault
 from .assets import eval_path
-from .scopes import SCOPES
+from .scopes import SCOPES, rules_sha256
 from .vault import IgnoreRules, frontmatter_excluded, ignore_rules_sha256, walk
 
-# Every snapshot manifest carries the digests of each ingestion/embedding contract file.
-CODE_FILES = ("chunker.py", "db.py", "dense.py", "embed/backends.py", "embed/store.py",
-              "entities.py", "ingest.py", "links.py", "scopes.py", "scopes.toml", "search.py",
-              "vault.py")
-SCOPE_CONTRACT_FILES = frozenset(("scopes.py", "scopes.toml"))
-SERVING_CONTRACT_FILES = frozenset(("search.py",))
-# Index-contract files whose changes an operator may explicitly declare to preserve
-# already stored chunks and vectors (vector reuse, retired-vector pruning, embedding
-# order, asset lookup). Chunking and the embedder input (chunker.passage_text),
-# ingestion, scopes, schema, entities and the embedder itself are never rebased:
-# changing them requires rebuilding the affected data.
-REBASE_CONTRACT_FILES = frozenset(("embed/store.py", "refresh.py", "freshness.py"))
+# The index contract, recorded in every manifest. An index built under another version is
+# refused and rebuilt with `quoth snapshot`; under the same one, every build continues it and
+# reuses its vectors. tests/test_index_contract.py pins what each version stores and says when
+# to raise one: INDEX_CONTRACT when a build stores other rows for the same vault,
+# EMBEDDING_CONTRACT when a passage gets another vector (its text, or the code that runs the
+# model; the model's files have their own digest).
+INDEX_CONTRACT = 1
+EMBEDDING_CONTRACT = 1
+# Releases up to 0.22.0 recorded digests of their code files instead. These are the published
+# ones that store what version 1 stores: 0.17.0 to 0.20.5, and 0.22.0.
+VERSION_1_CODE = frozenset((
+    "734c633dd979c1aa3ce9f4a2e5728a9aa58fc5bec0c5d1004d42ea6cbccc9112",
+    "3b2edb616a302eee72445388885da7d865290e4b2433e419e074883b5a55b8a8"))
+# The files that make a passage's vector, the same from 0.15.0 to 0.22.0 whatever the rows were.
+VERSION_1_VECTOR_CODE = {
+    "chunker.py": "78861e311a55d68275cc91f02599f073f64508bff91b64f4aa112864f5aaf429",
+    "embed/backends.py": "9dd79f2ed093203a9058a7ff6911881bdc349a970c091322036425b6577b6e8d",
+    "embed/store.py": "cd8243cad7175f9c2f98176f74ebea321bdffc5259dd6b84b243f66be5e151a1"}
+VERSION_1_SCOPE_RULES = "f91d3d8e0017067a85544d514510408894fe89f177e0d9fa86e85e9018d394ab"
 
 
-def index_code_digests() -> dict[str, str]:
-    """Persisted-data contract; retrieval-only search/pipeline are not builders."""
-    root = Path(__file__).parent
-    return {k: v for k, v in code_digests().items() if k not in SERVING_CONTRACT_FILES} | {
-        name: sha(root / name) for name in ("refresh.py", "freshness.py")
-    }
+def contract() -> dict:
+    """What this install builds. The scope rules are configuration, like ``.quothignore``: a
+    change makes a snapshot stale, and the next refresh labels every note again."""
+    return {"index_contract": INDEX_CONTRACT, "embedding_contract": EMBEDDING_CONTRACT,
+            "scope_rules_sha256": rules_sha256()}
+
+
+def recorded_contract(manifest: dict) -> dict:
+    """The contract an index was built under; None values when its manifest names none we know."""
+    if "index_contract" in manifest:
+        return {key: manifest.get(key) for key in contract()}
+    code = manifest.get("index_code_digests")
+    code = code if isinstance(code, dict) else {}
+    rows = hashlib.sha256(json.dumps(code, sort_keys=True).encode()).hexdigest() in VERSION_1_CODE
+    vectors = all(code.get(name) == digest for name, digest in VERSION_1_VECTOR_CODE.items())
+    return {"index_contract": 1 if rows else None, "embedding_contract": 1 if vectors else None,
+            "scope_rules_sha256": VERSION_1_SCOPE_RULES if rows else None}
+
+
+def rebuild_reason(manifest: dict) -> str | None:
+    """Which part of the contract makes this index need a full build; None when it fits."""
+    built, current = recorded_contract(manifest), contract()
+    return next((key for key in ("index_contract", "embedding_contract")
+                 if built[key] != current[key]), None)
 
 
 def sha(path: Path) -> str:
@@ -46,39 +71,6 @@ def sha(path: Path) -> str:
         for buf in iter(lambda: f.read(4 * 1024 * 1024), b""):
             h.update(buf)
     return h.hexdigest()
-
-
-def code_digests() -> dict[str, str]:
-    root = Path(__file__).parent
-    return {name: sha(root / name) for name in CODE_FILES} | {
-        "migrations/" + name: hashlib.sha256(sql.encode()).hexdigest()
-        for _, name, sql in list_migrations()
-    }
-
-
-def validate_code_compatibility(source_manifest: dict, current: dict[str, str],
-                                *, allow_scope_contract_change: bool = False,
-                                allow_index_contract_rebase: bool = False) -> None:
-    allowed = ((SCOPE_CONTRACT_FILES if allow_scope_contract_change else frozenset())
-               | (REBASE_CONTRACT_FILES if allow_index_contract_rebase else frozenset()))
-    source = source_manifest.get("code_digests")
-    if not isinstance(source, dict) or set(source) != set(current):
-        raise ValueError("source code compatibility mismatch")
-    index = source_manifest.get("index_code_digests")
-    if index is not None:
-        expected = index_code_digests()
-        if not isinstance(index, dict) or set(index) != set(expected):
-            raise ValueError("source index compatibility mismatch")
-        index_changed = {name for name in expected if index[name] != expected[name]}
-        if index_changed and not index_changed <= allowed:
-            raise ValueError("source index compatibility mismatch")
-    # Pre-split manifests attest the existing index files, but not refresh itself.
-    # Retain their complete key set; only the audited serving file may differ.
-    changed = {name for name in set(source) | set(current)
-               if source.get(name) != current.get(name) and name not in SERVING_CONTRACT_FILES}
-    if not changed or changed <= allowed:
-        return
-    raise ValueError("source code compatibility mismatch")
 
 
 def inventory(vault: Path) -> dict[str, str]:
@@ -168,10 +160,14 @@ def prune_retired_vectors(conn) -> int:
         " JOIN source_versions v ON v.id = c.source_version_id WHERE v.is_current = 0)").rowcount
 
 
+def refresh_checkpoint(source_hash: str, target: Path, model_digest: str) -> dict:
+    """What an unfinished refresh records beside its target; it resumes only on an exact match."""
+    return {**contract(), "source_sha256": source_hash, "target": str(target),
+            "model_manifest_sha256": model_digest}
+
+
 def refresh(source: Path, target: Path, vault: Path, *, resume: bool = False,
-            retries: int = 2, threads: int = 4, batch_size: int = 32, embedder=None,
-            allow_scope_contract_change: bool = False,
-            allow_index_contract_rebase: bool = False) -> dict:
+            retries: int = 2, threads: int = 4, batch_size: int = 32, embedder=None) -> dict:
     """Freeze a new target or resume only an owned incomplete target. Never alter source."""
     source, target, vault = source.resolve(), target.absolute(), vault.resolve()
     if source == target or target.is_symlink() or not source.is_file():
@@ -193,13 +189,12 @@ def refresh(source: Path, target: Path, vault: Path, *, resume: bool = False,
             or source_manifest.get("integrity") != "ok"
             or source_manifest.get("schema") != "validate_evidence_db"):
         raise ValueError("incompatible source manifest/hash")
-    digests = code_digests()
-    validate_code_compatibility(source_manifest, digests,
-                                allow_scope_contract_change=allow_scope_contract_change,
-                                allow_index_contract_rebase=allow_index_contract_rebase)
+    if reason := rebuild_reason(source_manifest):
+        raise ValueError(f"source needs a rebuild ({reason}): docs/FRESHNESS.md, Rebuilding across an index change")
     model_digest = _model_digest() if embedder is None else sha(eval_path("models-manifest.json"))
     if source_manifest.get("model_manifest_sha256", model_digest) != model_digest:
         raise ValueError("source model compatibility mismatch")
+    expected = refresh_checkpoint(source_hash, target, model_digest)
     with closing(connect_read_only(source)) as src:
         counts = validate(src)
         if counts != {k: source_manifest["counts"][k] for k in counts}:
@@ -214,9 +209,7 @@ def refresh(source: Path, target: Path, vault: Path, *, resume: bool = False,
             if target.exists() or checkpoint.exists() or target.with_name(target.name + ".copying").exists():
                 raise ValueError("output target collision")
             target.parent.mkdir(parents=True, exist_ok=True)
-            _json_write(checkpoint, {"source_sha256": source_hash, "target": str(target),
-                                     "code_digests": digests, "index_code_digests": index_code_digests(),
-                                     "model_manifest_sha256": model_digest})
+            _json_write(checkpoint, expected)
             copying = target.with_name(target.name + ".copying")
             try:
                 with closing(sqlite3.connect(copying)) as dest:
@@ -225,25 +218,24 @@ def refresh(source: Path, target: Path, vault: Path, *, resume: bool = False,
             finally:
                 copying.unlink(missing_ok=True)
         else:
-            if not checkpoint.is_file() or json.loads(checkpoint.read_text()) != {
-                "source_sha256": source_hash, "target": str(target),
-                "code_digests": digests, "index_code_digests": index_code_digests(),
-                "model_manifest_sha256": model_digest
-            } or not target.is_file():
+            if (not checkpoint.is_file() or json.loads(checkpoint.read_text()) != expected
+                    or not target.is_file()):
                 raise ValueError("no compatible resumable checkpoint")
     return _build_and_freeze(target, vault, output_manifest, checkpoint, retries=retries,
                              threads=threads, batch_size=batch_size, embedder=embedder,
-                             digests=digests, model_digest=model_digest, source_hash=source_hash,
+                             model_digest=model_digest, source_hash=source_hash,
                              source_manifest_sha256=sha(manifest_path))
 
 
 def _build_and_freeze(target: Path, vault: Path, output_manifest: Path, checkpoint: Path, *,
-                      retries: int, threads: int, batch_size: int, embedder, digests: dict,
+                      retries: int, threads: int, batch_size: int, embedder,
                       model_digest: str, source_hash: str | None,
-                      source_manifest_sha256: str | None) -> dict:
+                      source_manifest_sha256: str | None, vectors_from: Path | None = None) -> dict:
     """Ingest and embed the vault into ``target``, validate it, and write the frozen manifest."""
     try:
-        with closing(sqlite3.connect(target, isolation_level=None)) as conn:
+        # The vectors' source stays open across retries: the release that serves it may delete it.
+        reuse = nullcontext() if vectors_from is None else closing(connect_read_only(vectors_from))
+        with reuse as old, closing(sqlite3.connect(target, isolation_level=None)) as conn:
             conn.row_factory = sqlite3.Row
             conn.execute("PRAGMA foreign_keys=ON")
             for attempt in range(retries + 1):
@@ -255,7 +247,7 @@ def _build_and_freeze(target: Path, vault: Path, output_manifest: Path, checkpoi
                     embedder = get_embedder("bge-m3", threads=threads)
                 if embedder.spec.name != "bge-m3" or embedder.spec.dim != 1024:
                     raise ValueError("requires bge-m3 embedder")
-                embed_stats = embed_chunks(conn, embedder, batch_size=batch_size)
+                embed_stats = embed_chunks(conn, embedder, batch_size=batch_size, vectors_from=old)
                 after, rules_after = vault_state(vault)
                 if before == after and rules_before == rules_after and db_inventory(conn) == after:
                     pruned = prune_retired_vectors(conn)
@@ -280,9 +272,7 @@ def _build_and_freeze(target: Path, vault: Path, output_manifest: Path, checkpoi
                    "source_db_sha256": source_hash, "source_manifest_sha256": source_manifest_sha256,
                    "source_inventory_sha256": hashlib.sha256(json.dumps(after, sort_keys=True,
                        ensure_ascii=False).encode()).hexdigest(),
-                   "code_digests": digests, "index_code_digests": index_code_digests(),
-                   "serving_code_digests": {name: digests[name] for name in SERVING_CONTRACT_FILES},
-                   "model_manifest_sha256": model_digest,
+                   **contract(), "model_manifest_sha256": model_digest,
                    "vault_root": str(vault), "model": "BAAI/bge-m3", "counts": counts,
                    "integrity": "ok", "schema": "validate_evidence_db",
                    "mcp_tools": ["evidence_bundle"], "read_only_query_only": True,
@@ -300,24 +290,34 @@ def _build_and_freeze(target: Path, vault: Path, output_manifest: Path, checkpoi
 
 
 def snapshot(target: Path, vault: Path, *, resume: bool = False, retries: int = 2,
-             threads: int = 4, batch_size: int = 32, embedder=None) -> dict:
+             threads: int = 4, batch_size: int = 32, embedder=None,
+             vectors_from: Path | None = None) -> dict:
     """Build a first frozen snapshot of ``vault`` from scratch at ``target``.
 
     The result has the same manifest contract as a refresh output, so it can be served,
     checked with ``quoth freshness`` and used as the source of later refreshes. With
     ``resume``, an interrupted build continues from the checkpoint beside ``target``
-    (it must name this target and vault and match the current code and model digests):
+    (it must name this target and vault and match the current contract and model digest):
     committed chunks and vectors are kept, and only what is missing is embedded.
+
+    ``vectors_from`` names a frozen snapshot, of any index contract, whose vectors are copied
+    for every passage with the same text. It must have this embedding contract and model.
     """
     target, vault = target.absolute(), vault.resolve()
     if retries < 0 or batch_size < 1 or threads < 1:
         raise ValueError("invalid retry or embedding settings")
     output_manifest = target.with_suffix(".manifest.json")
     checkpoint = target.with_suffix(".checkpoint.json")
-    digests = code_digests()
     model_digest = _model_digest() if embedder is None else sha(eval_path("models-manifest.json"))
-    expected = {"source_sha256": None, "target": str(target), "vault_root": str(vault),
-                "code_digests": digests, "index_code_digests": index_code_digests(),
+    if vectors_from is not None:
+        vectors_from = vectors_from.resolve()
+        manifest = json.loads(vectors_from.with_suffix(".manifest.json").read_text(encoding="utf-8"))
+        if (recorded_contract(manifest)["embedding_contract"] != EMBEDDING_CONTRACT
+                or manifest.get("model_manifest_sha256") != model_digest
+                or manifest.get("db_sha256") != sha(vectors_from)):
+            raise ValueError("cannot reuse these vectors: another embedding contract or model,"
+                             " or a changed file; build without them")
+    expected = {**contract(), "source_sha256": None, "target": str(target), "vault_root": str(vault),
                 "model_manifest_sha256": model_digest}
     copying = target.with_name(target.name + ".copying")
     if output_manifest.exists() or output_manifest.is_symlink() or target.is_symlink():
@@ -340,5 +340,5 @@ def snapshot(target: Path, vault: Path, *, resume: bool = False, retries: int = 
     open_db(target).close()
     return _build_and_freeze(target, vault, output_manifest, checkpoint, retries=retries,
                              threads=threads, batch_size=batch_size, embedder=embedder,
-                             digests=digests, model_digest=model_digest, source_hash=None,
-                             source_manifest_sha256=None)
+                             model_digest=model_digest, source_hash=None,
+                             source_manifest_sha256=None, vectors_from=vectors_from)

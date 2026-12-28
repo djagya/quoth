@@ -841,8 +841,8 @@ def forget(conn, claim_id: int, reason: str, actor: str = "owner", now: str | No
         conn.execute("UPDATE claims SET valid_to = ?, forget_reason = ? WHERE id = ?",
                      (now, reason or None, claim_id))
         _event(conn, claim_id, "forgotten", actor, now, **_batch(batch))
-        _settle(conn, claim_id, before, actor, now)  # a value it replaced by name stands again
-    return get(conn, claim_id)
+        restored = _settle(conn, claim_id, before, actor, now)  # a value it replaced by name stands again
+    return get(conn, claim_id) | {"restored": restored}
 
 
 def _reopen(conn, claim_id, before, actor, now, **detail) -> list[int]:

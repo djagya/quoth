@@ -81,11 +81,32 @@ def reusable_vectors(conn: sqlite3.Connection, model: str, dim: int) -> dict[byt
     return out
 
 
+def _copy_vectors(conn: sqlite3.Connection, source: sqlite3.Connection, spec, rows: list) -> list:
+    """Give each pending row the vector ``source`` stores for its exact passage text, in one
+    transaction; returns the rows it has none for."""
+    known = reusable_vectors(source, spec.name, spec.dim)
+    found = {r[0]: known[k] for r in rows if (k := _passage_key(r[1], r[2], r[3], r[4])) in known}
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        for new, old in found.items():
+            conn.execute("INSERT OR IGNORE INTO embeddings(chunk_id, model, dim, vector) VALUES (?, ?, ?, ?)",
+                         (new, spec.name, spec.dim, source.execute(
+                             "SELECT vector FROM embeddings WHERE chunk_id = ? AND model = ?",
+                             (old, spec.name)).fetchone()[0]))
+        conn.execute("COMMIT")
+    except BaseException:
+        conn.execute("ROLLBACK")
+        raise
+    return [r for r in rows if r[0] not in found]
+
+
 def embed_chunks(conn: sqlite3.Connection, embedder: Embedder, batch_size: int = 64,
-                 limit: int | None = None, progress=None, reuse: bool = True) -> EmbedStats:
+                 limit: int | None = None, progress=None, reuse: bool = True,
+                 vectors_from: sqlite3.Connection | None = None) -> EmbedStats:
     """Embed current chunks that have no vector for this model yet. Idempotent; commits per batch.
 
-    With reuse, chunks whose passage text already has a stored vector copy it.
+    With reuse, chunks whose passage text already has a stored vector copy it, from this
+    database, then from the open snapshot ``vectors_from``.
     """
     spec = embedder.spec
     st = EmbedStats(model=spec.name)
@@ -97,24 +118,12 @@ def embed_chunks(conn: sqlite3.Connection, embedder: Embedder, batch_size: int =
                         (spec.name, limit) if limit else (spec.name,)).fetchall()
     st.skipped_existing = total_current - pending_count(conn, spec.name)
     t0 = time.monotonic()
+    pending = len(rows)
     if reuse and rows:
-        known = reusable_vectors(conn, spec.name, spec.dim)
-        copies = [(r[0], known[k]) for r in rows
-                  if (k := _passage_key(r[1], r[2], r[3], r[4])) in known]
-        if copies:
-            conn.execute("BEGIN IMMEDIATE")
-            try:
-                conn.executemany(
-                    "INSERT OR IGNORE INTO embeddings(chunk_id, model, dim, vector)"
-                    " SELECT ?, model, dim, vector FROM embeddings WHERE chunk_id = ? AND model = ?",
-                    [(new, old, spec.name) for new, old in copies])
-                conn.execute("COMMIT")
-            except BaseException:
-                conn.execute("ROLLBACK")
-                raise
-            st.reused = len(copies)
-            copied = {new for new, _ in copies}
-            rows = [r for r in rows if r[0] not in copied]
+        rows = _copy_vectors(conn, conn, spec, rows)
+        if vectors_from is not None:
+            rows = _copy_vectors(conn, vectors_from, spec, rows)
+        st.reused = pending - len(rows)
     # Shortest first: batches of similar length waste little compute on padding.
     todo = sorted(((r[0], passage_text(r[1], r[2], r[3], r[4])) for r in rows),
                   key=lambda item: (len(item[1]), item[0]))

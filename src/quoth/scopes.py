@@ -10,6 +10,8 @@ notes (a leading dot), which Obsidian does not show either, are always excluded.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import tomllib
 from dataclasses import dataclass
 from functools import lru_cache
@@ -67,6 +69,14 @@ def load_config() -> ScopeConfig:
 
 def scope_for(rel_path: str) -> str:
     return load_config().scope_for(rel_path)
+
+
+def rules_sha256() -> str:
+    """Digest of the rules a build applies to a note's path (its scope, whether it is left
+    out), not of the file: comments and recall tiers, which are read when serving, don't count."""
+    cfg = load_config()
+    rules = [cfg.default, cfg.rules, sorted(cfg.exclude_dirs)]
+    return hashlib.sha256(json.dumps(rules, ensure_ascii=False).encode()).hexdigest()
 
 
 def explicit_scopes() -> frozenset[str]:

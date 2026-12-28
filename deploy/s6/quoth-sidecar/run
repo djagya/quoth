@@ -7,8 +7,8 @@
 # access control: share its group only with the Hermes gateway.
 #
 # Runs from the fixed install path, so an upgrade or rollback is
-# `deploy/install-release.sh [--activate X.Y.Z]` plus a restart of this
-# service; nothing here names a version.
+# `QUOTH_HOME=<state folder> deploy/install-release.sh [--activate X.Y.Z]` plus a
+# restart of this service; nothing here names a version.
 set -eu
 umask 007
 

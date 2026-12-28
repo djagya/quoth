@@ -15,7 +15,7 @@ Every claim records its `origin`; recall and the core show the derived `authorit
 | `owner_statement` | `owner` | the owner's own words in a chat message, quote-verified against Hermes `state.db` |
 | `owner_note` | `owner` | something a note of the owner's says (`evidence_locator` = the vault path; with `auto`, the quote is verified in that note of the serving snapshot) |
 | `assistant_proposal` | `assistant` | the assistant's inference; served only after the owner accepts it, and marked `[inferred]` in the core |
-| `imported` | `imported` | text imported from another memory (`quoth ledger seed`, or Hermes built-in MEMORY/USER writes) |
+| `imported` | `imported` | text imported from another memory (`quoth ledger seed`; releases up to 0.22 also copied Hermes built-in MEMORY/USER writes) |
 
 The caller never chooses `owner_statement`: the sidecar sets it only when the quote is found,
 in the calling session or in the message the proposal's `locator` names.
@@ -470,8 +470,9 @@ For all time and for the last `--days` (by proposal time) it reports each propos
 (`accepted`, `accepted_edited`, `rejected`, `duplicate_rejected`, `superseded`, `expired`,
 `pending`) and `rejection_share` (rejections / owner decisions, auto-accepts excluded),
 broken down by origin, proposer, kind at proposal and at decision, `quote_verified`, presort
-suggestion and who made it, mirror action (`memory:add`, `user:replace`, …), text length
-(the `600 (cap)` bin is text the mirror truncated) and coarse text-shape flags (path, URL,
+suggestion and who made it, mirror action (`memory:add`, `user:replace`, …: claims a release
+up to 0.22 copied from Hermes's built-in memory), text length (the `600 (cap)` bin holds what
+that copy truncated) and coarse text-shape flags (path, URL,
 code, first person, …). It also gives time to decision, decision batch size, how rejections
 were made (`applied_suggestion`, `direct`, `family_of_dropped_claim`), presort precision
 and recall against the owner's final decision, proposals of a text or `subject_key` already

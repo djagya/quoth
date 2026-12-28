@@ -10,5 +10,5 @@
 - [ ] Full test suite run locally (`uv run pytest -q`); result:
 - [ ] Tests added or updated for the changed behaviour
 - [ ] `version` bumped in `pyproject.toml` and a line added to `CHANGELOG.md` (if the change ships in the wheel)
-- [ ] No file in `refresh.py` `CODE_FILES` touched, or the PR explains the index-contract change
+- [ ] `INDEX_CONTRACT` and `EMBEDDING_CONTRACT` unchanged, or the PR and the changelog say that an index rebuild is needed
 - [ ] No private data: fixtures stay synthetic, no corpus, snapshots, chat history or model files

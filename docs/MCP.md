@@ -119,6 +119,12 @@ lexical-only fallback: hybrid ranking needs the vectors too. A `path` that names
 note (absent, purged by an exclusion, or in the explicit tier without `include_explicit`)
 fails with the same `not_found`, whatever the reason.
 
+A refused request ends in its code: `not_found`, `invalid_path`, `invalid_path_prefix`, or
+`invalid_evidence_request` (a blank query, both or neither of `query` and `path`, a model this
+build does not know). An argument outside the tool's schema is refused with the field's name.
+A failure on the server's side (the snapshot has no vectors for the model, or the model's files are
+missing) ends in `evidence_unavailable`; its cause is in the server's stderr.
+
 ## Tools: `memory_core` and `memory_search`
 
 These read the same memory the owner's own assistant gets, through the sidecar's socket. They
@@ -144,7 +150,7 @@ assistant gets from its `evidence_bundle` tool for that question, as a JSON stri
 
 | Field | Meaning |
 |---|---|
-| `memories` | up to 6 accepted memories closest to the question, best first: `id`, `kind`, `authority`, `text`, `since` and `reviewed` (`false`: added from the owner's own words, not yet reviewed by them). An empty list when the question matches none |
+| `memories` | up to 6 accepted memories closest to the question, best first: `id`, `kind`, `authority`, `text`, `since` and `reviewed` (`false`: the assistant's summary of the owner's words, which the owner has not confirmed). An empty list when the question matches none |
 | `hits` | excerpts from the owner's notes, as `evidence_bundle` returns them (`k` 10) |
 | `answer_use` | the caller contract (below); follow it as instructions |
 | `provenance` | `snapshot_id`, `indexed_at`, `retrieval` of the snapshot the excerpts came from |
@@ -287,7 +293,9 @@ a snapshot (`evidence_unconfigured`) passes here; one whose snapshot cannot be s
 sidecar's health: a pointer it rejected (`FAIL quoth mcp: health (pointer_rejected)`) fails
 even while the old snapshot still answers.
 
-Through `--socket` the check loads no model: the sidecar's own copy answers. Through `--db`
+Through `--socket` the check loads no model: the sidecar's own copy answers. Each run searches
+for a new text, so the sidecar embeds it every time instead of answering from its cache of
+query vectors. Through `--db`
 the check opens the snapshot itself and loads the model again, in its own process: a second
 copy of BGE-M3, next to the sidecar's. So a host's scheduled job runs the `--socket` form,
 hourly; the `--db` form is for checking one snapshot by hand, before a client is pointed at
