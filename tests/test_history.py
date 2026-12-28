@@ -150,6 +150,23 @@ def test_history_never_shows_forgotten_pending_rejected_or_expired(conn):
     assert core.history(conn, [new]) == {}
 
 
+@pytest.mark.parametrize("before", ["forgotten as said", "pending, then edited", "accepted, then edited"])
+def test_a_forgotten_value_joins_no_history_whichever_wording_linked_it(conn, before):
+    # The server named "forge" was said to replace the red bike: a wrong link, which the owner forgot, edited first or not.
+    bike = _add(conn, "Rides a red bike.", key="bike", now=T[0])
+    anvil = _add(conn, "The build server is called anvil.", key="srv", now=T[1])
+    forge = _add(conn, "The build server is called forge.", key="srv", now=T[2], supersedes=bike,
+                 accept=before != "pending, then edited")
+    if before != "forgotten as said":
+        forge = core.edit(conn, forge, text="The build server is forge.", actor="t", now=T[3])["id"]
+    core.forget(conn, forge, reason="wrong", actor="t", now=T[4])
+    crucible = _add(conn, "The build server is called crucible.", key="srv", now=T[5])
+    assert [p["id"] for p in core.history(conn, [crucible])[crucible]] == [anvil]
+    assert core.history(conn, [bike]) == {} and not core.get(conn, bike)["current"]  # nothing older comes back
+    assert core.get(conn, bike)["valid_to"] == T[2]
+    assert {bike, anvil, crucible} < {c["id"] for c in core.subject(conn, forge)}  # asked about, it shows all it linked
+
+
 # ------------------------------------------------------------------ prefetch
 
 @pytest.fixture

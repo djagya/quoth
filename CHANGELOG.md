@@ -110,6 +110,14 @@ Index rebuild needed: no, from 0.17.0 to 0.20.5 and from 0.22.0. Yes from 0.15.0
   `dense` extra allowed it, so a fresh install without the release's hash-locked requirements could not embed or
   rerank. quoth now needs `tokenizers` 1.x. No rebuild: 0.23.3, 1.0.0 and 1.0.1 give the same token ids for both
   models (compared on 12,514 texts and 3,094 query and passage pairs). Two tests read with the real library.
+- **A second backfill over the same pages stores no copy of a value that was replaced since**, in whatever order the
+  pages come: a dated proposal repeats a past value when memory shows that value for that day (a page that repeated a card
+  which a newer one then ended is stored once). The day it ended, a value
+  you corrected or reworded, and a note without a date are answered as before
+  ([docs/LEDGER.md](docs/LEDGER.md#the-same-fact-again)). Nor do its waiting pages end each other run after run: one that
+  lost to a newer one is news again once you have decided on that one.
+- **Forgetting an edited memory forgets what it linked.** The wording it had before the edit no longer ties two subjects
+  together, so another subject's memory no longer shows among the past values.
 
 ## 0.22.0 — an "ok" approves what was shown; dates are computed; five-view memory page; read-only MCP memory tools
 

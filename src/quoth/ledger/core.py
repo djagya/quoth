@@ -262,7 +262,7 @@ def propose(conn: sqlite3.Connection, *, text: str, kind: str, origin: str, prop
     if confidence is not None and not 0 <= confidence <= 1:
         raise LedgerRejected("confidence_range")
     valid_from = _valid_from(valid_from, now)
-    verified = 0
+    at, verified = valid_from or now, 0
     if origin == "owner_statement" or (origin == "owner_note" and (auto or evidence_quote and verifier)):
         if not evidence_quote or not evidence_locator:
             raise LedgerRejected("quote_required")
@@ -278,8 +278,7 @@ def propose(conn: sqlite3.Connection, *, text: str, kind: str, origin: str, prop
         same, refused = _identity(known, normalize(text), evidence_quote, {evidence_locator, *copies} - {None},
                                   valid_from, subject_key, supersedes)
         if same is not None:  # a restatement takes what an auto-add takes: verified words without a history
-            restated = _restate(conn, same, valid_from or now, evidence_locator, proposer, now, origin,
-                                restate and verified and refused is None)
+            restated = _restate(conn, same, at, evidence_locator, proposer, now, origin, restate and verified and refused is None)
             return {"decision": "noop_duplicate", "claim": same, "closest": [], "auto_accepted": False,
                     **restated}
         current = [c for c in known.values() if c["current"]]
@@ -293,8 +292,7 @@ def propose(conn: sqlite3.Connection, *, text: str, kind: str, origin: str, prop
         # proposal that itself waits as a second value from its source, or as a copy, expires nothing.
         replaced_pending = [r["id"] for r in current if subject_key and r["subject_key"] == subject_key
                             and r["review_status"] == "pending" and refused not in ("same_source", "same_quote")
-                            and r["supersedes"] in (None, supersedes)
-                            and (valid_from or now) >= (r["valid_from"] or r["recorded_at"])]
+                            and r["supersedes"] in (None, supersedes) and at >= (r["valid_from"] or r["recorded_at"])]
         cur = conn.execute(
             "INSERT INTO claims(text, kind, origin, proposer, subject_key, reason, evidence_quote,"
             " evidence_locator, quote_verified, confidence, supersedes, valid_from, recorded_at)"
@@ -308,12 +306,11 @@ def propose(conn: sqlite3.Connection, *, text: str, kind: str, origin: str, prop
                     else "replace_pending" if replaced_pending else "add")
         if kind == "consent" or any(r["kind"] == "consent" for r in standing):
             refused = "consent_needs_review"  # consent and boundaries are the owner's call, always reviewed
-        elif refused is None and any(r["id"] != supersedes and _tie(r["valid_from"], valid_from or now) for r in standing):
+        elif refused is None and any(r["id"] != supersedes and _tie(r["valid_from"], at) for r in standing):
             refused = "same_date"  # two values at one instant (or a date-only one on a day): the owner's call
-        elif refused is None and supersedes is not None and (
-                (valid_from or now) < (target["valid_from"] or target["recorded_at"])):
+        elif refused is None and supersedes is not None and at < (target["valid_from"] or target["recorded_at"]):
             refused = "dated_before_named"  # it replaces a value dated after it: the owner confirms the correction
-        elif refused is None and any(r["reviewed_at"] and (valid_from or now) >= r["valid_from"] for r in standing):
+        elif refused is None and any(r["reviewed_at"] and at >= r["valid_from"] for r in standing):
             refused = "reviewed_value"  # it would replace a value the owner reviewed (an earlier one is only history)
         refused, auto = (refused, refused is None) if auto else (None, False)
         _event(conn, claim_id, "proposed", proposer, now, origin=origin, kind=kind, decision=decision,
@@ -382,15 +379,20 @@ def require_upgraded(conn) -> None:
 
 def _graph(conn, claim_id: int | None = None) -> tuple[dict[int, sqlite3.Row], dict]:
     """(claims, links): every claim by id (or only those linked to `claim_id`: `_LINKED`), and the claims each id
-    (by `supersedes`, both ways) and each `subject_key` link. A claim that `stands` joins the ones it links into a subject: accepted and not `forgotten`
-    (past values and old wordings too), or a pending wording the owner's accepted edit replaced. A pending claim
-    waits for the owner, and a rejected, expired or forgotten one joins nothing: its link has no effect."""
+    (by `supersedes`, both ways) and each `subject_key` link. A claim that `stands` joins the ones it links into a subject: accepted
+    (past values and old wordings too), or a pending wording the owner's accepted edit replaced, and no wording of
+    a value the owner forgot (`forgotten`: the wording that was, else None). A pending claim waits for the owner,
+    and a rejected, expired or forgotten one joins nothing: its link has no effect."""
     require_upgraded(conn)
-    only, args = (f" WHERE id IN ({_LINKED})", (claim_id,)) if claim_id is not None else ("", ())
+    only, args = (f"id IN ({_LINKED})", (claim_id,)) if claim_id is not None else ("1", ())
+    # `gone`: every wording of each value the owner forgot, back through the owner's edits (a pending wording too).
     rows = {r["id"]: r for r in conn.execute(
-        "SELECT id, review_status, proposer, supersedes, subject_key, valid_from, recorded_at, valid_to, day_place,"
-        " review_status = 'accepted' AND valid_to IS NOT NULL AS forgotten,"
-        f" review_status = 'accepted' AND valid_to IS NULL OR {_REWORDED} AS stands FROM claims{only}", args)}
+        "WITH RECURSIVE gone(id, forgotten) AS ("
+        f"SELECT id, id FROM claims WHERE review_status = 'accepted' AND valid_to IS NOT NULL AND {only}"
+        " UNION SELECT e.supersedes, forgotten FROM gone JOIN claims e USING (id) WHERE e.proposer = 'review_edit')"
+        " SELECT id, review_status, proposer, supersedes, subject_key, valid_from, recorded_at, valid_to, day_place,"
+        f" forgotten, forgotten IS NULL AND (review_status = 'accepted' OR {_REWORDED}) AS stands"
+        f" FROM claims LEFT JOIN gone USING (id) WHERE {only}", args * 2)}
     links: dict = {}
     for i, row in rows.items():
         for a, b in ((i, row["supersedes"]), (row["supersedes"], i), (row["subject_key"], i)):
@@ -401,16 +403,19 @@ def _graph(conn, claim_id: int | None = None) -> tuple[dict[int, sqlite3.Row], d
 
 def _subject(graph, claim_id) -> list[sqlite3.Row]:
     """The claims of `claim_id`'s subject, in date order: linked by `supersedes` (an edit, an explicit replacement)
-    or a shared `subject_key`, through claims that stand (`_graph`). The claim asked about always follows its
+    or a shared `subject_key`, through claims that stand (`_graph`). A forgotten value is in it whole, with all its
+    wordings, wherever one of them links it, and joins nothing on. The claim asked about always follows its
     own links (a proposal finds the subject it would join)."""
     rows, links = graph
     found, todo = {claim_id}, [claim_id]
     while todo:
         row = rows[todo.pop()]
-        if row["stands"] or row["id"] == claim_id:
-            near = {*links.get(row["id"], ()), *links.get(row["subject_key"], ())} - found
-            found |= near
-            todo += near
+        near = {*links.get(row["id"], ()), *links.get(row["subject_key"], ())} - found
+        value = row["forgotten"]
+        if not (row["stands"] or row["id"] == claim_id or value is not None and value == rows[claim_id]["forgotten"]):
+            near = {i for i in near if value is not None and rows[i]["forgotten"] == value}
+        found |= near
+        todo += near
     return sorted((rows[i] for i in found), key=lambda r: (r["valid_from"] or r["recorded_at"], r["id"]))
 
 
@@ -438,6 +443,13 @@ def _tie(a: str | None, b: str) -> bool:
     return a == b or (_MIDNIGHT in (a[10:], b[10:]) and (_day(a) == _day(b) or a[:10] == b[:10]))
 
 
+def _wordings(by_id, row) -> Iterable:
+    """`row` and the wordings it reworded, back through the owner's edits (undone or not) to the words first proposed."""
+    while row is not None:
+        yield row
+        row = by_id.get(row["supersedes"]) if row["proposer"] == "review_edit" else None
+
+
 def _values(rows) -> tuple[list[tuple[str, int, sqlite3.Row]], dict[int, sqlite3.Row]]:
     """(values, rewordings) of a subject's claims `rows`.
 
@@ -457,10 +469,7 @@ def _values(rows) -> tuple[list[tuple[str, int, sqlite3.Row]], dict[int, sqlite3
     values, value_of, root = {}, {}, {}
     for i, row in accepted.items():
         if i not in rewordings:
-            wordings, w = [], row
-            while w is not None:  # back through the owner's edits, a pending wording an edit reworded too
-                wordings.append(w)
-                w = by_id.get(w["supersedes"]) if w["proposer"] == "review_edit" else None
+            wordings = list(_wordings(by_id, row))  # a pending wording an edit reworded too
             first = row
             while first["proposer"] == "review_edit" and first["supersedes"] in accepted:
                 first = accepted[first["supersedes"]]
@@ -505,30 +514,24 @@ def _place(conn, claim_id) -> None:
         conn.execute("UPDATE claims SET day_place = ? WHERE id = ?", (by_id[me["supersedes"]]["day_place"], claim_id))
         return  # a rewording takes its value's place, even one an undo returned to review
 
-    def wordings(row):
-        """A value's wordings, back through the owner's edits to the words first proposed."""
-        while row is not None:
-            yield row
-            row = by_id.get(row["supersedes"]) if row["proposer"] == "review_edit" else None
-
     at = me["valid_from"]
-    *_, said = wordings(me)  # no date stated is judged on the first wording: an edit stamps a new recorded_at
+    *_, said = _wordings(by_id, me)  # no date stated is judged on the first wording: an edit stamps a new recorded_at
     mates = {first: row for start, first, row in values if first != claim_id and start == at}
     held = {first for _, first, _ in values}
     for row in sorted(rows, key=lambda r: r["id"]):  # a value an undo returned to review holds its place: a mate too
-        *_, root = wordings(row)
+        *_, root = _wordings(by_id, row)
         if (row["review_status"] == "pending" and row["day_place"] is not None
                 and (row["valid_from"] or row["recorded_at"]) == at
                 and root["id"] not in held):
             mates[root["id"]] = row  # the newest wording
     mates = [row for _, row in sorted(mates.items(), key=lambda m: (m[1]["day_place"] or 0, m[0]))]
-    named = {w["supersedes"] for w in wordings(me)}
+    named = {w["supersedes"] for w in _wordings(by_id, me)}
     last = (said["valid_from"] in (None, said["recorded_at"]) or not mates or mates[-1]["forgotten"]
-            or any(w["id"] in named for m in mates for w in wordings(m)))
+            or any(w["id"] in named for m in mates for w in _wordings(by_id, m)))
     places = [r["day_place"] for r in rows if r["id"] != claim_id and r["day_place"] is not None
               and (r["valid_from"] or r["recorded_at"]) == at]
     place = max(places, default=-1) + 1 if last else min(places, default=1) - 1
-    for w in wordings(me):  # every wording keeps it, the pending one an edit reworded too: an undo of the edit
+    for w in _wordings(by_id, me):  # every wording keeps it, the pending one an edit reworded too: an undo of the edit
         conn.execute("UPDATE claims SET day_place = ? WHERE id = ?", (place, w["id"]))  # returns it to review
 
 
@@ -571,7 +574,7 @@ def quotes_overlap(a: str | None, b: str | None) -> bool:
 
 def _identity(by_id, key, quote, sources, valid_from, subject_key, supersedes) -> tuple[dict | None, str | None]:
     """What a proposal (normalized words `key`, `quote` from `sources`, the locators of one message) repeats, in one pass over all claims `by_id`:
-    (live claim, None) is a no-op that may restate its date, (live claim, "has_history") one that may not;
+    (live claim, None) is a no-op that may restate its date, (claim, "has_history") one that may not;
     (None, reason) stays pending (docs/LEDGER.md, "The same fact again"):
     "has_history" when these words, this source, or words its quote overlaps (`quotes_overlap`: any source, any
     status), have a history (dropped, forgotten, reworded); "same_quote" when its quote overlaps a live claim's (a
@@ -580,8 +583,14 @@ def _identity(by_id, key, quote, sources, valid_from, subject_key, supersedes) -
     def live(c):  # pending, or an accepted value, current or past, the owner did not forget
         return c["current"] or c["review_status"] == "accepted" and c["superseded_by"] is not None
 
-    removed = overlap = False
-    same = None
+    def lost(c):  # this source's card that a newer one ended, while that one waits: the owner has not decided yet
+        last = c
+        while last and last["review_status"] == "expired":
+            last = by_id.get(last["superseded_by"])
+        return (last and last is not c and last["review_status"] == "pending"
+                and c["evidence_locator"] in sources and c["supersedes"] == supersedes)
+
+    day, removed, overlap, same, known = _day(valid_from), False, False, None, None
     for match in by_id.values():
         same_words, same_quote = normalize(match["text"]) == key, quotes_overlap(quote, match["evidence_quote"])
         if not (same_words or same_quote or match["evidence_locator"] in sources):
@@ -590,12 +599,16 @@ def _identity(by_id, key, quote, sources, valid_from, subject_key, supersedes) -
         while (edit := by_id.get(row["superseded_by"])) and edit["supersedes"] == row["id"] \
                 and edit["proposer"] == "review_edit" and edit["review_status"] == "accepted":
             row = edit  # the owner's edit words the same value anew
-        if same is None and same_words and live(row) \
-                and (match["current"] or valid_from and _day(row["valid_from"]) == _day(valid_from)):
-            same = row
+        if same_words and live(row) and (match["current"] or day and _day(row["valid_from"]) == day):
+            same = same or row
+        elif same_words and day and (
+                # memory shows these very words for that day: a past value, before the day it ended
+                live(row) and row is match and supersedes is None and _day(match["since"]) <= day < _day(match["valid_to"])
+                or _day(match["valid_from"]) == day and lost(match)):
+            known = known or match
         removed = removed or row is not match or not live(match)  # anything but a live value
         overlap = overlap or same_quote
-    if same is not None:
+    if same := same or known:
         return same, "has_history" if removed else None
     if removed or overlap:
         return None, "has_history" if removed else "same_quote"  # the owner decides, or tells which
