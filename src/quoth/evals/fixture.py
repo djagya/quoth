@@ -27,7 +27,10 @@ CREATE TABLE sessions (id TEXT PRIMARY KEY, source TEXT NOT NULL, title TEXT,
     parent_session_id TEXT, profile_name TEXT, user_id TEXT);
 CREATE TABLE messages (id INTEGER PRIMARY KEY, session_id TEXT NOT NULL, role TEXT NOT NULL,
     active INTEGER NOT NULL, timestamp REAL NOT NULL, content TEXT, display_kind TEXT,
-    platform_message_id TEXT, compacted INTEGER NOT NULL DEFAULT 0);
+    platform_message_id TEXT, compacted INTEGER NOT NULL DEFAULT 0, tool_calls TEXT, message_uid TEXT,
+    absorbed_message_uids TEXT);
+CREATE TRIGGER messages_message_uid_insert AFTER INSERT ON messages WHEN new.message_uid IS NULL
+BEGIN UPDATE messages SET message_uid = lower(hex(randomblob(16))) WHERE id = new.id; END;
 """
 
 

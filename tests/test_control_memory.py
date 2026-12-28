@@ -18,6 +18,7 @@ import pytest
 
 from conftest import AccessTeam
 from quoth import __version__, sidecar
+from quoth.evals.fixture import STATE_SCHEMA
 from quoth.control.api import PREFIX, ControlApp
 from quoth.control.memory import MemoryViews, connect_ro
 from quoth.episodes import Episodes
@@ -48,13 +49,7 @@ def call(app, path, method="GET", body=None, token=None):
 def state_db(tmp_path):
     path = tmp_path / "state.db"
     db = sqlite3.connect(path)
-    db.executescript("""
-        CREATE TABLE sessions (id TEXT PRIMARY KEY, source TEXT NOT NULL, title TEXT,
-            parent_session_id TEXT, profile_name TEXT, user_id TEXT);
-        CREATE TABLE messages (id INTEGER PRIMARY KEY, session_id TEXT NOT NULL, role TEXT NOT NULL,
-            active INTEGER NOT NULL, timestamp REAL NOT NULL, content TEXT, display_kind TEXT,
-            platform_message_id TEXT, compacted INTEGER NOT NULL DEFAULT 0);
-    """)
+    db.executescript(STATE_SCHEMA)
     db.execute("INSERT INTO sessions(id, source) VALUES ('tg1', 'telegram')")
     db.executemany("INSERT INTO messages(id, session_id, role, active, timestamp, content) VALUES (?,?,?,?,?,?)", [
         (1, "tg1", "user", 1, 1_760_000_000.0, "[Ari] I keep the kayak in the blue shed."),

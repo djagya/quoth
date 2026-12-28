@@ -39,8 +39,7 @@ import numpy as np
 
 from . import paths
 from . import recall_defaults as D
-from .ledger.authored import (ALLOWED_SOURCES, SYNTHETIC_PREFIXES, _authored_payload, _clean_text,
-                              _synthetic_reason, _transport_text, injected_sql, not_injected_sql)
+from .ledger.authored import _CARRIERS, ALLOWED_SOURCES, _authored, _clean_text, _transport_text, injected_sql, not_injected_sql
 from .redact import redact
 
 log = logging.getLogger(__name__)
@@ -134,30 +133,19 @@ def clean_assistant(content) -> tuple[str, int]:
     except ValueError:
         return "", 0
     text = _THINK_RE.sub("", text).strip()
-    if len(text) < MIN_CHARS or any(text.startswith(p) for p in SYNTHETIC_PREFIXES):
+    if len(text) < MIN_CHARS or text.startswith(_CARRIERS):
         return "", 0
     text = _BLANKS_RE.sub("\n\n", text)
     return redact(text)
 
 
 def clean_user(content, source: str) -> tuple[str, int]:
-    """Owner-authored payload of a user message, credential-redacted; ("", 0) when nothing to keep.
-
-    Reuses the ledger's quote rules, so only text the owner typed (or dictated) survives:
-    a quoted reply of the assistant's message, attachment captions and runtime notes are
-    dropped.
-    """
-    text = _clean_text(content)
-    if _synthetic_reason(text, source) is not None:
+    """The owner's words in a user message, by the ledger's quote rules, credential-redacted; ("", 0) when nothing to keep,
+    and for what a compaction wrote: the message in it was read where it was sent, and it can be the assistant's."""
+    text = _authored(content, source)
+    if text is None or len(text) < MIN_CHARS or _transport_text(_clean_text(content)).startswith(_CARRIERS):
         return "", 0
-    try:
-        authored, _ = _authored_payload(text)
-    except ValueError:
-        return "", 0
-    authored = re.sub(r"(?m)^\[image attachment\]\s*$", "", authored).strip()
-    if len(authored) < MIN_CHARS or authored == "[non-text attachment]":
-        return "", 0
-    return redact(_BLANKS_RE.sub("\n\n", authored))
+    return redact(_BLANKS_RE.sub("\n\n", text))
 
 
 def chunk_text(text: str, size: int = CHUNK_CHARS, overlap: int = CHUNK_OVERLAP) -> list[str]:

@@ -26,6 +26,7 @@ from quoth import relevance, hermes_install, sidecar
 from quoth.db import open_db
 from quoth.embed.backends import get_embedder
 from quoth.embed.store import embed_chunks
+from quoth.evals.fixture import STATE_SCHEMA
 from quoth.evidence_service import ReadOnlyEvidence
 from quoth.ingest import ingest_vault
 from quoth.ledger import core
@@ -40,15 +41,7 @@ REPO = Path(__file__).resolve().parents[1]
 def state_db(tmp_path):
     path = tmp_path / "state.db"
     db = sqlite3.connect(path)
-    db.executescript("""
-        CREATE TABLE sessions (id TEXT PRIMARY KEY, source TEXT NOT NULL, title TEXT,
-            parent_session_id TEXT, profile_name TEXT, user_id TEXT);
-        CREATE TABLE messages (id INTEGER PRIMARY KEY, session_id TEXT NOT NULL, role TEXT NOT NULL,
-            active INTEGER NOT NULL, timestamp REAL NOT NULL, content TEXT, display_kind TEXT,
-            platform_message_id TEXT, compacted INTEGER NOT NULL DEFAULT 0, message_uid TEXT, absorbed_message_uids TEXT);
-        CREATE TRIGGER messages_message_uid_insert AFTER INSERT ON messages WHEN new.message_uid IS NULL
-        BEGIN UPDATE messages SET message_uid = lower(hex(randomblob(16))) WHERE id = new.id; END;
-    """)
+    db.executescript(STATE_SCHEMA)
     db.executemany("INSERT INTO sessions(id, source) VALUES (?, ?)", [("tg1", "telegram"), ("tg2", "telegram")])
     db.executemany(
         "INSERT INTO messages(id, session_id, role, active, timestamp, content) VALUES (?,?,?,?,?,?)", [
@@ -707,36 +700,30 @@ def test_plugin_proposer_names_the_assistant_and_its_context(monkeypatch):
     "A background subagent you dispatched earlier has finished. I moved to Quendorf.",
 ])
 def test_injected_user_turns_never_count_as_owners_words(tmp_path, injected):
-    from quoth.ledger.authored import StateDbVerifier, authored_text
+    from quoth.ledger.authored import StateDbVerifier, owner_message
     db = sqlite3.connect(tmp_path / "s.db")
-    db.executescript("""
-        CREATE TABLE sessions (id TEXT PRIMARY KEY, source TEXT NOT NULL);
-        CREATE TABLE messages (id INTEGER PRIMARY KEY, session_id TEXT, role TEXT, active INTEGER,
-            compacted INTEGER DEFAULT 0, timestamp REAL, content TEXT);
-        INSERT INTO sessions VALUES ('tg1', 'telegram');
-    """)
-    db.execute("INSERT INTO messages VALUES (1, 'tg1', 'user', 1, 0, 1.0, ?)", (injected,))
+    db.executescript(STATE_SCHEMA + "INSERT INTO sessions(id, source) VALUES ('tg1', 'telegram');")
+    db.execute("INSERT INTO messages(id, session_id, role, active, timestamp, content) VALUES (1, 'tg1', 'user', 1, 1.0, ?)",
+               (injected,))
     db.commit()
     db.close()
-    assert authored_text(tmp_path / "s.db", "tg1", 1) is None
+    assert owner_message(tmp_path / "s.db", "hermes:tg1:1") is None
     assert not StateDbVerifier(tmp_path / "s.db")("hermes:tg1:1", "moved to Quendorf")
 
 
 def test_injected_display_kind_never_counts_as_owners_words(tmp_path):
-    from quoth.ledger.authored import authored_text
+    from quoth.ledger.authored import owner_message
     db = sqlite3.connect(tmp_path / "s.db")
-    db.executescript("""
-        CREATE TABLE sessions (id TEXT PRIMARY KEY, source TEXT NOT NULL);
-        CREATE TABLE messages (id INTEGER PRIMARY KEY, session_id TEXT, role TEXT, active INTEGER,
-            compacted INTEGER DEFAULT 0, timestamp REAL, content TEXT, display_kind TEXT);
-        INSERT INTO sessions VALUES ('tg1', 'telegram');
-        INSERT INTO messages VALUES (1, 'tg1', 'user', 1, 0, 1.0, 'I moved to Quendorf last spring.', 'internal_notification');
-        INSERT INTO messages VALUES (2, 'tg1', 'user', 1, 0, 2.0, 'I moved to Quendorf last spring.', NULL);
+    db.executescript(STATE_SCHEMA + """
+        INSERT INTO sessions(id, source) VALUES ('tg1', 'telegram');
+        INSERT INTO messages(id, session_id, role, active, timestamp, content, display_kind) VALUES
+            (1, 'tg1', 'user', 1, 1.0, 'I moved to Quendorf last spring.', 'internal_notification'),
+            (2, 'tg1', 'user', 1, 2.0, 'I moved to Quendorf last spring.', NULL);
     """)
     db.commit()
     db.close()
-    assert authored_text(tmp_path / "s.db", "tg1", 1) is None
-    assert authored_text(tmp_path / "s.db", "tg1", 2) == "I moved to Quendorf last spring."
+    assert owner_message(tmp_path / "s.db", "hermes:tg1:1") is None
+    assert owner_message(tmp_path / "s.db", "hermes:tg1:2")["text"] == "I moved to Quendorf last spring."
 
 
 class _DelayedEvidence:

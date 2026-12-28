@@ -53,6 +53,28 @@ Index rebuild needed: no, from 0.17.0 to 0.20.5 and from 0.22.0. Yes from 0.15.0
 
 ### Changed
 
+- **A quote is the owner's only when it is in a message as they sent it.** Hermes joins neighbouring messages into one row
+  at a compaction, and can write the assistant's reply as a user row. `propose_claim` and `owner_messages` now read a message
+  from the first row that holds it, as approvals do, so replied-to text, a neighbour or the assistant's reply no longer
+  passes as the owner's words, and a message joined to another can still be quoted. A memory cites the row its message was sent in.
+  What Hermes stored joined from the start (its `/retry` does, and a Hermes from before late September 2026 joined replies without a note)
+  can neither be quoted nor approve anything: say it again.
+  Nor can a reply in which the end of the quoted text is not known (`"]` and an empty line come twice, or `"]` ends it), which every
+  reply by voice was until Hermes changed their form in the summer of 2026.
+  On a Hermes from before `message_uid` (late September 2026) copies are told apart by their time and words alone.
+- **What Hermes writes into a chat by itself is not the owner's.** Its prompts to the assistant ("You've reached the maximum
+  number of tool-calling iterations …", `[System: Your previous response …]`), a running process's heartbeat, a location
+  pin and a handoff from the terminal counted as the owner's messages, because Hermes does not mark those rows; so did a
+  notice that `/branch` copied without its mark. They are no longer listed, quoted or searched for: a message that begins with
+  a bracket is Hermes's, whatever form it adds next (a link and `[TODO]: …` aside). Its lines about a file (`[Replied-to audio … saved at …]`,
+  `[screenshot]`) and about where a message came from, the transcript of a voice note replied to, and the page or file an
+  `@url:` or `@file:` brought in are cut from the owner's text. The words after a reply to a scheduled report (Hermes from
+  November 2026) are the owner's, the report is not. A message with a line such as `[Your Name]` in it stays the owner's.
+- **A message is found by its id.** `owner_messages` with a right message id under a wrong session returns the message with its
+  true `locator`, and `propose_claim` stores the true one. Before, it answered `message_not_found`.
+- **More credentials stay out.** "The password for the router is …", a JWT and a token in a link (`?token=…`) are refused
+  (`credential`) and masked in chat text (the last two).
+- The memory-review skill says what to do for "forget #12" when no memory has that id.
 - Recall's header, the plugin's guide and the core header say the same of an `[unreviewed]` memory: your summary of
   the owner's words (the quote was checked, the wording was not).
 - The prefetch log has one `tool` line for every tool call of the assistant, with its `outcome` (`ok`, a decision or

@@ -304,7 +304,8 @@ OWNER_MESSAGES_SCHEMA = {
         "unreviewed; runtime and injected turns excluded). Each message has a hermes:<session>:<message> "
         "locator and timestamp: to keep a fact from it, call propose_claim with its exact words as quote "
         "and that locator. Pages: pass next_offset back as offset. A listed text is cut at 4,000 characters "
-        "(truncated=true): pass its locator alone to read that one message whole. Each message lists the "
+        "(truncated=true): pass its locator alone to read that one message whole. Cite the locator in the "
+        "answer, not the one you asked with: a wrong session in it is put right. Each message lists the "
         "memories already taken from it (cited_by); propose only facts not there; never reword a listed fact "
         "(into another language either); use supersedes only when the owner's words correct or update a "
         "listed fact."),

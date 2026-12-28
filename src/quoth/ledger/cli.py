@@ -134,11 +134,11 @@ def main(argv=None) -> int:
             state_db = a.state_db or paths.hermes_state_db()
             verifier = StateDbVerifier(state_db) if a.origin == "owner_statement" else None
             # As the sidecar does: one message however many rows hold it, and no date given means when it was written.
-            copies = message_copies(state_db, a.locator)[1:] if a.locator else ()
-            valid_from = a.valid_from or (message_time(state_db, a.locator) if a.locator else None)
+            locator, *copies = message_copies(state_db, a.locator) if a.locator else [None]
+            valid_from = a.valid_from or (message_time(state_db, locator) if locator else None)
             return _decided(conn, ledger_path, core.propose(
                 conn, text=a.text, kind=a.kind, origin=a.origin, proposer=a.proposer, reason=a.reason,
-                evidence_quote=a.quote, evidence_locator=a.locator, confidence=a.confidence,
+                evidence_quote=a.quote, evidence_locator=locator, confidence=a.confidence,
                 subject_key=a.subject_key, supersedes=a.supersedes, verifier=verifier, valid_from=valid_from,
                 auto=a.auto, copies=copies))
         elif a.cmd == "accept":

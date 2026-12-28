@@ -197,7 +197,8 @@ time, review round or not, with the owner's message as `approval_quote`:
 | "forget #12" | `action=forget id=12 reason=<their words, or "owner asked">`; then say what was forgotten (read it back from the result) |
 | "#12: new text" | `action=edit id=12 text=<new text>`; then say how the line now reads (from the result) |
 
-If the call refuses (no such id, not current), say so and change nothing. A message that
+If the call refuses (no such id, not current), say so and change nothing. For "forget #N"
+where N is no memory, say that no memory has that id and ask which one they mean. A message that
 names memories by `#N` forgets only those. Inside a round
 the same message still means memory 12, not item 12; "forget 12" without `#`
 means item 12 of the round. Do not ask which is meant for a `#`.

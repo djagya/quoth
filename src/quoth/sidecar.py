@@ -1022,10 +1022,13 @@ class Quoth:
                 raise SidecarError("valid_from_required")  # never "since today" by default
             valid_from = valid_from or (note or {}).get("note_date")
         else:
-            verifier = StateDbVerifier(self.state_db) if self.state_db else None
+            verifier = None
             if locator and self.state_db:
-                copies = message_copies(self.state_db, locator)[1:]  # one message, however many rows hold it
+                # One message, however many rows hold it, cited by the one it was sent in.
+                locator, *copies = message_copies(self.state_db, locator)
                 valid_from = valid_from or message_time(self.state_db, locator)
+                said = StateDbVerifier(self.state_db)(locator, quote)  # state.db is read before the lock, not under it
+                verifier = lambda _locator, _quote: said  # noqa: E731
         with self.lock:
             result = ledger.propose(
                 self.conn, origin=origin, reason=reason, evidence_quote=quote or None,
@@ -1390,6 +1393,7 @@ class Quoth:
         times, UTC; `until` defaults to a day after `since`), oldest first, a page at a time, read
         from state.db with the quote check's rules (`authored.owner_messages`): each locator with
         a quote from its text passes `propose_claim`'s quote check. With `locator`, that one message, whole.
+        Its session may be wrong (message ids are unique): the message comes with its true locator.
         Each message lists the claims already taken from it, or from any copy of it, that still stand (`cited_by`)."""
         if self.state_db is None:
             raise SidecarError("state_db_unconfigured", 503)
@@ -1408,13 +1412,13 @@ class Quoth:
                 **result, "messages": self._cited(result["messages"])}
 
     def _cited(self, messages: list[dict]) -> list[dict]:
-        """Each message with `cited_by`: the claims taken from it or from any copy of it (`message_copies`) that
+        """Each message with `cited_by`, in place of its `copies`: the claims taken from any of them that
         still stand: pending, or accepted current or past (one ledger query for the page), oldest first."""
-        copies = {m["locator"]: message_copies(self.state_db, m["locator"]) for m in messages}
         with self.lock:
-            cited = ledger.cited_by(self.conn, [loc for locs in copies.values() for loc in locs])
-        return [m | {"cited_by": sorted({c["id"]: c for loc in copies[m["locator"]] for c in cited[loc]}.values(),
-                                        key=lambda c: c["id"])} for m in messages]
+            cited = ledger.cited_by(self.conn, [loc for m in messages for loc in m["copies"]])
+        for m in messages:
+            m["cited_by"] = sorted((c for loc in m.pop("copies") for c in cited[loc]), key=lambda c: c["id"])
+        return messages
 
     def _submit_lanes(self, query: str, session_id: str, k_candidates: int = 0) -> list:
         return [(lane, lane.submit(query, session_id, k_candidates)) for lane in self._lanes()]
@@ -1867,19 +1871,8 @@ def prefetch_query(raw: str) -> str:
     the owner's quotes reduce it to what the owner wrote. Text without any Hermes framing
     (eval questions, other callers) passes through unchanged apart from the cap.
     """
-    from .ledger.authored import _authored_payload, _clean_text, _synthetic_reason
-    text = _clean_text(raw)
-    if not text:
-        return ""
-    if _synthetic_reason(text, "telegram") is not None:
-        return ""
-    try:
-        authored, _ = _authored_payload(text)
-    except ValueError:
-        return ""
-    if not authored or authored == "[non-text attachment]":
-        return ""
-    return authored[:QUERY_MAX_CHARS].strip()
+    from .ledger.authored import _authored
+    return (_authored(raw, "telegram") or "")[:QUERY_MAX_CHARS].strip()
 
 
 def format_episodes(hits: list[dict], header: str = EPISODES_HEADER) -> list[str]:
