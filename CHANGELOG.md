@@ -76,6 +76,7 @@ Index rebuild needed: no, from 0.17.0 to 0.20.5 and from 0.22.0. Yes from 0.15.0
 - **`episode_search` over the owner's chats follows the same rules.** Its index holds each message as it was sent, once. After
   this upgrade, and any later one that changes the rules, the sidecar reads the chats again in the background (some ten
   minutes for 90,000 messages) and deletes what is not the owner's; new messages are found once it has caught up.
+  Should it take more than 15 minutes, `quoth health` shows both chat indexes as stale until then.
 - **A message is found by its id.** `owner_messages` with a right message id under a wrong session returns the message with its
   true `locator`, and `propose_claim` stores the true one. Before, it answered `message_not_found`.
 - **More credentials stay out.** "The password for the router is …", a JWT and a token in a link (`?token=…`) are refused

@@ -338,7 +338,7 @@ class Episodes:
         def wanted() -> bool:  # the review assist waits for the lane's lock, or the sidecar stops
             return LOCK_WANTED.is_set() or stop is not None and stop.is_set()
 
-        done = False
+        done, read = False, set()
         while not (done or wanted()):
             with authored._open(p) as src:
                 sent = authored._Sent(src)
@@ -358,10 +358,11 @@ class Episodes:
                     elif row.injected:
                         stats["injected"] += 1
                         continue
-                    elif sent.message(row).id != row.id:
-                        stats["duplicates"] += 1  # a copy: the message is read where it was sent
+                    elif (row := sent.message(row)).id in read:
+                        stats["duplicates"] += 1  # a copy
                         continue
                     else:  # one the owner took back (/undo) is not read; one the lane holds stays
+                        read.add(row.id)
                         words = sent.owners(row)
                         shown = words and any(r.visible or (r.session, r.id) in held for r in sent.copies(row))
                         text, hits = _kept(words if shown else None)

@@ -454,7 +454,8 @@ def test_a_page_ends_at_the_next_row_when_the_assist_waits(tmp_path, state_db, m
 
 @pytest.mark.parametrize("page", [1, 2, 2000])
 def test_owner_lane_is_read_again_when_the_rules_change(tmp_path, state_db, monkeypatch, page):
-    """What an older version stored and the rules no longer give is deleted; all else keeps its row and its vectors."""
+    """What an older version stored and the rules no longer give is deleted; all else keeps its row and its vectors (a
+    text stored under a copy is stored again under its own row)."""
     monkeypatch.setattr(ep, "SCAN_PAGE", page)
     _add(state_db, OWNER_ROWS)
     notice = "You've reached the maximum number of tool-calling iterations allowed. Please summarise."
@@ -509,6 +510,26 @@ def test_owner_lane_is_read_again_when_the_rules_change(tmp_path, state_db, monk
     d.embed(100)
     assert d.search("maximum number of tool-calling iterations", k=1)["hits"][0]["message_id"] != 60
     assert d.ingest(state_db)["scanned"] == 0
+    d.close()
+
+
+def test_a_message_from_a_chat_handed_over_is_read_from_the_copy_that_reaches_the_lane(tmp_path, state_db):
+    """Its own row was passed while the chat was a terminal's; Hermes's /handoff makes the same session a Telegram one."""
+    typed = "Typed in the terminal before the handoff."
+    with sqlite3.connect(state_db) as db:
+        db.execute("INSERT INTO sessions(id, source) VALUES ('cli1', 'cli')")
+    _add(state_db, [(70, "cli1", "user", 1, 0, 1_760_700_000.0, typed), (71, "tg1", "user", 1, 0, 1_760_700_001.0, "Said in the other chat.")])
+    d = ep.Episodes(tmp_path / "owner.db", model="hash-ngram", role="owner")
+    d.ingest(state_db)
+    with sqlite3.connect(state_db) as db:
+        db.execute("UPDATE sessions SET source = 'telegram' WHERE id = 'cli1'")
+        db.execute("UPDATE messages SET message_uid = 'typed', active = 0, compacted = 1 WHERE id = 70")
+    _add(state_db, [(72, "cli1", "user", 1, 0, 1_760_700_000.0, typed)])  # carried on by a compaction
+    with sqlite3.connect(state_db) as db:
+        db.execute("UPDATE messages SET message_uid = 'typed' WHERE id = 72")
+    for _ in range(2):
+        d.ingest(state_db)
+        assert [r[0] for r in d.conn.execute("SELECT message_id FROM episode_messages WHERE text = ?", (typed,))] == [70]
     d.close()
 
 
