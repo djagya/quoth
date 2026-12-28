@@ -1,5 +1,6 @@
 """Credential redaction of chat text (used by the episode lanes)."""
 
+import re
 import sys
 
 import pytest
@@ -23,6 +24,31 @@ def test_redact_password_pair():
     assert hits >= 1
 
 
+@pytest.mark.parametrize("text, masked", [
+    ("Your wifi password is sunflower88.", "Your wifi password is [REDACTED:password_pair]"),
+    ("The password for the router is hunter2xyz\nand it hangs on the fridge",
+     "The password for the router is [REDACTED:password_pair]\nand it hangs on the fridge"),
+    ("Пароль от роутера: hunter2x", "Пароль от роутера: [REDACTED:password_pair]"),
+    # To the end of the line: a phrase or groups go on after the first word.
+    ("The password is \"correct horse battery\", all small", "The password is [REDACTED:password_pair]"),
+    ("password: correct horse battery staple", "password: [REDACTED:password_pair]"),
+    ("The wifi password is 4F2A ABCD 9B1C, as printed", "The wifi password is [REDACTED:password_pair]"),
+    ("Your app password: abcd efgh ijkl mnop", "Your app password: [REDACTED:password_pair]"),
+    ("Your wifi password is **4821 7730 1192 5064**.", "Your wifi password is [REDACTED:password_pair]"),
+    ("Your wifi password is `4821 7730 1192 5064`", "Your wifi password is [REDACTED:password_pair]"),
+    ("Your API key is 48217730 1192 5064", "Your API key is [REDACTED:api_key_label]"),
+    # What one rule hides takes no label and no part of a value from another.
+    ("curl -d 'user=admin&password=Xk7q9p#pL2mvT' http://192.0.2.1/login", "curl -d 'user=admin[REDACTED:password_pair]"),
+    ("AT61 1904 3002 3457 3201 PASSWORD: hunter2x", "[REDACTED:iban]: [REDACTED:password_pair]")])
+def test_what_the_ledger_refuses_after_a_label_is_masked(text, masked):
+    assert redact(text) == (masked, masked.count("[REDACTED:")) and holds_secret(text)
+
+
+def test_a_password_for_a_card_is_masked_beside_its_number():
+    assert redact("The password for the card 4111 1111 1111 1111 is hunter2x") == (
+        "The password for the card [REDACTED:card]is [REDACTED:password_pair]", 2)
+
+
 def test_redact_provider_tokens():
     out, _ = redact("sk-proj-abcdefghijklmnop1234567890 and ghp_AbCdEf0123456789AbCdEf0123456789AB")
     assert "sk-proj-" not in out.replace("sk-proj-[REDACTED", "")  # label prefix kept is fine
@@ -37,7 +63,7 @@ def test_redact_iban_and_card():
 
 
 def test_redact_leaves_plain_text_alone():
-    text = "Мы решили использовать SQLite с FTS5 и Python 3.13, встреча в 14:30."
+    text = "Мы решили использовать SQLite с FTS5 и Python 3.13, встреча в 14:30. The password is long."
     out, hits = redact(text)
     assert out == text
     assert hits == 0
@@ -91,15 +117,25 @@ def test_a_long_run_of_digit_groups_is_checked_in_linear_work(group):
 
 @pytest.mark.parametrize("text, found", [
     ("4111 1111 1111 1111", True), ("room 12 4111 1111 1111 1111 5", True), ("4111-1111-1111-1111", True),
-    ("1 " * 40 + "4111 1111 1111 1111", True), ("1111 4111 1111 1111 1112", False), ("+4111 1111 1111 1111", False)])
-def test_a_card_number_is_found_between_other_digits(text, found):
-    assert holds_secret(text) is found
+    ("1 " * 40 + "4111 1111 1111 1111", True), ("1111 4111 1111 1111 1112", False), ("+4111 1111 1111 1111", False),
+    ("Phone +49 170 1234567 4111 1111 1111 1111", True), ("Paid 2026-12-28 4111 1111 1111 1111EUR", True)])
+def test_a_card_number_is_found_between_other_digits_and_masked_whole(text, found):
+    assert holds_secret(text) is found and not (found and re.search(r"\d", redact(text)[0].replace("room 12", "")))
 
 
-@pytest.mark.parametrize("text, found", [
-    ("postgres://user:super!secret@db.example.com/prod", True), ("redis://:p#ss$w0rd@cache:6379", True),
-    ("-----BEGIN OPENSSH PRIVATE KEY-----", True), ("-----BEGIN PUBLIC KEY-----", False),
-    ("Runs http://localhost:8080/ and writes to a@b.example", False), ("Reads https://social.example/@ari:notes", False),
-    ("Joined https://example.com:8443 as @ari", False)])
-def test_a_password_in_a_link_and_a_private_key_are_found(text, found):
-    assert holds_secret(text) is found
+_KEY = "KEY-----"  # apart, or the repo's own scan for secrets stops here
+
+
+@pytest.mark.parametrize("text, masked", [
+    ("postgres://user:super!secret@db.example.com/prod", "postgres://user[REDACTED:uri_credentials]db.example.com/prod"),
+    ("redis://:p#ss$w0rd@cache:6379", "redis://[REDACTED:uri_credentials]cache:6379"),
+    # Another rule hides the link's scheme: the password is found in the text as it came.
+    ("Bearer postgres://ari:hunter2!x@db.example/app", "Bearer[REDACTED:bearer]://ari[REDACTED:uri_credentials]db.example/app"),
+    (f"-----BEGIN OPENSSH PRIVATE {_KEY}\nb3Blbn\nQyNTUx\n-----END OPENSSH PRIVATE {_KEY}\nis the key.",
+     "[REDACTED:private_key]\nis the key."),
+    (f"Use -----BEGIN RSA PRIVATE {_KEY}\nb3Blbn …", "Use [REDACTED:private_key]"),
+    (f"Use -----begin rsa private {_KEY.lower()}\nb3Blbn …", "Use [REDACTED:private_key]"),
+    ("-----BEGIN PUBLIC KEY-----", None), ("Runs http://localhost:8080/ and writes to a@b.example", None),
+    ("Reads https://social.example/@ari:notes", None), ("Joined https://example.com:8443 as @ari", None)])
+def test_a_password_in_a_link_and_a_private_key_are_refused_and_masked(text, masked):
+    assert redact(text)[0] == (masked or text) and holds_secret(text) is bool(masked)

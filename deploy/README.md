@@ -65,9 +65,10 @@ Answer these in the upgrade request, before anything on the host changes:
    nudge, `quoth health`) by its versioned path, before activating it: with the exact command line of
    the job, on copies of the files it writes (a second pointer, staging and receipts folder; a copy of
    the ledger). A removed flag or a refused index shows there, not in the first night.
-4. **Keep a way back, if you want one.** An older release refuses an index that a newer one refreshed, and the
+4. **Keep a way back, if you want one.** A release up to 0.22.0 refuses an index that a later one refreshed, and the
    nightly run deletes old snapshots. Hard-link the live snapshot's `.db` and `.manifest.json` into a folder
-   outside staging first; to serve them again, link both back at the path the manifest names (`db`).
+   outside staging first; to serve them again, link both back at the path the manifest names (`db`) and point
+   `serving.db` at it.
 5. Activate, restart, reinstall the plugin, then run every job once for real and read its result.
 
 ### The fixed path: `quoth-current`

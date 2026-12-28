@@ -180,6 +180,7 @@ _IMAGE = ("[The user sent an image~ Here's what I can see:\nA red bike by a wall
     # The transcript of a voice note the owner replies to stands before their words, in quotes.
     (f'"You are allergic to penicillin."\n\nI sold the kayak yesterday.\n\n{_REPLIED_VOICE}', "I sold the kayak yesterday."),
     (f'[Ari] "You are allergic to penicillin."\n\nI sold the kayak yesterday.\n\n{_REPLIED_VOICE}', "I sold the kayak yesterday."),
+    (f'"\n\nYou are allergic to penicillin."\n\nI sold the kayak yesterday.\n\n{_REPLIED_VOICE}', "I sold the kayak yesterday."),
     (f'[Ari] "You are "allergic"\n\nto penicillin."\n\nI sold the kayak yesterday.\n\n{_REPLIED_VOICE}', None),
     (f'[Ari] "You are "allergic"\n\nto penicillin."\n\n{_REPLIED_VOICE}', None),
     (f'[Ari] "You are allergic to penicillin."\n\n{_REPLIED_VOICE}', None),
@@ -225,7 +226,7 @@ _IMAGE = ("[The user sent an image~ Here's what I can see:\nA red bike by a wall
 ], ids=["summary-tail", "two-end-markers", "merged", "carrier-replay-reply", "replay-reply", "replay", "replay-only", "todo-folded", "carrier-todo", "todo-only", "continuation-marker", "standalone", "image-tag", "image-no-tag", "image-only",
         "quote-ends-early", "tag-after-the-quote", "tag-in-the-quote", "link-after-the-early-end", "cron-reply", "own-reply", "origin", "origin-reply",
         "replied-to-file", "image-lines", "words-behind-an-image", "broken-parts", "failed-download", "image-row", "link", "image-link", "observed-tag", "their-voice",
-        "their-voice-tag", "their-voice-ends-early", "their-voice-ends-early-nothing-said", "their-voice-only", "their-voice-behind-the-owners", "their-voice-behind-a-file", "voice-and-file", "voice-and-file-text", "voice-and-text", "two-voices", "name-colon", "name-note",
+        "their-voice-tag", "their-voice-blank-line", "their-voice-ends-early", "their-voice-ends-early-nothing-said", "their-voice-only", "their-voice-behind-the-owners", "their-voice-behind-a-file", "voice-and-file", "voice-and-file-text", "voice-and-text", "two-voices", "name-colon", "name-note",
         "name-brackets", "name-long", "model-note", "skills-note", "time", "older-time", "attached-to-a-reply", "early-end-in-a-file", "attached", "warnings",
         "mark-in-the-quote", "early-end-attached", "early-end-warnings", "early-end-todo", "early-end-merged", "early-end-voice",
         "early-end-voice-photo", "early-end-nothing-said", "own-day", "own-time", "own-page-tag", "own-page", "name-digit"])

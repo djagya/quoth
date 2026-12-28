@@ -86,7 +86,7 @@ more as soon as it ends. A failed request, or one whose process ended before it 
 is asked again by the next check, for the same chats. A sidecar outage refreshes no other chat: a chat whose turn
 found the sidecar down is listed in that file with the core its prompt would hold, and once the sidecar answers,
 only the listed chats that hold no core or another one are refreshed (`--session <id>`), once. A Hermes without
-`sessions refresh-prompts` (exit 2) is asked once: the plugin logs one warning and stops asking, and
+`sessions refresh-prompts` (exit 2) is asked once per process: the plugin logs one warning and stops asking, and
 `quoth health` shows the sidecar row WARN (running chats keep an old core until they restart). Each
 request names the plugin's version (`User-Agent: quoth-plugin/<version>`, then `refresh-unsupported`
 when that applies); `quoth health` warns when the version differs from the sidecar's (a plugin that sends
@@ -182,7 +182,7 @@ to 3 `closest` claims. Kinds: `identity`, `preference`,
 | `apply` | yes | `ids` (≤ 200), or `bucket` (`duplicate`, `covered`, `stale`, `reject`) with `bucket_stamp` |
 | `accept`, `reject` | yes | `ids` (≤ 50); on an unreviewed auto-added memory, accept marks it reviewed and reject drops it |
 | `edit` | yes | one `id`, `text` (the owner's own, from their "N: text"), `kind` |
-| `forget` | yes | one accepted `id`, `reason` |
+| `forget` | yes | one accepted `id`, `reason`; the result's `restored` lists the memories it had replaced that are current again |
 | `undo` | yes | – (reverts what the owner's previous message decided) |
 
 Decisions carry `approval_quote`, the owner's whole reply in this turn, verbatim. The
@@ -223,13 +223,15 @@ default, or `owner`). Returns `{origin, answer_use, model, hits}`; each hit has 
 a day after `since`), `limit` (1–50, default 20), `offset` (a position in the range: pass `next_offset` back). Lists the owner's messages
 written in that range, oldest first, read from Hermes `state.db` with the quote check's rules:
 `{since, until, messages, next_offset}`, each message `{locator, timestamp, text}` (the
-authored text, cut at 4,000 characters, `truncated` when cut). Runtime, injected and
+authored text, cut at 4,000 characters, `truncated` when cut). A Telegram reply also has `replying_to`: the text it
+answers, as Hermes quoted it, usually the assistant's, past 1,000 characters its first and last 500. It says what the
+owner's words point to and is never evidence: a quote from it does not verify. Runtime, injected and
 synthetic turns never appear; short messages and the same words said at another time do, at once. A message is listed
 once, as it was sent, however many rows a compaction made of it or joined it to
 ([one message, many rows](LEDGER.md#guided-review)). `offset` counts the range's rows. A quote copied from a
 message's text with its `locator` passes `propose_claim`'s check. With `locator` alone
 (`hermes:<session>:<message>`) it returns that one owner's message whole, never cut:
-`{messages: [{locator, timestamp, text, truncated: false, cited_by}]}`, redacted as the list is
+`{messages: [{locator, timestamp, text, truncated: false, cited_by}]}` (`replying_to` whole too), redacted as the list is
 (`404 message_not_found` when the message id is not an owner's message the list would show, nor a
 copy of one). The session in the asked locator does not matter, for message ids are unique: cite the `locator` in the
 answer, the true one. A long

@@ -635,6 +635,29 @@ def test_a_correction_brought_back_replaces_the_wrong_value_again(provider, serv
         assert [c["id"] for c in core.accepted_current(app.conn)] == [new]
 
 
+def test_a_correction_brought_back_after_a_newer_value_is_refused(provider, served, state_db):
+    """The forget's `restored` was replaced since: nothing changes, and the assistant asks (the memory-review skill)."""
+    app, _ = served
+
+    def lives_in(city, day, **more):
+        new = core.propose(app.conn, text=f"Alex lives in {city}.", kind="identity", valid_from=day, proposer="assistant",
+                           origin="assistant_proposal", subject_key="home_city", **more)["claim"]["id"]
+        return core.accept(app.conn, new)["id"]
+
+    with app.lock:
+        wrong = lives_in("Aldorf", "2025-03-01")
+        right = lives_in("Quendorf", "2024-01-01", supersedes=wrong)
+    say(state_db, f"forget #{right}")
+    gone = _call(provider, "review_claims", action="forget", id=right, approval_quote=f"forget #{right}")["results"][0]
+    assert gone["restored"] == [wrong]
+    with app.lock:
+        newer = lives_in("Tarn Valley", "2025-06-01")
+    back = {"reason": "r", **{k: gone[k] for k in ("text", "kind", "valid_from", "subject_key")}}
+    assert _call(provider, "propose_claim", supersedes=wrong, **back)["error"] == "supersedes_not_current"
+    with app.lock:
+        assert [c["id"] for c in core.accepted_current(app.conn)] == [newer] and not core.pending_current(app.conn)
+
+
 def test_undo_reverts_only_the_message_right_before_it(provider, served, state_db):
     app, _ = served
     with app.lock:
