@@ -34,9 +34,12 @@ HERMES_PROMPTS = (
     "The interrupted request was:\n<interrupted_request>",
 )
 # Hermes display kinds of rows the gateway injects into a chat as role='user'.
-INJECTED_DISPLAY_KINDS = ("internal_notification", "hidden", "async_delegation_complete")
+INJECTED_DISPLAY_KINDS = ("internal_notification", "hidden", "async_delegation_complete", "process_complete")
 STRIPPABLE_RUNTIME_NOTE_PREFIXES = ("[System note:", "[Note: ")
 _LANGUAGE_SERVER = "[System note: the language server reported"  # what follows this one is Hermes's too
+# How a message begins that Hermes sends by itself, when it lost its mark or never had one.
+_BY_ITSELF = (*HERMES_PROMPTS, _LANGUAGE_SERVER, "[System: ", "[SYSTEM", "[ASYNC ", "[Continuing toward", "[Cron", "[kanban",
+              "[IMPORTANT: Background process", "[IMPORTANT: MCP servers", "[Planning state preserved", "[Your ")
 
 _WS_RE = re.compile(
     r"[ \t\r\f\v\x1e\x1f\x85\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+"
@@ -76,9 +79,6 @@ _FILE_NOTE_RE = re.compile(
     r"(?m)^(?:" + SENDER_TAG + r"\s+)?\[(?:screenshot(?: detail=\w+)?(?=\])|Image attached at|Replied-to \w+|User sent [\w ]+:"
     r"|Telegram [^\]\n]+ skipped:|The user attempted to send|voice message could not be transcribed)[^\]\n]*\]"
     r"(?: \[Any transcript quoted above[^\]\n]*\])?\s*$")
-# How a row begins that Hermes writes for something the owner sent (a reply, a file, a command, a message while it works).
-_FOR_OWNER_RE = re.compile(re.escape(_REPLY) + r"|\[The user |\[OUT-OF-BAND USER MESSAGE|" + _COMMAND
-                           + _FILE_NOTE_RE.pattern.removeprefix("(?m)"), re.MULTILINE)
 # What Hermes adds behind a message: lines that are brackets whole, and what the owner's "@file:" or "@url:" named.
 _NOTE_RE = re.compile(r"(?:\[[^\]]*\] ?)+")
 _ATTACHED_RE = re.compile(r"(?s)\n\n--- (?:Context Warnings|Attached Context) ---\n.*")
@@ -398,12 +398,10 @@ class _Sent:
                         or self._noticed(sent)) else words
 
     def hermes(self, sent: _Row) -> bool:
-        """Whether Hermes wrote the message `sent` by itself. Not so a joined row, nor what it writes for something the owner
-        sent (a reply, a file, a voice note, a command), whether or not their words can be told in it."""
-        turn = _strip_leading_runtime_notes(_live_turn(_transport_text(sent.content)))
-        turn = _LEADING_TAG_RE.sub("", turn) or turn
-        return bool(sent.injected) or self._noticed(sent) or not sent.joined and (
-            not turn or bool(_HERMES_RE.match(turn) and not _FOR_OWNER_RE.match(turn)))
+        """Whether Hermes wrote the message `sent` by itself, as far as is known. What came through the chat app (it has an id
+        there), a joined row and any form not listed may be the owner's, whether or not their words can be told in it."""
+        return bool(sent.injected) or not (sent.ident or sent.joined) and (self._noticed(sent) or _LEADING_TAG_RE.sub(
+            "", _transport_text(sent.content)).startswith(_BY_ITSELF))
 
     def _noticed(self, sent: _Row) -> bool:
         """Whether `sent` is a notice of Hermes's (or the assistant's text) that lost its mark: a /branch copies it without,

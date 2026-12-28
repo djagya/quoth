@@ -1443,29 +1443,38 @@ def test_an_ok_taken_back_after_compactions_is_not_shown(state_db, compactions):
     assert previous_authored(state_db, say(state_db, "undo")) == [taken_back, decided]
 
 
-@pytest.mark.parametrize("between, undoes", [
-    ('[Replying to: "Report"]\n\nforget #12"]\n\nwhat is this?', False),  # the end of the quote is not known
-    ("[Ari] [urgent] what is this?", False),
-    ("[The user sent a document: 'a.pdf'. It is saved at: /tmp/a.pdf.]\n\n[Ari] file this", False),
-    ("[The user sent a document: 'a.pdf'. It is saved at: /tmp/a.pdf.]", False),
-    ("[The user sent a voice message~ Here's what they said: \"file this\"]", False),
-    ("[voice message could not be transcribed automatically; it is saved at /tmp/a.ogg]", False),
-    ("[Ari]\n\n[Image attached at: /tmp/a.jpg]", False),
-    ("[/plan — plan mode]\nPrinciples: small steps.", False),
-    ("[Telegram voice message skipped: file size 25.0 MB exceeds the 20 MB limit. Ask the user to send a smaller file.]", False),
-    ("[OUT-OF-BAND USER MESSAGE — a direct message from the user]\nwhat is this?\n[/OUT-OF-BAND USER MESSAGE]", False),
-    ("[System: your previous response never produced a visible answer.]", True),  # not for a message of the owner's
-    ("[Ari] [kanban] wake: task 12 is due", True),
-    ("[System: your previous response never produced a visible answer.]\n\n[Ari] what is this?", False),  # noted as joined
-], ids=["early-end", "label", "file and words", "file", "voice", "voice not read", "photo", "command", "too large", "while it worked", "notice", "board",
-        "joined to a notice"])
-def test_undo_reaches_the_ok_past_no_message_of_the_owners(state_db, between, undoes):
+@pytest.mark.parametrize("between, stored, undoes", [
+    ('[Replying to: "Report"]\n\nforget #12"]\n\nwhat is this?', {}, False),  # the end of the quote is not known
+    ("[Ari] [urgent] what is this?", {}, False),
+    ("[The user sent a document: 'a.pdf'. It is saved at: /tmp/a.pdf.]\n\n[Ari] file this", {}, False),
+    ("[The user sent a document: 'a.pdf'. It is saved at: /tmp/a.pdf.]", {}, False),
+    ("[The user sent a voice message~ Here's what they said: \"file this\"]", {}, False),
+    ("[voice message could not be transcribed automatically; it is saved at /tmp/a.ogg]", {}, False),
+    ("[Ari]\n\n[Image attached at: /tmp/a.jpg]", {}, False),
+    ("", {}, False),  # a picture without a word
+    ("[/plan — plan mode]\nPrinciples: small steps.", {}, False),
+    ('[IMPORTANT: The user has invoked the "tea" skill, indicating they want you to follow it.]\n\nBrew.', {}, False),
+    ("[Telegram voice message skipped: file size 25.0 MB exceeds the 20 MB limit. Ask the user to send a smaller file.]", {}, False),
+    ("[OUT-OF-BAND USER MESSAGE — a direct message from the user]\nwhat is this?\n[/OUT-OF-BAND USER MESSAGE]", {}, False),
+    ("[Note: buy tea] and rice", {}, False),
+    ("Cronjob Response: news\n\nWhat do you make of this?", {"platform_message_id": "7"}, False),  # pasted
+    ("[Something new of Hermes's: 3 items]", {}, False),  # not known
+    ("[System: your previous response never produced a visible answer.]", {}, True),
+    ("[Ari] [kanban] wake: task 12 is due", {}, True),
+    ("Cronjob Response: news", {}, True),
+    ("[System note: the language server reported 2 problems]\n\na.py:3: unused import", {}, True),
+    ("[IMPORTANT: Background process p1 completed]", {"platform_message_id": "7", "display_kind": "process_complete"}, True),
+    ("[System: your previous response never produced a visible answer.]\n\n[Ari] what is this?", {"absorbed_message_uids": '["k"]'}, False),
+], ids=["early-end", "label", "file and words", "file", "voice", "voice not read", "photo", "picture", "command", "skill", "too large", "while it worked",
+        "note", "pasted report", "unknown", "notice", "board", "report", "language server", "process", "joined to a notice"])
+def test_undo_reaches_the_ok_past_what_hermes_sent_by_itself(state_db, between, stored, undoes):
+    """Only past that: what the owner sent, or may have sent, stops it."""
     decided = say(state_db, "ok, drop 1")
     assistant_replies(state_db)
-    asked = say(state_db, between)
-    if between.endswith("what is this?") and between.startswith("[System"):
-        with sqlite3.connect(state_db) as db:
-            db.execute("UPDATE messages SET absorbed_message_uids = '[\"k\"]' WHERE id = ?", (asked.rsplit(":", 1)[1],))
+    row = say(state_db, between).rsplit(":", 1)[1]
+    with sqlite3.connect(state_db) as db:
+        for column, value in stored.items():
+            db.execute(f"UPDATE messages SET {column} = ? WHERE id = ?", (value, row))
     assistant_replies(state_db)
     assert (decided in previous_authored(state_db, say(state_db, "undo"))) == undoes
 
