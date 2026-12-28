@@ -58,18 +58,17 @@ Examples: `feat(models): verify every download against its pinned sha256`,
 
 ## Rules that keep snapshots valid
 
-- **Index-contract files.** Editing a file listed in `CODE_FILES` in `src/quoth/refresh.py`
-  (`chunker.py`, `db.py`, `dense.py`, `embed/backends.py`, `embed/store.py`, `entities.py`,
-  `ingest.py`, `links.py`, `scopes.py`, `scopes.toml`, `search.py`, `vault.py`), `refresh.py` or `freshness.py`, or
-  any evidence-DB migration, changes the code digests, and every existing snapshot becomes
-  incompatible until it is rebuilt (`search.py` alone is serving-only and exempt). Put
-  serving-speed changes in the serving modules instead, and call out any index-contract
-  change in the PR. See [`docs/FRESHNESS.md`](docs/FRESHNESS.md).
+- **The index contract.** `tests/test_index_contract.py` pins what a build stores for a fixed
+  vault, and the text and code behind each vector. When it fails, your change makes every existing
+  index different from what the code builds: raise `INDEX_CONTRACT` or `EMBEDDING_CONTRACT` in
+  `src/quoth/refresh.py` as the message says, never the pinned digest alone, and call it out in the
+  PR and the changelog ("Index rebuild needed: yes"). A new feature of the index files needs a note
+  in the sample vault that shows it. See [`docs/FRESHNESS.md`](docs/FRESHNESS.md#snapshots-and-the-index-contract).
 - **Migrations.** The ledger and the episode lanes hold data that is never rebuilt, so their
   migrations (`src/quoth/ledger/migrations/`, the episodes schema) are additive: add a new
   numbered file, never edit or delete one. The evidence database is rebuilt from the vault, so
   before 1.0 its schema stays one clean file (`src/quoth/migrations/0001_evidence.sql`) edited in
-  place; such a change is an index-contract change that needs a full `quoth snapshot`.
+  place; such a change raises `INDEX_CONTRACT` and needs a full `quoth snapshot`.
 - **Never delete memory.** Forgetting a claim is `valid_to` / `superseded_by`, not `DELETE`.
   The one exception is vault exclusion: a note excluded from indexing is purged from the next
   snapshot, history included.

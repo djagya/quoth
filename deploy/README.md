@@ -49,6 +49,22 @@ installed version and the dense extra, then renames
 `$QUOTH_PREFIX/quoth-X.Y.Z.partial` to `$QUOTH_PREFIX/quoth-X.Y.Z` and makes it
 read-only. An existing version directory is never modified.
 
+### Upgrade checklist
+
+Answer these in the upgrade request, before anything on the host changes:
+
+1. **Index rebuild needed: yes or no.** The release's changelog says it, and the host answers it:
+   install with `--no-activate`, then run
+   `"$QUOTH_PREFIX/quoth-X.Y.Z/bin/quoth" freshness --source "$QUOTH_HOME/staging/serving.db" --vault VAULT`.
+   Exit 0 or 3: no. Exit 4: yes; build the new index first, while the old release serves
+   ([Rebuilding across an index change](../docs/FRESHNESS.md#rebuilding-across-an-index-change)).
+2. **Ledger migration: yes or no.** If yes, back up `ledger.db` with the sidecar stopped; it is one way.
+3. **Rehearse one run of every scheduled job on the new release** (the refresh, the self-check, the
+   nudge, `quoth health`) by its versioned path, before activating it: with the exact command line of
+   the job, on copies of the files it writes (a second pointer, staging and receipts folder; a copy of
+   the ledger). A removed flag or a refused index shows there, not in the first night.
+4. Activate, restart, reinstall the plugin, then run every job once for real and read its result.
+
 ### The fixed path: `quoth-current`
 
 Every caller names `$QUOTH_PREFIX/quoth-current/bin/…`, never a version: the
@@ -58,13 +74,19 @@ sidecar and control services, the cron script and the Hermes MCP entry.
 - By default a successful install **activates** the new version: the script
   creates a temporary link and renames it over `quoth-current` (one
   `rename(2)`: readers see the old or the new target, never neither).
+- Before that, on every activation, the version being activated checks the live index,
+  `$QUOTH_HOME/staging/serving.db`, with its own `quoth freshness`. An index it would have to
+  rebuild, or cannot check, stops the script with the reason; the version stays installed and the old
+  one active. No flag skips this. Run the script with `QUOTH_HOME` set, where the index and the vault can
+  be read. Where there is no index at that path (a first install, or a pointer kept elsewhere) it says
+  `index not checked` in one line and goes on: read that line.
 - `--no-activate` installs only; activate later with
   `deploy/install-release.sh --activate X.Y.Z --prefix "$QUOTH_PREFIX"`.
 - For a release whose changelog has a ledger migration, stop the sidecar before activating it, and run no
   `quoth ledger` command until the new sidecar is up: the first one upgrades `ledger.db`.
 - **Rollback** is the same command with the previous version. It refuses a
-  version that is not installed or whose interpreter no longer runs, and never
-  replaces a real directory.
+  version that is not installed, whose interpreter no longer runs or that does not
+  accept the live index, and never replaces a real directory.
 - After any repoint, restart the long-running processes so they exec the new
   target (the sidecar s6 service, the control container, Hermes for the
   plugin), reinstall the plugin from the new version
@@ -162,6 +184,8 @@ reconciliation does.
 ## Rollback
 
 Code: `deploy/install-release.sh --activate <previous version> --prefix "$QUOTH_PREFIX"`.
+A version up to 0.22.0 accepts no index that a later one built: first point `serving.db` back at a
+snapshot that version built.
 Snapshot: restore the previous accepted DB path with `hermes config set`, or remove only
 the `mcp_servers.quoth` entry, then `/reload-mcp` and verify the live tool.
 Never overwrite or mutate frozen DBs.

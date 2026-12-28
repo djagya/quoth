@@ -3,12 +3,49 @@
 Notable changes, newest first. Versions follow `version` in `pyproject.toml`; releases are
 the `v*` tags.
 
+## Unreleased
+
+Index rebuild needed: no, from 0.17.0 to 0.20.5 and from 0.22.0.
+
+### Upgrade
+
+- **`--allow-index-contract-rebase` and `--allow-scope-contract-change` are removed (breaking).** A job
+  or script that passes one gets a usage error. Neither is needed: see below.
+- **Set `QUOTH_HOME` when you run `install-release.sh`.** It now checks `$QUOTH_HOME/staging/serving.db`
+  before it switches; without an index there it says `index not checked` and goes on.
+- **0.22.0 and earlier refuse an index that this release built or refreshed.** To go back, point the
+  serving pointer at a snapshot the older version built.
+- An unfinished `snapshot` or `refresh` of an earlier release cannot be resumed by this one: finish it
+  first, or start again.
+
+### Snapshots
+
+- **An index is judged by what it stores, not by the text of quoth's code.** A manifest carries two
+  numbers, `index_contract` and `embedding_contract`, instead of file digests. A test pins what a fixed
+  sample vault gives, so a release that stores something else has to raise a number, and removing unused code
+  no longer costs a rebuild. `quoth freshness` names the part that differs
+  (`index_contract`, `embedding_contract`) where it said `code_scope_contract`.
+- **A needed rebuild keeps its vectors.** `quoth snapshot --vectors-from DB` copies the vector of every
+  passage whose text is unchanged from an existing snapshot of the same embedding contract and model, and
+  embeds only the rest.
+- **Changed scope rules make a snapshot stale (`scope_rules_changed`), not incompatible.** The next refresh
+  labels every note again. The nightly gate is strict for that run.
+
+### Deploy
+
+- **`install-release.sh` stops before the switch when the new release cannot use the live index**, with the
+  reason and the way out, on an install and on `--activate`. No flag skips it.
+- `deploy/README.md` has an upgrade checklist, and `docs/FRESHNESS.md` says how to keep an old snapshot: the
+  nightly run deletes older ones from the staging folder.
+
 ## 0.22.0 — an "ok" approves what was shown; dates are computed; five-view memory page; read-only MCP memory tools
 
 0.21.0 was not published. This release has everything under 0.21.0 below too; where the two differ, 0.22.0 holds.
 
 ### Upgrade
 
+- **It refuses an index built by 0.20.5 or earlier** (`quoth freshness`: `incompatible`, `code_scope_contract`), so
+  build a full one with this release's `quoth snapshot` before you activate it; the first refresh fails otherwise.
 - **Back up `ledger.db` first: from 0.20.5 it passes two one-way migrations, 0006 (see 0.21.0) and 0007.** 0007
   clears the ends and successors stored on accepted memories, which are now read from the memory's subject. The
   current memories stay the same; a past value may show another end than before (a value corrected to an earlier

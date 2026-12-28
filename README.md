@@ -55,8 +55,8 @@ without the owner's approval.
   inferences are served only after the owner accepts them, and nothing is ever deleted.
 - **One way to measure recall.** Eval set v1 is scored against the real prefetch path, and
   a public synthetic fixture runs on a laptop.
-- **Fails closed.** Code-digest drift, scope-contract changes and stale sources stop a
-  refresh unless the operator explicitly allows them.
+- **Fails closed.** An index that stores something else than the installed release would, or
+  was built with another model, stops a refresh and the install of that release.
 
 ## Quick start
 
