@@ -153,7 +153,7 @@ Decisions need the owner's approving reply in the current turn, verified against
 history, so the assistant cannot approve its own proposals.
 
 **The assistant's own notes are excluded.** `ASSISTANT/` folders are skipped at ingest
-(`scopes.toml`), and a snapshot holding current `ASSISTANT/` content is invalid. Hidden
+(`scopes.toml`), and a snapshot holding current `ASSISTANT/` content needs a rebuild (`incompatible`). Hidden
 folders and notes are skipped too, as Obsidian hides them: they hold tool state, sync-tool
 copies of old versions and agent instructions, not the owner's notes. An
 assistant that writes notes into the vault would otherwise read its own output back as

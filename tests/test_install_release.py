@@ -85,7 +85,7 @@ def test_an_upgrade_with_a_mistyped_quoth_home_keeps_the_link(tmp_path):
         fake_version(tmp_path, version)
         out = subprocess.run([*run, version], capture_output=True, text=True, timeout=60, check=False, env=env)
         assert out.returncode == code, out.stderr
-    assert "QUOTH_HOME is no folder" in out.stderr
+    assert "QUOTH_HOME is no folder" in out.stderr and "run --activate 1.1.0" in out.stderr
     assert os.readlink(tmp_path / "quoth-current") == "quoth-1.0.0"
 
 
@@ -131,6 +131,7 @@ def test_activation_stops_when_the_index_does_not_fit(tmp_path, code, state, sai
     fake_version(tmp_path, "1.1.0", (code, state))
     out = activate(tmp_path, "1.1.0")
     assert out.returncode == 1 and said in out.stderr and f'"state": "{state}"' in out.stderr
+    assert "run --activate 1.1.0" in out.stderr  # it is installed: the install command would refuse it
     assert os.readlink(tmp_path / "quoth-current") == "quoth-1.0.0"
 
 
@@ -145,7 +146,7 @@ def test_a_pointer_to_nothing_stops_the_activation(tmp_path):
     live_index(tmp_path).resolve().unlink()
     fake_version(tmp_path, "1.0.0")
     out = activate(tmp_path, "1.0.0")
-    assert out.returncode == 1 and "cannot read the index" in out.stderr
+    assert out.returncode == 1 and "cannot read the index" in out.stderr and "run --activate 1.0.0" in out.stderr
     assert not (tmp_path / "quoth-current").is_symlink()
 
 

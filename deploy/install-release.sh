@@ -83,7 +83,8 @@ activate_version() {
   link=$prefix/quoth-current
   if [ -e "$link" ] && [ ! -L "$link" ]; then fail "$link exists and is not a symlink"; fi
   # A first install may have no state folder yet; after that, a missing one is a wrong path.
-  [ ! -L "$link" ] || [ -d "$QUOTH_HOME" ] || fail "QUOTH_HOME is no folder: $QUOTH_HOME"
+  [ ! -L "$link" ] || [ -d "$QUOTH_HOME" ] || fail "quoth-$1 is not activated: QUOTH_HOME is no folder: $QUOTH_HOME
+Set it to quoth's state folder and run --activate $1"
   check_index "$1"
   tmp=$prefix/.quoth-current.$$
   rm -f "$tmp"

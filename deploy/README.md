@@ -82,7 +82,8 @@ sidecar and control services, the cron script and the Hermes MCP entry.
   one active. No flag skips this. Activating needs `QUOTH_HOME` in the script's environment, as an
   absolute path (without it the script installs nothing and exits 2), and a shell that can read the
   index and the vault. Where there is no `serving.db` at that path (a first install, or a pointer kept
-  elsewhere) it says `index not checked` in one line and goes on: read that line.
+  elsewhere) it says `index not checked` in one line and goes on: read that line. Once a version is
+  active, a `QUOTH_HOME` that is no folder stops it.
 - `--no-activate` installs only, and needs no `QUOTH_HOME`; activate later with
   `QUOTH_HOME="$QUOTH_HOME" deploy/install-release.sh --activate X.Y.Z --prefix "$QUOTH_PREFIX"`.
 - For a release whose changelog has a ledger migration, stop the sidecar before activating it, and run no

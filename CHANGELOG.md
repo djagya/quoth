@@ -15,7 +15,8 @@ Index rebuild needed: no, from 0.17.0 to 0.20.5 and from 0.22.0. Yes from 0.15.0
 - **`install-release.sh` needs `QUOTH_HOME`, as an absolute path, to activate (breaking).** Without it,
   an install or `--activate` installs and switches nothing and exits 2; `--no-activate` does not need it.
   It checks `$QUOTH_HOME/staging/serving.db` before it switches: with no file there it says
-  `index not checked` and goes on; a folder or manifest it cannot read stops it.
+  `index not checked` and goes on; a folder or manifest it cannot read stops it, and so does, on an
+  upgrade, a `QUOTH_HOME` that is no folder.
 - **0.22.0 and earlier refuse an index that this release built or refreshed.** To go back, point the
   serving pointer at a snapshot the older version built.
 - An unfinished `snapshot` or `refresh` of an earlier release cannot be resumed by this one: finish it

@@ -43,7 +43,8 @@ from quoth.nightly import gate_mode
 from quoth.scopes import load_config
 
 # {contract version: digest of the content}. A new digest gets a new version, never the old
-# one's place: indexes built under the old version are out there and hold the old content.
+# one's place: indexes built under the old version are out there and hold the old content (scope
+# labels aside: every refresh under other scope rules writes them anew).
 INDEX_PINS = {1: "0397d10b1acef07adc947790ca984ad683746c7d80bedd9e7d03079bb29c6e88"}
 EMBEDDING_PINS = {1: "d43ca7b6bd0a4fb3f6b5917680f83862454423af413b0069f81baac647cc2a23"}
 

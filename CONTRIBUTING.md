@@ -62,7 +62,8 @@ Examples: `feat(models): verify every download against its pinned sha256`,
   vault, the vector of each passage, and the code of every file that builds the index. A content
   pin that moves means your change makes every existing index different from what the code builds:
   raise `INDEX_CONTRACT` or `EMBEDDING_CONTRACT` in `src/quoth/refresh.py` as the message says,
-  never the pinned digest alone, and call it out in the PR and the changelog ("Index rebuild
+  never the pinned digest alone (unless only the scope rules in `scopes.toml` changed: the next refresh
+  labels every note again), and call it out in the PR and the changelog ("Index rebuild
   needed: yes"). A code pin that moves alone asks for a comparison with the release before your
   change; its message says how. A new feature of the index files needs a note in the sample vault
   that shows it. See [`docs/FRESHNESS.md`](docs/FRESHNESS.md#snapshots-and-the-index-contract).
