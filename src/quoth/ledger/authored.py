@@ -325,8 +325,10 @@ class _Sent:
                               for c in ("message_uid", "absorbed_message_uids", "platform_message_id"))
         tools = "coalesce(trim(m.tool_calls), '') NOT IN ('', '[]', 'null')" if "tool_calls" in columns else "0"
         # What was typed on a turn with a picture: behind it, in `content`, Hermes writes what it recalled (agent/message_metadata.py).
-        content = ("CASE WHEN json_valid(m.display_metadata) THEN coalesce(json_extract(m.display_metadata, '$.typed_ask'), m.content)"
-                   " ELSE m.content END") if "display_metadata" in columns else "m.content"
+        # A compaction that restates an unfinished turn keeps it too: that row is no message (`_live_turn`).
+        content = (f"CASE WHEN json_valid(m.display_metadata) AND instr(m.content, '{_REPLAY_HEADER}') = 0 THEN"
+                   " coalesce(json_extract(m.display_metadata, '$.typed_ask'), m.content) ELSE m.content END"
+                   ) if "display_metadata" in columns else "m.content"
         rows = "FROM messages m LEFT JOIN sessions s ON s.id = m.session_id WHERE m.role IN ('user', 'assistant') AND"
         self._sql = (f"SELECT m.id, m.session_id, m.role, m.timestamp, {uid}, {joined}, m.active = 1 OR m.compacted = 1,"
                      f" {content}, s.source, NOT (1{not_injected_sql(db)}), {tools}, {ident} {rows} ")

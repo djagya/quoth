@@ -533,11 +533,12 @@ def test_a_message_from_a_chat_handed_over_is_read_from_the_copy_that_reaches_th
     d.close()
 
 
-@pytest.mark.parametrize("now, kept", [
-    ("I sold the red bike yesterday.\nAnd the kayak too.", ["I sold the red bike yesterday.\nAnd the kayak too."]),
-    ("[Message withheld: a policy hook blocked it.]", []),
-], ids=["a second prompt put into the row", "withheld"])
-def test_a_message_hermes_rewrote_is_read_again_from_its_copy(tmp_path, state_db, now, kept):
+@pytest.mark.parametrize("now, joined, kept", [
+    ("I sold the red bike yesterday.\nAnd the kayak too.", None, ["I sold the red bike yesterday.\nAnd the kayak too."]),
+    ("[Message withheld: a policy hook blocked it.]", None, []),
+    ("I sold the red bike yesterday.\n\nIs the shed dry?", '["shed"]', ["I sold the red bike yesterday."]),
+], ids=["a second prompt put into the row", "withheld", "the next message joined to it"])
+def test_a_message_hermes_rewrote_is_read_again_from_its_copy(tmp_path, state_db, now, joined, kept):
     """Its row was read with the first words; a compaction then copies what the row holds now."""
     def store(message, content, visible):
         _add(state_db, [(message, "tg1", "user", visible, not visible, 1_760_700_000.0, content)])
@@ -549,6 +550,8 @@ def test_a_message_hermes_rewrote_is_read_again_from_its_copy(tmp_path, state_db
     with sqlite3.connect(state_db) as db:
         db.execute("UPDATE messages SET content = ?, active = 0, compacted = 1 WHERE id = 70", (now,))
     store(71, now, 1)
+    with sqlite3.connect(state_db) as db:
+        db.execute("UPDATE messages SET absorbed_message_uids = ? WHERE id IN (70, 71)", (joined,))
     _add(state_db, [(72, "tg1", "user", 1, 0, 1_760_800_000.0, "The next day's message.")])
     d.ingest(state_db)
     assert [r[0] for r in d.conn.execute("SELECT text FROM episode_messages WHERE message_id >= 70 ORDER BY message_id")] == [

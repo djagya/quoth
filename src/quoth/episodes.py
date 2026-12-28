@@ -367,7 +367,8 @@ class Episodes:
                         words = sent.owners(row)
                         shown = words and any(r.visible or (r.session, r.id) in held for r in sent.copies(row))
                         text, hits = _kept(words if shown else None)
-                    keep[row.id] = row, text, hits, text and _text_sha(text)
+                    if text or not row.joined:  # joined to another message, the row no longer tells what was sent
+                        keep[row.id] = row, text, hits, text and _text_sha(text)
                     stats["skipped"] += not text
                 if done:
                     last = max(last, newest)
