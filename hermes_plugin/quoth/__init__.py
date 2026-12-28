@@ -608,6 +608,7 @@ class QuothMemoryProvider(MemoryProvider):
             route = "/v1/episodes"
         elif tool_name == "owner_messages":
             body = {k: args.get(k) for k in ("since", "until", "limit", "offset", "locator") if args.get(k) is not None}
+            body.update(session_id=self._session_id)  # for the call's line in the prefetch log
             route = "/v1/owner-messages"
         else:
             return _error(f"unknown_tool:{tool_name}")

@@ -687,33 +687,53 @@ class Quoth:
         """True while live turns are arriving: background embedding waits for a quiet moment."""
         return time.monotonic() - self._last_query_at < window
 
-    def _log_tool(self, tool: str, body: dict, result: dict) -> None:
+    def call(self, name: str, body: dict) -> tuple[int, dict]:
+        """One route call: (HTTP status, reply). A tool call of the assistant leaves one log line,
+        written before the reply goes out, so a caller that hung up still leaves it."""
+        try:
+            result = getattr(self, name)(body)
+        except SidecarError as exc:
+            status, reply, outcome = exc.status, {"ok": False, "error": exc.code, **exc.extra}, exc.code
+        except ledger.LedgerRejected as exc:
+            status, reply, outcome = 400, {"ok": False, "error": exc.code}, exc.code
+        except Exception:
+            log.exception("sidecar %s failed", name)
+            status, reply, outcome = 500, {"ok": False, "error": "internal"}, "internal"
+        else:
+            status, reply, outcome = 200, {"ok": True, **result}, result.get("decision") or "ok"
+        if name in TOOL_ROUTES:
+            self._log_call(TOOL_ROUTES[name], body, outcome, reply)
+        return status, reply
+
+    def _log_call(self, tool: str, body: dict, outcome: str, reply: dict) -> None:
+        """The `tool` line of one memory or search tool call: how it ended, ids and locators. Codes and
+        hashes only, never text. Review-card posts (no `proposer`) and dry runs (evals, the memory page)
+        are not the assistant's calls."""
         if self.prefetch_log is None:
+            return
+        writes = tool in ("propose_claim", "review_claims")
+        if (not body.get("proposer")) if writes else body.get("dry_run"):
             return
         try:
             from .prefetch_log import now_iso, session_hash
             record = {"type": "tool", "ts": now_iso(), "v": __version__, "tool": tool,
-                      "session": session_hash(str(body.get("session_id") or "")), "k": body.get("k"),
-                      "results": [h.get("locator") for h in result.get("hits", [])]}
-            if "memories" in result:
-                record["memories"] = [c["id"] for c in result["memories"]]
-            if tool == "episode_search":
-                record["who"] = body.get("who") or "assistant"
+                      "session": session_hash(str(body.get("session_id") or "")), "outcome": outcome}
+            if writes:
+                action = body.get("action")
+                record |= {"action": action if action in REVIEW_ACTIONS else None,
+                           "auto_refused": reply.get("auto_refused")}
+            elif tool != "owner_messages":
+                k = body.get("k")  # what the caller sent goes in only as a number or a known name
+                record |= {"k": k if isinstance(k, int) else None,
+                           "results": [h.get("locator") for h in reply.get("hits", [])]}
+                if "memories" in reply:
+                    record["memories"] = [c["id"] for c in reply["memories"]]
+                if tool == "episode_search":
+                    who = body.get("who") or "assistant"
+                    record["who"] = who if who in LANES else None
             self.prefetch_log.write(record)
         except Exception:
             log.warning("tool log record skipped")
-
-    def _log_outcome(self, tool: str, body: dict, outcome: str, result: dict | None) -> None:
-        """One `tool` line per memory tool call: its action, decision or error code, and why an
-        auto-add was refused. Codes and hashes only."""
-        if self.prefetch_log is None:
-            return
-        from .prefetch_log import now_iso, session_hash
-        action = body.get("action")
-        self.prefetch_log.write({"type": "tool", "ts": now_iso(), "v": __version__, "tool": tool,
-                                 "session": session_hash(str(body.get("session_id") or "")),
-                                 "action": action if action in REVIEW_ACTIONS else None, "outcome": outcome,
-                                 "auto_refused": (result or {}).get("auto_refused")})
 
     def _dense_work(self, query: str, k: int, k_claims: int, now: datetime | None = None) -> dict:
         """Evidence-worker job: vault top-k plus accepted claims close in meaning to the query."""
@@ -1208,15 +1228,12 @@ class Quoth:
                 raise SidecarError("invalid_evidence_request") from exc
         except SidecarError as exc:
             exc.extra = shown  # the memories come back with the vault's error
-            if shown and not body.get("dry_run"):
-                self._log_tool("evidence_bundle", body, shown)
             raise
         result = {**result, **shown}
-        if not body.get("dry_run"):  # eval runs are not the assistant's searches
-            self._log_tool("evidence_bundle", body, result)
-            if query is not None and self.miss_capture is not None:  # a search, not a path fetch
-                self.miss_capture.search(str(body.get("session_id") or ""), query, result.get("hits"),
-                                         (result.get("provenance") or {}).get("snapshot_id"))
+        # A search, not a path fetch or an eval run.
+        if query is not None and not body.get("dry_run") and self.miss_capture is not None:
+            self.miss_capture.search(str(body.get("session_id") or ""), query, result.get("hits"),
+                                     (result.get("provenance") or {}).get("snapshot_id"))
         return result
 
     def memories(self, query: str) -> list[dict]:
@@ -1362,12 +1379,9 @@ class Quoth:
         if query is None:
             raise SidecarError("invalid_episodes_request")
         try:
-            result = lane.episodes.search(query, 5 if k is None else k)
+            return lane.episodes.search(query, 5 if k is None else k)
         except ValueError as exc:
             raise SidecarError("invalid_episodes_request") from exc
-        if not body.get("dry_run"):  # the memory page's searches are not the assistant's
-            self._log_tool("episode_search", body, result)
-        return result
 
     def owner_messages(self, body: dict) -> dict:
         """`owner_messages`: what the owner wrote from `since` until before `until` (dates or ISO
@@ -1899,7 +1913,8 @@ _HTTP_ERRORS = {400: "bad_request", 404: "not_found", 405: "method_not_allowed",
 
 PLUGIN_AGENT = "quoth-plugin/"  # the Hermes plugin's User-Agent prefix, then its version, then notes
 REFRESH_UNSUPPORTED = "refresh-unsupported"  # note: this Hermes has no `sessions refresh-prompts`
-OUTCOME_TOOLS = {"propose": "propose_claim", "review": "review_claims"}  # routes logged with their outcome
+TOOL_ROUTES = {"propose": "propose_claim", "review": "review_claims", "evidence_bundle": "evidence_bundle",
+               "episodes_search": "episode_search", "owner_messages": "owner_messages"}  # one log line per call
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -1982,31 +1997,23 @@ class _Handler(BaseHTTPRequestHandler):
             app.plugin_refresh = "unsupported" if REFRESH_UNSUPPORTED in notes.split() else None
         elif not agent and name in ("prefetch", "propose"):  # the page and evals name themselves; an old plugin sends none
             app.plugin_version = "unknown"
-        body, result = {}, None
+        body = {}
         try:
             body = self._read_body() if method == "POST" else {}
-            result = getattr(app, name)(body)
         except SidecarError as exc:
             if exc.code in ("invalid_length", "body_too_large"):
                 self.close_connection = True  # the body was not read: do not reuse the stream
-            self._send(exc.status, {"ok": False, "error": exc.code, **exc.extra})
-            outcome = exc.code
-        except ledger.LedgerRejected as exc:
-            self._send(400, {"ok": False, "error": exc.code})
-            outcome = exc.code
+            self._send(exc.status, {"ok": False, "error": exc.code})
+            return
         except Exception:
             log.exception("sidecar %s failed", name)
             self._send(500, {"ok": False, "error": "internal"})
-            outcome = "internal"
-        else:
-            outcome = result.get("decision") or "ok"
-            if name == "health" and result.get("evidence", {}).get("status") == "unavailable":
-                # 503 means "cannot serve evidence"; a review backlog is red in the body only.
-                self._send(503, {"ok": False, "error": "unhealthy", **result})
-            else:
-                self._send(200, {"ok": True, **result})
-        if name in OUTCOME_TOOLS and body.get("proposer"):  # the assistant's tool call, not a review-card post
-            app._log_outcome(OUTCOME_TOOLS[name], body, outcome, result)
+            return
+        status, reply = app.call(name, body)
+        if name == "health" and reply.get("evidence", {}).get("status") == "unavailable":
+            # 503 means "cannot serve evidence"; a review backlog is red in the body only.
+            status, reply = 503, {**reply, "ok": False, "error": "unhealthy"}
+        self._send(status, reply)
 
     def do_GET(self):
         self._dispatch("GET")
@@ -2153,7 +2160,7 @@ def main(argv=None) -> int:
                         " lanes tick one at a time"
                         " and yield to live queries between small batches")
     p.add_argument("--prefetch-log", metavar="DIR",
-                   help="write one privacy-safe JSON line per prefetch and search tool call here "
+                   help="write one privacy-safe JSON line per prefetch and tool call here "
                         "(hashes, ids, locators, scores, timings; no text). Off when omitted")
     p.add_argument("--prefetch-log-days", type=int, default=D.PREFETCH_LOG_DAYS,
                    help="prune prefetch log files older than this many days")

@@ -1234,7 +1234,7 @@ def test_a_memory_page_search_leaves_the_plugin_version_alone(served, provider):
 
 
 def _log_lines(log, n):
-    """The log's next n lines, and no more, waiting for them: the sidecar writes each just after its reply."""
+    """The log's next n lines, and no more, waiting for them."""
     lines = [log.get(timeout=10) for _ in range(n)]
     assert log.empty() and {line["type"] for line in lines} == {"tool"}
     return lines
@@ -1254,6 +1254,25 @@ def test_each_memory_tool_call_writes_one_outcome_line(served, provider):
         ("propose_claim", None, "add"), ("review_claims", "accept", "approval_quote_not_found"),
         ("review_claims", "summary", "ok")]
     assert "sorrel" not in json.dumps(lines) and "tg1" not in json.dumps(lines)
+
+
+def test_a_search_or_message_listing_that_fails_still_leaves_one_line_saying_how(served, provider):
+    app, _ = served
+    log = queue.Queue()
+    app.prefetch_log = types.SimpleNamespace(write=log.put, close=lambda: None)
+    calls = [("evidence_bundle", {"query": "south bed tomatoes"}, "ok"),
+             ("evidence_bundle", {"path": "Private sorrel note.md"}, "not_found"),
+             ("episode_search", {"query": "sorrel", "who": "sorrel"}, "invalid_episodes_request"),
+             ("episode_search", {"query": "sorrel"}, "episodes_unconfigured"),
+             ("owner_messages", {"since": "2025-10-09"}, "ok"),
+             ("owner_messages", {"locator": "hermes:tg1:999"}, "message_not_found")]
+    lines = []
+    for tool, args, _ in calls:
+        _call(provider, tool, **args)
+        lines += _log_lines(log, 1)
+    assert [(r["tool"], r["outcome"]) for r in lines] == [(tool, outcome) for tool, _, outcome in calls]
+    assert len({r["session"] for r in lines}) == 1 and lines[0]["session"]
+    assert lines[2]["who"] is None and "sorrel" not in json.dumps(lines).lower()
 
 
 def test_review_card_posts_are_not_logged_as_the_assistants_tool_use(served, provider):
