@@ -57,7 +57,8 @@ except FileNotFoundError:
     sys.exit()
 manifest = pathlib.Path(sys.argv[1]).resolve(strict=True).with_suffix(".manifest.json")
 print(json.loads(manifest.read_text())["vault_root"])' "$index") \
-    || fail "quoth-$1 is not activated: it cannot read the index $index or its manifest"
+    || fail "quoth-$1 is not activated: it cannot read the index $index or its manifest.
+Where both can be read, run --activate $1"
   [ -n "$vault" ] || { echo "index not checked: there is none at $index"; return; }
   code=0
   report=$("$dir/bin/quoth" freshness --source "$index" --vault "$vault") || code=$?
@@ -67,7 +68,7 @@ print(json.loads(manifest.read_text())["vault_root"])' "$index") \
 Point serving.db at an index quoth-$1 built (for a newer version, build one with it while the active one serves),
 then run --activate $1: docs/FRESHNESS.md, 'Rebuilding across an index change'" ;;
     *) fail "quoth-$1 is not activated: it could not check the index $index against $vault: $report
-Run this where both can be read, and again if the vault was changing" ;;
+Where both can be read, and once the vault is not changing, run --activate $1" ;;
   esac
 }
 
@@ -81,6 +82,8 @@ activate_version() {
   "$dir/bin/python" -c 'import quoth' || fail "$dir does not run on this interpreter"
   link=$prefix/quoth-current
   if [ -e "$link" ] && [ ! -L "$link" ]; then fail "$link exists and is not a symlink"; fi
+  # A first install may have no state folder yet; after that, a missing one is a wrong path.
+  [ ! -L "$link" ] || [ -d "$QUOTH_HOME" ] || fail "QUOTH_HOME is no folder: $QUOTH_HOME"
   check_index "$1"
   tmp=$prefix/.quoth-current.$$
   rm -f "$tmp"

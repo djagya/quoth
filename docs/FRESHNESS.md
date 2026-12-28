@@ -78,7 +78,8 @@ build first, with the new release installed but not active, while the old one ke
    With `--vectors-from`, a passage whose text is unchanged takes its stored vector, and only
    the others go through the model. It is refused when the embedding contract or the model
    changed: leave it out, and plan for hours on a large vault (one of about 28,000 passages
-   took over 4 hours on CPU). The first refresh of the new release picks up what changed meanwhile.
+   took over 4 hours on CPU). To go on with a stopped build, repeat the whole command with
+   `--resume`, `--vectors-from` included. The first refresh of the new release picks up what changed meanwhile.
 3. Compare the two on your own set: `quoth eval run SET --db OLD --model bge-m3 --gold-drift
    --out old.json` with the old release, the same with `--db NEW` and `--out new.json` with the
    new one, then `quoth eval compare old.json new.json`.
@@ -124,7 +125,7 @@ historical (source, versions, chunks, vectors, entities, lexical-index rows and 
 the lexical indexes, and the freeze `VACUUM` rewrites the file, so its text is not left in
 free pages either (`ingest.purged` in the manifest counts these notes). A note that is merely
 deleted from the vault keeps its retired history, as before. A snapshot that holds any row
-under a built-in exclusion is `invalid`.
+under a built-in exclusion is `incompatible`.
 
 **Rollback re-exposes excluded material.** An older snapshot still holds whatever it held
 when it was built. Pointing serving back at it brings back notes you have since excluded;
@@ -135,7 +136,7 @@ Changing `.quothignore` (adding, editing or removing it) makes the snapshot `sta
 digest. Changing the scope or exclusion rules in `scopes.toml` does the same
 (`scope_rules_changed`): the successor labels every note again. If a scope that notes still
 carry is no longer declared, or a folder that is indexed becomes a built-in exclusion, the
-snapshot is `invalid` instead: build a new one with `quoth snapshot --vectors-from`.
+snapshot is `incompatible` instead: build a new one with `quoth snapshot --vectors-from`.
 
 ### Links
 

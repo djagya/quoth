@@ -30,6 +30,7 @@ def fake_version(prefix: Path, version: str, freshness: tuple[int, str] = (0, "f
 
 
 def activate(prefix: Path, version: str) -> subprocess.CompletedProcess:
+    (prefix / "state").mkdir(exist_ok=True)
     return subprocess.run(["sh", str(SCRIPT), "--activate", version, "--prefix", str(prefix)],
                           capture_output=True, text=True, timeout=60, check=False,
                           env={**os.environ, "QUOTH_HOME": str(prefix / "state")})
@@ -74,6 +75,18 @@ def test_activate_refuses_a_version_whose_interpreter_is_gone(tmp_path):
     (venv / "bin" / "python").write_text("#!/bin/sh\nexit 127\n")
     out = activate(tmp_path, "1.0.0")
     assert out.returncode != 0 and not (tmp_path / "quoth-current").is_symlink()
+
+
+def test_an_upgrade_with_a_mistyped_quoth_home_keeps_the_link(tmp_path):
+    """Only a first install may find no state folder: there is no index to check then."""
+    run = ["sh", str(SCRIPT), "--prefix", str(tmp_path), "--activate"]
+    env = {**os.environ, "QUOTH_HOME": str(tmp_path / "stat")}
+    for version, code in (("1.0.0", 0), ("1.1.0", 1)):
+        fake_version(tmp_path, version)
+        out = subprocess.run([*run, version], capture_output=True, text=True, timeout=60, check=False, env=env)
+        assert out.returncode == code, out.stderr
+    assert "QUOTH_HOME is no folder" in out.stderr
+    assert os.readlink(tmp_path / "quoth-current") == "quoth-1.0.0"
 
 
 def test_activate_never_replaces_a_real_directory(tmp_path):

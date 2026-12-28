@@ -277,7 +277,8 @@ def test_a_change_in_what_is_stored_needs_a_new_index_contract(tmp_path):
     assert built == INDEX_PINS.get(R.INDEX_CONTRACT), (
         "A build of the sample vault stores other rows than INDEX_CONTRACT"
         f" {R.INDEX_CONTRACT} does: every index out there is now different from what this code builds."
-        " Raise INDEX_CONTRACT in src/quoth/refresh.py, add the new digest below the old one, and write"
+        " Only the scope rules in scopes.toml changed? Then replace the digest in place: the next refresh labels"
+        " every note again. Otherwise raise INDEX_CONTRACT in src/quoth/refresh.py, add the new digest below the old one, and write"
         f" 'Index rebuild needed: yes' in CHANGELOG.md. New digest: {built}")
 
 
@@ -302,6 +303,16 @@ def test_the_code_that_builds_an_index_is_pinned():
         " INDEX_CONTRACT (other rows) or EMBEDDING_CONTRACT (other vectors) in src/quoth/refresh.py, add the"
         " content digest under the new number and write 'Index rebuild needed: yes' in CHANGELOG.md."
         f" New pins: {json.dumps(moved)}")
+
+
+def test_a_build_asks_for_the_model_the_manifest_names(tmp_path, monkeypatch):
+    """refresh.py has no code pin: this is its one call that decides whose vectors are stored."""
+    asked = []
+    monkeypatch.setattr(R, "_model_digest", lambda: "the model files are not on a test machine")
+    monkeypatch.setattr(R, "get_embedder", lambda *a, **kw: asked.append((a, kw)) or TextEmbedder())
+    write(tmp_path / "vault", {"A.md": "# A\nFirst note.\n"}, 0)
+    R.snapshot(tmp_path / "a.db", tmp_path / "vault", threads=3)
+    assert asked == [(("bge-m3",), {"threads": 3})]
 
 
 def test_a_comment_or_a_docstring_moves_no_code_pin(tmp_path):
