@@ -52,8 +52,9 @@ def _on(at):
 
 
 def _tied(a, b):
-    """Two dates the owner must tell apart: one instant, or one day of which either is only a date (midnight)."""
-    return a == b or (_on(a) == _on(b) and MIDNIGHT in (a[10:], b[10:]))
+    """Two dates the owner must tell apart: one instant, or one day, here or in UTC (where a date's midnight is stored),
+    of which either is only a date."""
+    return a == b or ((_on(a) == _on(b) or a[:10] == b[:10]) and MIDNIGHT in (a[10:], b[10:]))
 
 
 def _live(rows, r):
@@ -154,7 +155,7 @@ class Walk:
         self.before_0007()
         by_id = self.reopen()
         reworded = {old for e, old in self.edit_of.items() if by_id[e]["review_status"] == "accepted"}
-        for members in self.subjects(by_id, reworded):
+        for members in self.subjects(by_id):
             values = [c for c in members if by_id[c]["review_status"] == "accepted" and c not in reworded]
             stood = sorted(values, key=lambda c: (_cur(by_id[c]), self.date[c], self.root(c)))
             for i, lo in enumerate(stood):
@@ -173,17 +174,21 @@ class Walk:
         (origin, verified), now = origin, self.now()
         self.proposals.append((text, (origin, verified), loc, day, key, sup, quote))
         stored = _stored(self.conn)
+        at = day if day and "T" in day else day + MIDNIGHT if day else now  # a date is its midnight
+        repeat = self.repeats(rows, text, loc, day, at, sup)
         out = core.propose(self.conn, text=text, kind="identity", origin=origin, proposer="job",
                            evidence_quote=quote if verified else None, evidence_locator=loc,
                            verifier=(lambda l, q: True) if verified else None, subject_key=key, valid_from=day,
                            supersedes=sup, auto=verified and rnd.random() < 0.8, now=now)
         after = _rows(self.conn)
-        words = normalize(text)
-        at = day if day and "T" in day else "%sT00:00:00.000Z" % day if day else now  # a date is its midnight
+        words, by_id = normalize(text), {r["id"]: r for r in rows}
+        assert repeat == (out["decision"] == "noop_duplicate"), \
+            ("a repeat was stored, or news was not", repeat, text, loc, at, out)
         if out["decision"] == "noop_duplicate":
             assert _stored(self.conn) == stored, "a no-op changed or stored a claim"  # a restatement too: no date moves
             target = out["claim"]["id"]
-            assert _live(rows, next(r for r in rows if r["id"] == target)), ("a no-op onto a claim that no longer stands", target)
+            assert _live(rows, by_id[target]) or by_id[target]["evidence_locator"] == loc and self.outlived(by_id, target), \
+                ("already known, but neither in memory nor in review", target)
             history = [r for r in rows if (normalize(r["text"]) == words or r["evidence_locator"] == loc
                                            or verified and r["evidence_quote"] == quote)
                        and not _live(rows, r)]  # what an auto-add may not have: neither may a restatement
@@ -194,9 +199,6 @@ class Walk:
                 self.restated.setdefault(target, []).append(at)
             return None
         assert len(after) == len(rows) + 1, "a proposal stored no claim, or more than one"
-        assert not any(normalize(r["text"]) == words and _live(rows, r) and (
-            _cur(r) or day and _on(r["valid_from"]) == _on(at)) for r in rows), \
-            "the same words as a live current claim, or a live value of their day (a past one too), did not no-op"
         detail = core.claim_events(self.conn, out["claim"]["id"], detail=True)[0]["detail"]
         assert (detail.get("auto"), detail.get("auto_refused")) == (out["auto_accepted"] or None, out.get("auto_refused")), \
             ("the proposed event does not say whether it was added at once, or why it waits", detail, out)
@@ -214,6 +216,7 @@ class Walk:
         cid = out["claim"]["id"]
         self.key[cid] = key if key or sup is None else self.key.get(sup)
         self.sup[cid], self.date[cid] = sup, at
+        self.check_expired(rows, {r["id"]: r for r in after}, cid, loc, quote if verified else None)
         if day in (None, now):  # a time equal to the instant it was recorded cannot be told from no date
             self.undated.add(cid)
         if day is None or "T" in day and not day.endswith(MIDNIGHT):  # no day stated: a time of day
@@ -221,6 +224,33 @@ class Walk:
         if out["auto_accepted"]:
             self.file(cid)
         return cid
+
+    def check_expired(self, rows, by_id, cid, loc, quote):
+        """Which cards of its key the new claim ended: all dated no later. Not judged when a live claim has its quote, or its
+        source and day: a copy."""
+        at, sup = self.date[cid], self.sup[cid]
+        cards = {r["id"] for r in rows if r["review_status"] == "pending" and _cur(r) and (
+            self.key[cid] and self.key[r["id"]] == self.key[cid] and self.date[r["id"]] <= at and self.sup[r["id"]] in (None, sup)
+            or r["id"] == sup and by_id[cid]["review_status"] == "accepted")}  # or the one it names, once it is accepted
+        ended = {r["id"] for r in rows if _cur(r) and by_id[r["id"]]["review_status"] == "expired"}
+        assert all(by_id[c]["superseded_by"] == cid for c in ended), ("a card does not name what ended it", ended)
+        if not any(_live(rows, r) and (quote and r["evidence_quote"] == quote
+                                       or r["evidence_locator"] == loc and _on(self.date[r["id"]]) == _on(at)) for r in rows):
+            assert ended == cards, ("the cards a newer value replaces are not the ones that expired", cid, ended, cards)
+
+    def backfill(self):
+        """The job reads its pages again, in date order, until a run finds everything known: no page is stored twice.
+        (One is stored by a later run when the first took it for a repeat of a card that a later page then ended.) Pages
+        without a date are left out: nothing tells one read twice from one that changed and changed back."""
+        runs = sorted((p for p in self.proposals[-15:] if p[3] and p[5] is None), key=lambda p: p[3])
+        stored, seen = None, set()
+        while stored != (stored := _stored(self.conn)):
+            for text, origin, loc, day, key, sup, quote in runs:
+                if self.propose(_rows(self.conn), sup, day, key, text, origin, loc, quote) is not None:
+                    page = normalize(text), loc, day
+                    assert page not in seen, ("a backfill stored a page twice", page)
+                    seen.add(page)
+                self.check()
 
     # ------------------------------------------------------------ the owner
     def step(self):
@@ -251,12 +281,11 @@ class Walk:
                 day = rnd.choice(DAYS + [at[:10], at[:10] + "T05:00:00.000Z", at])
                 self.propose(rows, None, day, self.key.get(target), next(r for r in rows if r["id"] == target)["text"],
                              rnd.choice(ORIGINS))
-        elif op == "rerun":  # the job re-runs a source day: a proposal whose claim, or the claim it repeated, stands
-            # and is current or of that day stores nothing; run once more, it changes nothing, a shown date neither
-            redo = [p for p in self.proposals if self.repeats(rows, p)]
-            if redo:
-                text, origin, loc, day, key, sup, quote = rnd.choice(redo)
-                assert self.propose(rows, sup, day, key, text, origin, loc, quote) is None, "a re-run stored a claim"
+        elif op == "rerun":  # the job re-runs any proposal it made: stored only when it is news by now (`repeats`); run
+            # once more, it changes nothing, a shown date neither
+            if self.proposals:
+                text, origin, loc, day, key, sup, quote = rnd.choice(self.proposals)
+                self.propose(rows, sup, day, key, text, origin, loc, quote)
                 rows, shown = _rows(conn), core.timeline(conn)
                 assert self.propose(rows, sup, day, key, text, origin, loc, quote) is None, "a re-run stored a claim"
                 assert core.timeline(conn) == shown, "a second re-run changed a shown date"
@@ -332,8 +361,8 @@ class Walk:
             ("a 0.19 claim is not dated by when it was said", {c: by_id[c]["valid_from"] for c in self.said})
         assert {c: by_id[c]["subject_key"] for c in self.key} == self.key, "a stored subject key is not the one given"
         reworded = {old for e, old in self.edit_of.items() if by_id[e]["review_status"] == "accepted"}
-        for members in self.subjects(by_id, reworded):
-            rep = min(c for c in members if self.stands(by_id, reworded, c))
+        for members in self.subjects(by_id):
+            rep = min(c for c in members if self.stands(by_id, c))
             assert {r["id"] for r in core.subject(self.conn, rep)} == members, \
                 ("a subject joins through a claim that does not stand, or misses one that does", rep, members)
             values = [c for c in members if by_id[c]["review_status"] == "accepted" and c not in reworded]
@@ -482,7 +511,7 @@ class Walk:
         instant's top value was forgotten; else under all of them. Never filed again."""
         by_id = {r["id"]: r for r in _rows(self.conn)}
         reworded = {old for e, old in self.edit_of.items() if by_id[e]["review_status"] == "accepted"}
-        members = next(m for m in self.subjects(by_id, reworded) if cid in m)
+        members = next(m for m in self.subjects(by_id) if cid in m)
         value = self.root(cid)
         if by_id[cid]["review_status"] != "accepted" or value in self.filed:
             return
@@ -504,21 +533,30 @@ class Walk:
             above = False
         self.over |= {(value, m) if above else (m, value) for m in mate_roots}
 
-    def repeats(self, rows, proposal):
-        """A proposal said again now repeats a live claim: its words are a current claim's, or a live value's (followed
-        through the owner's accepted edits) of the proposal's day."""
-        text, _, _, day, _, _, _ = proposal
+    def repeats(self, rows, text, loc, day, at, sup):
+        """Whether these words, said by `loc` as true on `day` (None: undated), repeat what the ledger holds: a current claim
+        or, dated, a live value of that day, this source's card of that day which a newer one ended, or (unless they
+        name a claim to correct, `sup`) the latest words of a past value memory shows for that day, not the day it ended."""
         by_id = {r["id"]: r for r in rows}
-        for r in rows:
-            if normalize(r["text"]) != normalize(text):
-                continue
-            last = r
-            while (e := next((e for e in rows if e["proposer"] == "review_edit" and e["supersedes"] == last["id"]
-                              and e["review_status"] == "accepted"), None)) is not None:
-                last = e
-            if _live(rows, by_id[last["id"]]) and (_cur(r) or day and _on(last["valid_from"]) == _on(day if "T" in day else day + MIDNIGHT)):
+        for r in (r for r in rows if normalize(r["text"]) == normalize(text)):
+            last = by_id[self.last(by_id, r["id"])]
+            if _live(rows, last):
+                if _cur(r) or day and _on(self.date[last["id"]]) == _on(at):
+                    return True
+                if day and sup is None and last is r and _on(r["since"]) <= _on(at) < _on(r["valid_to"]):
+                    return True  # `check_spans` judges the dates shown
+            elif day and r["evidence_locator"] == loc and self.sup[r["id"]] == sup and self.outlived(by_id, r["id"]) \
+                    and _on(self.date[r["id"]]) == _on(at):
                 return True
         return False
+
+    def outlived(self, by_id, cid):
+        """Whether `cid` was a card a newer one ended (`check_expired`), and that one, or the one it lost to itself, still
+        waits: only then has the owner, reading what waits, not decided without it."""
+        ended = by_id[cid]["review_status"] == "expired"
+        while by_id[cid]["review_status"] == "expired":
+            cid = by_id[cid]["superseded_by"]
+        return ended and by_id[cid]["review_status"] == "pending"
 
     def family(self, cid):
         """Every wording of `cid`'s value: through the owner's edits back and forward (an undone edit too)."""
@@ -543,14 +581,21 @@ class Walk:
             if cid is None:
                 return
 
-    def stands(self, by_id, reworded, cid):
-        """Accepted and not forgotten, or a wording the owner's accepted edit replaced."""
-        return by_id[cid]["review_status"] == "accepted" and cid not in self.forgotten or cid in reworded
+    def last(self, by_id, cid):
+        """The newest wording of `cid`'s value, forward through the owner's edits that hold."""
+        edit = next((e for e, old in self.edit_of.items() if old == cid and by_id[e]["review_status"] == "accepted"), None)
+        return cid if edit is None else self.last(by_id, edit)
 
-    def subjects(self, by_id, reworded):
+    def stands(self, by_id, cid):
+        """The owner's memory holds the value `cid` words: its newest wording is accepted and not forgotten."""
+        last = self.last(by_id, cid)
+        return by_id[last]["review_status"] == "accepted" and last not in self.forgotten
+
+    def subjects(self, by_id):
         """The model's subjects: claims that stand, joined by the keys and links the job and the owner
-        gave, each with the claims they link to that do not stand (members, never joints)."""
-        stands = {c for c in by_id if self.stands(by_id, reworded, c)}
+        gave, each with the claims they link to that do not stand (members, never joints): a value the owner
+        forgot is a member with all its wordings, whichever of them links it."""
+        stands = {c for c in by_id if self.stands(by_id, c)}
         parent = {c: c for c in stands}
 
         def find(c):
@@ -567,9 +612,11 @@ class Walk:
         for c in stands:
             groups.setdefault(find(c), set()).add(c)
         for c in set(by_id) - stands:
-            near = {by_key.get(self.key[c]), self.sup[c]} | {s for s in stands if self.sup[s] == c}
-            for s in near & stands:
-                groups[find(s)].add(c)
+            last = self.last(by_id, c)
+            for w in self.wordings(last) if last in self.forgotten else [c]:
+                near = {by_key.get(self.key[w]), self.sup[w]} | {s for s in stands if self.sup[s] == w}
+                for s in near & stands:
+                    groups[find(s)].add(c)
         return list(groups.values())
 
 
@@ -588,5 +635,6 @@ def test_every_step_keeps_the_ledgers_rules(tmp_path, seed, zone):
             except LedgerRejected:
                 pass
             walk.check()
+        walk.backfill()
     finally:
         walk.conn.close()

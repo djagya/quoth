@@ -66,9 +66,9 @@ it ran. Subjects that links join keep one current value, so that can end values 
 A claim belongs to a **subject**: the claims sharing its `subject_key`, plus any linked by
 `supersedes` (an explicit replacement joins its target's subject, and keeps its own
 `subject_key` when it has one; an edit rewords a value of
-its subject). Only claims that stand join subjects together: accepted ones the owner has not
-forgotten, and a pending claim the owner's accepted edit rewords. A pending claim's link waits
-for the owner, and a dropped, expired or forgotten claim joins nothing, so removing a
+its subject). Only claims that stand join subjects together: accepted ones, and a pending claim the owner's
+accepted edit rewords, unless the owner forgot the value, whichever of its wordings made the link. A pending claim's
+link waits for the owner, and a dropped, expired or forgotten claim joins nothing, so removing a
 replacement that linked two subjects leaves each on its own. A subject's current value and past values are read from
 one source each time they are shown and never stored (`ledger.core.timeline`): its accepted claims ordered by `valid_from` (a date is its midnight, UTC: "2026-12-09" comes before
 "2026-12-09T14:32", and two values dated "2026-12-09" are one instant, a tie), then by their place
@@ -119,6 +119,14 @@ folded; any source), whatever their status:
   edits to its last wording): `noop_duplicate`, and nothing is stored. A re-run of a day, or the
   owner saying it again, adds nothing, and a re-run of the words an owner's edit replaced leaves
   the edit standing.
+- **The same words as a past value, dated on a day memory shows that value for**, before the day it ended:
+  `noop_duplicate`. So a second backfill over the same pages stores no copy of a value replaced since. The words must be the
+  value's latest (not a wording the owner's edit replaced), and a proposal that names a claim in `supersedes` is a
+  correction, never such a repeat. Any other day, the day it ended included, and a note without a date are news, decided by the
+  rules below: "Lives in Brask" dated in a month memory shows Quendorf for is a second stretch in Brask.
+- **The same words for the same day, from the same source, as a card that a newer one ended** (latest wins, below):
+  `noop_duplicate` while that newer one waits. So pages read again and again leave the cards they left before. Once the owner
+  has decided on the newer one, its source brings the card back. Another source is news: nobody decided on that card.
 - **The same words, in the owner's verified words, dated earlier than the claim it repeats** (a
   backfilled morning page saying again what a later chat said): still `noop_duplicate`, and the
   claim's dates, its review status and which value is current stay exactly as they were. One
@@ -201,8 +209,8 @@ such rows out and counts them. Then it decides before inserting:
 
 | Decision | When |
 |---|---|
-| `noop_duplicate` | the same words as a current claim, or as a live value dated the same day ("The same fact again"); counted as a re-proposal. With `restated` (a date), the owner's verified words dated it earlier: recorded, shown, nothing moved |
-| `replace_pending` | a pending claim with the same `subject_key` exists and is not dated later; it expires (latest wins) |
+| `noop_duplicate` | the same words as a current claim, as a live value dated the same day, as a past value memory shows for that day, or as a card of that day that a newer one ended ("The same fact again"); counted as a re-proposal. With `restated` (a date), the owner's verified words dated it earlier: recorded, shown, nothing moved |
+| `replace_pending` | a pending claim with the same `subject_key` exists and is not dated later; it expires (latest wins), unless the proposal itself waits as a copy (`same_quote`, `same_source`) |
 | `supersede_proposed` | its subject has a current accepted claim (the same `subject_key`, or explicit `supersedes`); on acceptance the dates decide which is current, except that one named in `supersedes` is always replaced |
 | `add` | otherwise |
 
