@@ -72,6 +72,11 @@ Index rebuild needed: no, from 0.17.0 to 0.20.5 and from 0.22.0. Yes from 0.15.0
   November 2026) are the owner's, the report is not. A message with a line such as `[Your Name]` in it stays the owner's.
 - **A message is found by its id.** `owner_messages` with a right message id under a wrong session returns the message with its
   true `locator`, and `propose_claim` stores the true one. Before, it answered `message_not_found`.
+- **The assistant is told what is worth a memory.** The plugin's guide asks for what will still matter in some months, and
+  leaves out what is over in days, its own tools and the text at hand; a memory adds no detail the owner did not state,
+  and when they only confirm the assistant's words ("yes", "the second one") it waits for their review.
+- **`owner_messages` says what a reply answers.** A Telegram reply has `replying_to`, the text Hermes quoted above it (past
+  1,000 characters its two ends), so "yes, she is" can be understood. It is never evidence: a quote from it does not verify.
 - **More credentials stay out.** "The password for the router is …", a JWT and a token in a link (`?token=…`) are refused
   (`credential`) and masked in chat text (the last two).
 - The memory-review skill says what to do for "forget #12" when no memory has that id.
@@ -99,6 +104,8 @@ Index rebuild needed: no, from 0.17.0 to 0.20.5 and from 0.22.0. Yes from 0.15.0
   sidecar answers. A core change is one refresh however many copies of the plugin or Hermes processes run. The record
   is now `$HERMES_HOME/quoth-core.json`: after the update every chat rebuilds its prompt once, and the old
   `quoth-core.sha256` can be deleted.
+- A Hermes that no longer has `sessions refresh-prompts` is asked once per process, not once per chat, and the chats that wait for a
+  refresh stay on record until it has the command. A damaged record is started again.
 - **A gateway started before quoth's sidecar was ever run has the memory tools** (they answer `sidecar_unavailable`
   until it is up); no restart is needed. The provider no longer reports itself unavailable while the socket's
   folder is missing.
