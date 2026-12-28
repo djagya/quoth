@@ -24,11 +24,18 @@ the `v*` tags.
 - The `memory-review` skill says how to bring a forgotten memory back (`undo` cannot): propose it again, with
   its date and subject, and accept it on the owner's next reply. The results of `review_claims` and `propose_claim`
   now carry `subject_key`, and a forget names in `restored` the memory that is current again.
+- **MCP `evidence_bundle` says why it failed.** A refused call ends in its code (`not_found`, `invalid_path`,
+  `invalid_path_prefix`, `invalid_evidence_request`) and a failure on the server's side in `evidence_unavailable`, with the
+  cause in the server's log only. The SDK hid all of these behind "Error executing tool".
+- `quoth mcp --self-check --socket` searches for a new text on every run, so the sidecar has to run its model. It was
+  answered from the cache of query vectors after the first run.
 
 ### Fixed
 
 - A successful nightly refresh now removes the `nightly-*.lock` files whose database is gone and that no process
   holds; they stayed forever.
+- The memory page's Overview shows the sidecar's state while an Ask is running (it said `busy`).
+- A visitor whose connection breaks off leaves no traceback in the memory page's log.
 
 ## 0.22.0 — an "ok" approves what was shown; dates are computed; five-view memory page; read-only MCP memory tools
 

@@ -418,11 +418,6 @@ def test_the_pages_version_shows_without_the_sidecar(control, tmp_path):
     assert health() == {"page_version": __version__, "error": "sidecar_unconfigured"}
     app.memory.sidecar_socket = tmp_path / "absent.sock"
     assert health() == {"page_version": __version__, "error": "sidecar_unavailable"}
-    assert app.memory.sidecar_slot.acquire(blocking=False)
-    try:
-        assert health() == {"page_version": __version__, "error": "busy"}
-    finally:
-        app.memory.sidecar_slot.release()
 
 
 def test_sidecar_calls_are_single_flight(control, quoth_socket):
@@ -433,6 +428,18 @@ def test_sidecar_calls_are_single_flight(control, quoth_socket):
     try:
         headers, out = call(app, PREFIX + "/memory/ask", "POST", {"text": "kayak"})
         assert headers["status"] == 429 and out["error"] == {"code": "busy", "retryable": True}
+    finally:
+        app.memory.sidecar_slot.release()
+
+
+def test_the_sidecars_health_answers_while_ask_is_running(control, quoth_socket):
+    app, _, _ = control
+    _, socket_path = quoth_socket
+    app.memory.sidecar_socket = socket_path
+    assert app.memory.sidecar_slot.acquire(blocking=False)  # the slot a running Ask holds
+    try:
+        headers, out = call(app, PREFIX + "/memory/sidecar")
+        assert headers["status"] == 200 and "error" not in out and out["ledger"]
     finally:
         app.memory.sidecar_slot.release()
 
