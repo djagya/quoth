@@ -242,7 +242,7 @@ def code_digest(path: Path) -> str:
     """Of a module's code without comments and docstrings, or of SQL without comments."""
     source = path.read_text(encoding="utf-8")
     if path.suffix == ".sql":
-        code = " ".join(re.sub(r"--[^\n]*|/\*.*?\*/", " ", source, flags=re.S).split())
+        code = " ".join(re.sub(r"--[^\n]*|/\*.*?\*/", " ", source, flags=re.DOTALL).split())
     else:
         tree = ast.parse(source)
         for node in ast.walk(tree):
