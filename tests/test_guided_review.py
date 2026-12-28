@@ -575,6 +575,39 @@ def test_guided_round_shares_one_batch_and_undo_reverts_it(provider, served, sta
         "review_requires_primary_session"
 
 
+def test_a_forgotten_memory_comes_back_by_proposing_it_again_and_an_ok(provider, served, state_db):
+    """What the memory-review skill says for "bring it back": undo refuses a forget, so the memory is proposed
+    again from its own message and accepted on the owner's next reply."""
+    app, _ = served
+    stated = say(state_db, "I moved to Quendorf last spring.")
+    memory = {"text": "Alex lives in Quendorf.", "kind": "identity", "reason": "r"}
+    first = _call(provider, "propose_claim", quote="moved to Quendorf", auto=True, **memory)
+    assert first["auto_accepted"]
+    cid = first["claim"]["id"]
+    say(state_db, f"forget #{cid}")
+    gone = _call(provider, "review_claims", action="forget", id=cid, approval_quote=f"forget #{cid}")["results"][0]
+    assert gone["evidence_locator"] == stated
+    assistant_replies(state_db, "Forgotten.")
+    say(state_db, "верни")
+    assert _call(provider, "review_claims", action="undo", approval_quote="верни")["error"] == "not_undoable"
+    [message] = _call(provider, "owner_messages", locator=gone["evidence_locator"])["messages"]
+    assert "moved to Quendorf" in message["text"]
+    again = _call(provider, "propose_claim", quote="moved to Quendorf", locator=gone["evidence_locator"],
+                  auto=True, **memory)
+    assert again["claim"]["review_status"] == "pending" and again["auto_refused"] == "has_history"
+    new = again["claim"]["id"]
+    assert _call(provider, "review_claims", action="accept", ids=[new],
+                 approval_quote="верни")["error"] == "approval_quote_not_found"
+    assistant_replies(state_db, "Alex lives in Quendorf. ok?")
+    say(state_db, "ok")
+    out = _call(provider, "review_claims", action="accept", ids=[new], approval_quote="ok")
+    assert not out["errors"] and out["results"][0]["review_status"] == "accepted" and out["results"][0]["current"]
+    with app.lock:
+        assert [c["id"] for c in core.accepted_current(app.conn)] == [new]
+    skill = (REPO / "hermes_plugin" / "quoth" / "skills" / "memory-review" / "SKILL.md").read_text()
+    assert "bring it back" in skill and "not_undoable" in skill
+
+
 def test_undo_reverts_only_the_message_right_before_it(provider, served, state_db):
     app, _ = served
     with app.lock:

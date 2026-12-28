@@ -1,7 +1,7 @@
 ---
 name: memory-review
 description: "Use when the owner asks to review memory, or answers a memory-review nudge: presort the Quoth queue yourself, then walk the owner through it topic by topic in short numbered rounds and apply exactly what they answer."
-version: 3.14.0
+version: 3.15.0
 author: quoth
 ---
 
@@ -140,7 +140,7 @@ the same message.
 | "3: new text" | `action=edit id=<id of 3> text=<new text, as they wrote it> kind=<item kind>`; combine with ok/drop as said (never apply item 3 too) |
 | "skip" | nothing; from now on pass `action=digest topic=<next topic in topics you have not skipped>` |
 | "stop" | nothing; say what remains |
-| "undo" (or "отмени", "верни", with or without "please") | `action=undo`: reverts what their message right before it decided |
+| "undo" (or "отмени", "верни", with or without "please") | `action=undo`: reverts what their message right before it decided (never a forget: see 4c) |
 
 Several calls for one reply share that reply as `approval_quote`, so one
 "undo" reverts them all. Items with "your call" stay pending under "ok";
@@ -202,6 +202,15 @@ names memories by `#N` forgets only those. Inside a round
 the same message still means memory 12, not item 12; "forget 12" without `#`
 means item 12 of the round. Do not ask which is meant for a `#`.
 
+**Bringing a forgotten memory back** ("bring it back", "верни" after a forget).
+`undo` cannot revert a forget (`not_undoable`), so propose it again with
+`propose_claim`: its text and kind, `locator` = the forgotten memory's
+`evidence_locator` (in the forget result) and `quote` = their words there that
+state it (`owner_messages locator=…` shows the message; for a note pass
+`note_path`). It waits for review (`auto_refused: has_history`), and "bring it
+back" is not an approval: show the line, ask "ok?", and on that new reply
+`action=accept ids=[the new id]` with it as `approval_quote`.
+
 ## 5. After the review
 
 The sidecar republishes the core block itself after every decision that
@@ -228,6 +237,6 @@ republish with the quoth install's command:
   still be true next month. One-off events, task status and what their
   notes already say are not memory.
 - Nothing is deleted: rejected, superseded and undone claims stay on the
-  record with their history; `forget` is reversible by re-proposing.
+  record with their history; `forget` is reversible by re-proposing (4c).
 - Memory content stays in this chat. Do not copy claims into notes, cards,
   logs or other conversations.
