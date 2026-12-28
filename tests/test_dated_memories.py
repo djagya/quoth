@@ -1545,10 +1545,36 @@ def test_owner_messages_redacts_credentials_and_a_quote_of_the_redacted_text_is_
     assert ok["auto_accepted"]
 
 
-def _owner_says(app, message_id, text, ts=1_765_600_000.0):
+@pytest.mark.parametrize("asked, listed", [
+    ("Is Mira your sister?", "Is Mira your sister?"),
+    ("Two ways: " + "a" * 1200 + " Which one?", "Two ways: " + "a" * 490 + " […] " + "a" * 489 + " Which one?"),
+    ("Your wifi password is hunter2xyz99", "Your wifi password is [REDACTED"),
+], ids=["whole", "cut in the middle", "redacted"])
+def test_a_reply_is_listed_with_what_it_answers_which_is_never_evidence(app, asked, listed):
+    _owner_says(app, 9, "Yes, she is.", wrap=f'[Replying to: "{asked}"]\n\n')
+    [message] = app.owner_messages({"since": "2025-12-13", "until": "2025-12-14"})["messages"]
+    [whole] = app.owner_messages({"locator": message["locator"]})["messages"]
+    assert message["text"] == whole["text"] == "Yes, she is."
+    if "password" in asked:
+        assert message["replying_to"] == whole["replying_to"] and message["replying_to"].startswith(listed)
+        assert "hunter2xyz99" not in json.dumps([message, whole])
+    else:
+        assert (message["replying_to"], whole["replying_to"]) == (listed, asked)
+    assert not StateDbVerifier(app.state_db)(message["locator"], asked[:20])
+
+
+def test_a_reply_to_a_voice_note_is_listed_with_what_was_said_in_it(app):
+    _owner_says(app, 9, """"Is Mira your sister?"\n\nYes, she is.\n\n[Replied-to audio 'v.ogg' saved at: /tmp/v.ogg] [Any """
+                        "transcript quoted above is that replied-to voice note, not this message.]")
+    [message] = app.owner_messages({"since": "2025-12-13", "until": "2025-12-14"})["messages"]
+    assert (message["text"], message["replying_to"]) == ("Yes, she is.", "Is Mira your sister?")
+    assert not StateDbVerifier(app.state_db)(message["locator"], "Is Mira your sister?")
+
+
+def _owner_says(app, message_id, text, ts=1_765_600_000.0, wrap=""):
     db = sqlite3.connect(app.state_db)
     db.execute("INSERT INTO messages(id, session_id, role, active, compacted, timestamp, content) VALUES (?,?,?,?,?,?,?)",
-               (message_id, "tg1", "user", 1, 0, ts, "[Ari] " + text))
+               (message_id, "tg1", "user", 1, 0, ts, f"{wrap}[Ari] {text}"))
     db.commit()
     db.close()
     return f"hermes:tg1:{message_id}"
@@ -1600,7 +1626,7 @@ def test_a_value_a_later_one_replaced_is_still_cited_by_its_message(app):
 
 def test_a_long_message_is_read_whole_by_its_locator(app):
     # A voice-note transcript runs past the list's 4,000 characters; by its locator it comes whole, redacted.
-    long = "Я переехал в Квендорф. " * 300 + "password: hunter2xyz99 and the end."
+    long = "Я переехал в Квендорф. " * 300 + "password: hunter2xyz99\nand the end."
     locator = _owner_says(app, 21, long)
     listed = app.owner_messages({"since": "2025-12-13", "until": "2025-12-14"})["messages"]
     assert listed[0]["locator"] == locator and listed[0]["truncated"] and len(listed[0]["text"]) == 4000

@@ -204,9 +204,10 @@ def _authored_payload(text: str) -> tuple[str, str | None]:
     raw = _ATTACHED_RE.sub("", raw).strip()
     replied_to_voice = "[Any transcript quoted above" in raw
     raw = _FILE_NOTE_RE.sub("", raw).strip()
-    if replied_to_voice and _LEADING_TAG_RE.sub("", raw).startswith('"'):
+    untagged = _LEADING_TAG_RE.sub("", raw)
+    if replied_to_voice and untagged.startswith('"'):
         # What was said in the voice note replied to, in quotes, then the owner's words. Nothing in it is escaped either.
-        raw = raw.partition('"\n\n')[2]
+        reply_context, _, raw = untagged[1:].partition('"\n\n')
         if '"\n\n' in f"{raw}\n\n" or raw.startswith('"'):
             return "", reply_context
 
@@ -519,13 +520,23 @@ def _utc(ts: float) -> str:
 
 
 MAX_LISTED_CHARS = 4000  # text per listed message
+MAX_REPLIED_CHARS = 1000  # of the text it replies to, half from each end: what is asked stands first or last
+
+
+def _listed(sent: _Sent, message: _Row, words: str) -> dict:
+    """The owner's `message` whole, credentials redacted: `text` is `words`; `replying_to` what they answer, as Hermes
+    quoted it above them: anyone's words, to know what the owner's point to, never evidence."""
+    replied = _authored_payload(_live_turn(_transport_text(message.content)))[1]
+    return {"locator": message.locator, "timestamp": _utc(message.at), "text": redact(words)[0],
+            "copies": [r.locator for r in sent.copies(message)]} | ({"replying_to": redact(replied)[0]} if replied else {})
 
 
 def owner_messages(state_db: str | Path, since: float, until: float, *, limit: int, offset: int = 0) -> dict:
     """The owner's messages sent in [since, until) (epoch seconds), oldest first, a page at a time.
 
-    {messages: [{locator, timestamp, text, copies}], next_offset}: each message once, as it was sent (`_Sent`), by the
-    row it was sent in, so a locator with a quote from its text verifies; `copies` as `message_copies`. Short messages
+    {messages: [{locator, timestamp, text, replying_to, copies}], next_offset}: each message once, as it was sent (`_Sent`),
+    by the row it was sent in, so a locator with a quote from its text verifies; `copies` as `message_copies`, `replying_to`
+    only on a reply (`_listed`), its middle cut past MAX_REPLIED_CHARS. Short messages
     count, and so do the same words sent at another time. Credentials are redacted as `episode_search` does (a quote
     copied from redacted text does not verify). Text over MAX_LISTED_CHARS is cut (`truncated`; `owner_message` reads it
     whole). `offset` is a position among the range's user messages, not a count of those listed: pass `next_offset`
@@ -544,9 +555,12 @@ def owner_messages(state_db: str | Path, since: float, until: float, *, limit: i
             if len(listed) == limit:  # one more message exists past this page
                 next_offset = position
                 break
-            text = redact(text)[0]
-            listed.append({"locator": row.locator, "timestamp": _utc(row.at), "text": text[:MAX_LISTED_CHARS],
-                           "copies": [r.locator for r in sent.copies(row)]} | ({"truncated": True} if len(text) > MAX_LISTED_CHARS else {}))
+            listed.append(message := _listed(sent, row, text))
+            if len(message["text"]) > MAX_LISTED_CHARS:
+                message.update(text=message["text"][:MAX_LISTED_CHARS], truncated=True)
+            if len(replied := message.get("replying_to", "")) > MAX_REPLIED_CHARS:
+                half = MAX_REPLIED_CHARS // 2
+                message["replying_to"] = f"{replied[:half]} […] {replied[-half:]}"
     return {"messages": listed, "next_offset": next_offset}
 
 
@@ -562,10 +576,7 @@ def owner_message(state_db: str | Path, locator: str) -> dict | None:
         row = sent.row(int(match["message"]))
         message = row and sent.message(row)
         text = message and sent.quotable(message)
-        if not text:
-            return None
-        return {"locator": message.locator, "timestamp": _utc(message.at), "text": redact(text)[0], "truncated": False,
-                "copies": [r.locator for r in sent.copies(message)]}
+        return _listed(sent, message, text) | {"truncated": False} if text else None
 
 
 def find_authored(state_db: str | Path, session_id: str, quote: str, scan: int = 200) -> str | None:
