@@ -1626,7 +1626,7 @@ def test_a_value_a_later_one_replaced_is_still_cited_by_its_message(app):
 
 def test_a_long_message_is_read_whole_by_its_locator(app):
     # A voice-note transcript runs past the list's 4,000 characters; by its locator it comes whole, redacted.
-    long = "Я переехал в Квендорф. " * 300 + "password: hunter2xyz99 and the end."
+    long = "Я переехал в Квендорф. " * 300 + "password: hunter2xyz99\nand the end."
     locator = _owner_says(app, 21, long)
     listed = app.owner_messages({"since": "2025-12-13", "until": "2025-12-14"})["messages"]
     assert listed[0]["locator"] == locator and listed[0]["truncated"] and len(listed[0]["text"]) == 4000

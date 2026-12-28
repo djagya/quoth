@@ -29,7 +29,8 @@ _REDACTIONS: list[tuple[str, re.Pattern[str]]] = [
     ("uri_credentials", re.compile(
         r"(?i)\b([a-z][a-z0-9+.\-]{1,15}://)[^\s/:@]*(?P<value>:[^\s/]+@)")),
     ("iban", re.compile(r"\b[A-Z]{2}\d{2}(?:[ ]?[A-Z0-9]{4}){2,7}(?:[ ]?[A-Z0-9]{1,3})?\b")),
-    ("card", re.compile(r"\b(?:\d[ -]?){13,19}\b")),
+    # With the digits that go on behind: `holds_secret` finds a card among them (a date or a phone number in front).
+    ("card", re.compile(r"\b(?:\d[ -]?){13,19}\b(?:[+\d -]*\d)?")),
     # Bare key ids that no label or prefix above names.
     ("aws_key_id", re.compile(r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b")),
     ("google_api_key", re.compile(r"\bAIza[0-9A-Za-z\-_]{35}\b")),
@@ -49,8 +50,10 @@ _SIGNS = [chr(0x10ffff - i) for i in range(len(_NAMES))]
 
 def redact(text: str) -> tuple[str, int]:
     """Replace credential-looking fragments. Returns (text, hit_count). Every rule the ledger refuses by (the list above and
-    `_LABELLED`) reads the text as it came, and the list also what its rules before have left: what any of them finds is hidden."""
-    masks, left = [_LABELLED.sub(lambda m: _hidden(_SIGNS[0 if m[1] else 1], m) if _is_value(m) else m[0], text)], text
+    `_LABELLED`) reads the text as it came, and the list also what its rules before have left: what any of them finds is hidden.
+    What stands after a label is hidden to the end of its line: where a password ends ("4F2A 9B1C 77DE", a phrase) no sign tells."""
+    labelled = _LABELLED.sub(lambda m: _hidden(_SIGNS[0 if m[1] else 1], m) if _is_value(m) else m[0], text)
+    masks, left = [re.sub(f"[{_SIGNS[1]}{_SIGNS[0]}].*", lambda m: m[0][0] * len(m[0]), labelled)], text
     for sign, (_, pat) in zip(_SIGNS[2:], _REDACTIONS):
         hide = partial(_hidden, sign)
         masks.append(pat.sub(hide, text))
@@ -66,17 +69,14 @@ def _hidden(sign: str, m: re.Match[str]) -> str:
 
 
 # What stands after a label ("password", "passwords", "password's"), which what it is for ("for the router", "for St. Anna",
-# "for the wifi, upstairs,") and an "is", a "was" or a dash may part from it: a phrase in quotes, or a word and the groups
-# of digits that go on after its last digit.
+# "for the wifi, upstairs,") and an "is", a "was" or a dash may part from it.
 _IS = r"\s+(?:is|are|was|это|был|[-\u2013\u2014])(?=[\s:=])"
 _GIVES = r"\s*(?:=|:(?!(?<=\d:)\d))"  # no ":" of a time
 _LABELLED = re.compile(r"(?i)(?:\b(password|passwd|pwd|парол[ьи])|(?:api|secret|access|auth|private)[-_ ]?"
                        r"(?:key|token|password|pwd|secret))(?:['\u2019]?s)?\b"
                        r"(?P<use>\s+(?:for|to|of|on|at|от|для|к|на)\s(?:[^\n.,;!?:=]|,[^\n.,;!?:=]{1,60},"
                        r"|\.(?:(?=\S)|(?=\s)(?-i:(?<=\.[A-ZА-ЯЁ]\.)|(?<=\b[A-ZА-ЯЁ]\w\.)))){1,120}?(?=" + _IS + "|" + _GIVES + r"))?"
-                       r"(?:" + _IS + r")?(?P<gives>" + _GIVES + r"\s*|\s+)(?=(?(1)\S{4}|\S{8}))"
-                       r"(?P<value>(?:'[^\n]{1,200}?'|[\"`\u201c\u201e\u00ab][^\n\"\u201c\u201d\u00bb`]{1,200}[\"`\u201c\u201d\u00bb])(?!\w)\S*"
-                       r"|\S+(?:(?<=\d)[ -]{1,3}\d\S*)*)")
+                       r"(?:" + _IS + r")?(?P<gives>" + _GIVES + r"\s*|\s+)(?P<value>(?(1)\S{4,}|\S{8,}))")
 _PLAIN = re.compile(r"[^\w\"'\u201c\u201e\u00ab`]*[^\W\d_]+(?:[-'\u2019/][^\W\d_]+)*\W*")
 _SITE = re.compile(r"[^\W\d_]+(?:\.[^\W\d_]+)+[.,;]?")
 _MIXED_CASE = re.compile(r"[a-zа-яё][A-ZА-ЯЁ]")
