@@ -122,8 +122,8 @@ fails with the same `not_found`, whatever the reason.
 A refused request ends in its code: `not_found`, `invalid_path`, `invalid_path_prefix`, or
 `invalid_evidence_request` (a blank query, both or neither of `query` and `path`, a model this
 build does not know). An argument outside the tool's schema is refused with the field's name.
-A failure on the server's side (no vectors for the model, model files missing) says only that
-the tool failed; its cause is in the server's stderr.
+A failure on the server's side (the snapshot has no vectors for the model, or the model's files are
+missing) ends in `evidence_unavailable`; its cause is in the server's stderr.
 
 ## Tools: `memory_core` and `memory_search`
 

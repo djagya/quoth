@@ -25,7 +25,7 @@ import threading
 from typing import Annotated
 
 from mcp.server.mcpserver import MCPServer
-from mcp.server.mcpserver.exceptions import ToolError
+from mcp.server.mcpserver.exceptions import ToolError, UnexpectedToolError
 from mcp.types import ToolAnnotations
 from pydantic import Field
 
@@ -141,8 +141,6 @@ def build_server(db_path: str | None = None, warm_models: tuple[str, ...] = (),
             `links` (notes it links to: fetch one with `path`) and `live` (same, changed or
             missing: whether the note changed since indexing; when changed, read the live note).
             """
-            if (query is None) == (path is None):
-                raise ToolError("invalid_evidence_request")  # exactly one of query and path
             try:
                 return json.dumps(evidence.bundle(query, k, model, path=path, path_prefix=path_prefix,
                                                   include_explicit=include_explicit), ensure_ascii=False)
@@ -150,8 +148,8 @@ def build_server(db_path: str | None = None, warm_models: tuple[str, ...] = (),
                 raise ToolError("not_found") from None
             except RetrievalInputError as exc:
                 raise ToolError(exc.code) from None
-            except ValueError:  # the sidecar's code for the same refusal
-                raise ToolError("invalid_evidence_request") from None
+            except Exception as exc:  # the server's side: the SDK logs it with its cause, the client gets the code
+                raise UnexpectedToolError("evidence_unavailable") from exc
 
     if socket is not None:
         views = MemoryViews(sidecar_socket=socket, sidecar_timeout=SIDECAR_TIMEOUT)

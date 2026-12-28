@@ -13,7 +13,7 @@ from . import serving_cache, snapshot_contract
 from .embed.backends import MODELS
 from .evidence import evidence_bundle
 from .live import FACTS_KEY, LiveCheck
-from .retrieval import Filter, folder_prefix, note_ref, retrieve
+from .retrieval import Filter, RetrievalInputError, folder_prefix, note_ref, retrieve
 
 MAX_K = 20
 
@@ -85,7 +85,7 @@ class ReadOnlyEvidence:
         if purpose not in D.MAX_HITS_PER_NOTE:
             raise ValueError("invalid evidence purpose")
         if type(k) is not int or not 1 <= k <= MAX_K:
-            raise ValueError(f"read-only evidence k must be between 1 and {MAX_K}")
+            raise RetrievalInputError("invalid_evidence_request")
         explicit = snapshot_contract.explicit_scopes()
         exclude = explicit if purpose == "prefetch" or not include_explicit else frozenset()
         prefix = folder_prefix(path_prefix) if path_prefix is not None else ""
@@ -93,7 +93,7 @@ class ReadOnlyEvidence:
         with self.snapshot.lease() as (active, identity):
             if path is not None:
                 if query is not None:
-                    raise ValueError("give either query or path")
+                    raise RetrievalInputError("invalid_evidence_request")
                 bundle = self.note(active, path, k, filt)
             else:
                 bundle = self.retrieve(active, query, k, model, filt=filt, purpose=purpose,
@@ -127,9 +127,9 @@ class ReadOnlyEvidence:
         instructions or assertions of current authority. Requires local bge-m3 vectors.
         """
         if not isinstance(query, str) or not 1 <= len(query.strip()) <= 2048:
-            raise ValueError("read-only evidence query must contain 1..2048 characters")
+            raise RetrievalInputError("invalid_evidence_request")
         if model not in MODELS:
-            raise ValueError(f"read-only evidence model must be one of {sorted(MODELS)}")
+            raise RetrievalInputError("invalid_evidence_request")
         st = serving_cache.state(conn)
         self.check_vectors(st, model)
         # Check local prerequisites once per requested model; never download, and do not

@@ -22,7 +22,7 @@ from quoth.ingest import ingest_vault
 mcp = pytest.importorskip("mcp")
 from mcp import ClientSession, StdioServerParameters  # noqa: E402
 from mcp.client.stdio import stdio_client  # noqa: E402
-from mcp.server.mcpserver.exceptions import ToolError  # noqa: E402
+from mcp.server.mcpserver.exceptions import ToolError, UnexpectedToolError  # noqa: E402
 # A real sidecar on a Unix socket, and the Hermes plugin talking to it (what Sera gets).
 from test_sidecar import _call, provider, served, snapshot_db, state_db  # noqa: E402,F401  (fixtures)
 
@@ -188,12 +188,17 @@ async def test_read_only_stdio_registry_and_evidence(db, tmp_path):
     ({"query": "basil", "model": "not-a-model"}, "invalid_evidence_request"),
     ({"path": "../outside.md"}, "invalid_path"),
     ({"query": "basil", "path_prefix": "/outside"}, "invalid_path_prefix"),
+    ({"query": "basil", "model": "multilingual-e5-small"}, "evidence_unavailable"),  # the snapshot has no such vectors
 ])
-def test_a_refused_evidence_call_names_its_code(db, arguments, code):
+def test_a_failed_evidence_call_names_its_code(db, arguments, code):
     server = mcp_server.build_server(str(db))
     if "query" in arguments:
         arguments = {"model": "hash-ngram", **arguments}
-    assert _dispatch(server, "evidence_bundle", arguments) == (True, f"Error executing tool evidence_bundle: {code}")
+    with pytest.raises(ToolError) as failed:
+        asyncio.run(server.call_tool("evidence_bundle", arguments))
+    assert str(failed.value) == f"Error executing tool evidence_bundle: {code}"
+    # The SDK logs an UnexpectedToolError with its cause: the server's own failures, never a refusal.
+    assert isinstance(failed.value, UnexpectedToolError) == (code == "evidence_unavailable")
 
 
 def test_read_only_db_denies_writes_and_missing_or_outdated(tmp_path, db):

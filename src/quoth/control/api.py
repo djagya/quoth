@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 import threading
 from http import HTTPStatus
 from pathlib import Path
@@ -142,12 +143,6 @@ def status_retryable(status):
 class QuietHandler(WSGIRequestHandler):
     timeout = 30  # seconds a client may stay silent before its connection, and its request slot, is closed
 
-    def handle(self):
-        try:
-            super().handle()
-        except (TimeoutError, ConnectionError):  # an idle or vanished client: closed, quietly
-            pass
-
     def parse_request(self):
         if self.raw_requestline and not self.raw_requestline.strip():  # a blank request line: http.server would close without a word
             self.requestline, self.command = "", None  # what send_error reads, which parse_request has not set yet
@@ -201,6 +196,10 @@ class BoundedThreadingWSGIServer(ThreadingMixIn, WSGIServer):
         except Exception:
             self._request_slots.release()
             raise
+
+    def handle_error(self, request, client_address):
+        if not isinstance(sys.exc_info()[1], (TimeoutError, ConnectionError)):  # an idle or vanished client: closed, quietly
+            super().handle_error(request, client_address)
 
     def process_request_thread(self, request, client_address):
         try:
