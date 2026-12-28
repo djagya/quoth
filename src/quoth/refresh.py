@@ -5,7 +5,7 @@ import hashlib
 import json
 import os
 import sqlite3
-from contextlib import closing
+from contextlib import closing, nullcontext
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -233,7 +233,9 @@ def _build_and_freeze(target: Path, vault: Path, output_manifest: Path, checkpoi
                       source_manifest_sha256: str | None, vectors_from: Path | None = None) -> dict:
     """Ingest and embed the vault into ``target``, validate it, and write the frozen manifest."""
     try:
-        with closing(sqlite3.connect(target, isolation_level=None)) as conn:
+        # The vectors' source stays open across retries: the release that serves it may delete it.
+        reuse = nullcontext() if vectors_from is None else closing(connect_read_only(vectors_from))
+        with reuse as old, closing(sqlite3.connect(target, isolation_level=None)) as conn:
             conn.row_factory = sqlite3.Row
             conn.execute("PRAGMA foreign_keys=ON")
             for attempt in range(retries + 1):
@@ -245,7 +247,7 @@ def _build_and_freeze(target: Path, vault: Path, output_manifest: Path, checkpoi
                     embedder = get_embedder("bge-m3", threads=threads)
                 if embedder.spec.name != "bge-m3" or embedder.spec.dim != 1024:
                     raise ValueError("requires bge-m3 embedder")
-                embed_stats = embed_chunks(conn, embedder, batch_size=batch_size, vectors_from=vectors_from)
+                embed_stats = embed_chunks(conn, embedder, batch_size=batch_size, vectors_from=old)
                 after, rules_after = vault_state(vault)
                 if before == after and rules_before == rules_after and db_inventory(conn) == after:
                     pruned = prune_retired_vectors(conn)

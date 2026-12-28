@@ -59,7 +59,7 @@ CODE_PINS = {
     "links.py": "a6bcef879ea6a4cd545a8fb4c83f5c25b028c4e4d7baea4409ca59b8c3c1c8fa",
     "scopes.py": "41b98acd1d47179c2a571dab0faf2c898f4f1644f9e9f9616f13baff48268ecf",
     "vault.py": "6323696214c674ebd6a8c22e1a5fda792dae669e98bccd6a289c6b42a6941905",
-    "embed/store.py": "a1e95bfa8345c50f7dcef117d3a28f6a97fddf1b098d9ce9219442e49038f3d0",
+    "embed/store.py": "28576ba5e75d096e95b8469837e34726b95611af2ecb4f76ccc1d0189500006c",
     "embed/backends.py": "b25a30fa196056a5dd5bc45022f311b2440fea9a8f1ac9110462048f215f0cc9",
     "migrations/0001_evidence.sql": "116387c48c026b23607116ad6f52af4093fca13a23d4b4d75da28148431f5e06",
 }
@@ -433,6 +433,22 @@ def test_a_rebuild_reuses_every_vector_whose_passage_is_unchanged(tmp_path, monk
     assert status(tmp_path / "new.db", vault)["state"] == "fresh" and R.sha(old) == before
     R.snapshot(tmp_path / "whole.db", vault, embedder=TextEmbedder())
     assert stored(tmp_path / "new.db") == stored(tmp_path / "whole.db")
+
+
+def test_a_rebuild_keeps_its_vectors_when_the_old_index_is_deleted_under_it(tmp_path):
+    old, vault = built(tmp_path)
+    write(vault, {"A.md": "# A\nFirst note, edited.\n", "WORK/B.md": None}, 1)
+
+    class Meanwhile(TextEmbedder):  # during the first pass the old release prunes, and a note returns
+        def embed_passages(self, texts):
+            old.unlink(missing_ok=True)
+            write(vault, {"WORK/B.md": "# B\nSecond note.\n"}, 0)
+            return super().embed_passages(texts)
+
+    embedder = Meanwhile()
+    manifest = R.snapshot(tmp_path / "new.db", vault, embedder=embedder, vectors_from=old)
+    assert not old.exists() and list(embedder.text_of.values()) == ["A\n# A\nFirst note, edited."]
+    assert manifest["embed"]["reused"] == 1 and status(tmp_path / "new.db", vault)["state"] == "fresh"
 
 
 @pytest.mark.parametrize("change", [{"embedding_contract": 0}, {"model_manifest_sha256": "other"},

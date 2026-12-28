@@ -7,14 +7,11 @@ import resource
 import sqlite3
 import sys
 import time
-from contextlib import closing
 from dataclasses import dataclass
-from pathlib import Path
 
 import numpy as np
 
 from ..chunker import passage_text
-from ..db import connect_read_only
 from .backends import Embedder
 
 _PENDING = (
@@ -105,11 +102,11 @@ def _copy_vectors(conn: sqlite3.Connection, source: sqlite3.Connection, spec, ro
 
 def embed_chunks(conn: sqlite3.Connection, embedder: Embedder, batch_size: int = 64,
                  limit: int | None = None, progress=None, reuse: bool = True,
-                 vectors_from: Path | None = None) -> EmbedStats:
+                 vectors_from: sqlite3.Connection | None = None) -> EmbedStats:
     """Embed current chunks that have no vector for this model yet. Idempotent; commits per batch.
 
     With reuse, chunks whose passage text already has a stored vector copy it, from this
-    database, then from the snapshot ``vectors_from``.
+    database, then from the open snapshot ``vectors_from``.
     """
     spec = embedder.spec
     st = EmbedStats(model=spec.name)
@@ -125,8 +122,7 @@ def embed_chunks(conn: sqlite3.Connection, embedder: Embedder, batch_size: int =
     if reuse and rows:
         rows = _copy_vectors(conn, conn, spec, rows)
         if vectors_from is not None:
-            with closing(connect_read_only(vectors_from)) as source:
-                rows = _copy_vectors(conn, source, spec, rows)
+            rows = _copy_vectors(conn, vectors_from, spec, rows)
         st.reused = pending - len(rows)
     # Shortest first: batches of similar length waste little compute on padding.
     todo = sorted(((r[0], passage_text(r[1], r[2], r[3], r[4])) for r in rows),

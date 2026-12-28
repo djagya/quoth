@@ -225,8 +225,7 @@ def note_aliases(metadata: str | None) -> list[str]:
 def passage_text(path: str, heading_path: str, text: str, metadata: str | None = None) -> str:
     """The embedder input of a chunk: its text under the note's title (and aliases) and its
     heading path, which give the chunk its context; encoded data runs are left out. It
-    shapes every stored vector, so it lives in this index-contract file, never in a
-    rebase-eligible one."""
+    shapes every stored vector: a change here raises EMBEDDING_CONTRACT."""
     title = PurePosixPath(path).stem
     text = _BLOB.sub("…", text)
     names = [a for a in note_aliases(metadata) if a != title]

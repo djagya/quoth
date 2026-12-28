@@ -121,6 +121,13 @@ def test_activation_stops_when_the_index_does_not_fit(tmp_path, code, state, sai
     assert os.readlink(tmp_path / "quoth-current") == "quoth-1.0.0"
 
 
+def test_a_refused_index_names_the_way_on_for_an_older_version_too(tmp_path):
+    live_index(tmp_path)
+    fake_version(tmp_path, "0.9.0", (4, "incompatible"))
+    out = activate(tmp_path, "0.9.0")
+    assert "Point serving.db at an index quoth-0.9.0 built" in out.stderr and "newer version" in out.stderr
+
+
 def test_a_pointer_to_nothing_stops_the_activation(tmp_path):
     live_index(tmp_path).resolve().unlink()
     fake_version(tmp_path, "1.0.0")
