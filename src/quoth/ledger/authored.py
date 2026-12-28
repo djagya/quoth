@@ -69,12 +69,10 @@ _COMMAND = r"\[/(?:init|learn|plan)\b|Set up the '[^\n]+' automation for me \(au
 # text ("[TODO]: …") aside.
 _HERMES_RE = re.compile(r"\[(?=[A-Za-z/][^\]])(?![^\]\n]*\]\(|(?!kanban\b|browser-control\b)[\w-]+\]\s*[^\s\[])|"
                         + _COMMAND + "|".join(map(re.escape, HERMES_PROMPTS)))
-# A line inside a text that starts a neighbour of the message with words that are not the owner's, joined to it without a note
-# (an older Hermes; a copy a /branch made). The owner may write a bracket at the start of a line or paste a report: only what
-# Hermes did join.
+# A line inside a text that starts a neighbour of the message, joined to it by a Hermes that did not yet note it. The owner
+# may write a bracket at the start of a line or paste a report: only what such a Hermes did join.
 _JOINED_RE = re.compile(r"(?m)^(?:" + SENDER_TAG + r" )?(?:" + re.escape(_REPLY) + r"[^\n\"]*: \"|"
-                        r"\[(?:ASYNC DELEGATION|IMPORTANT: Background process|IMPORTANT: The user has invoked|System: |Cron delivery: |"
-                        r"Continuing toward your standing goal|Content of |The user sent (?!a voice|an audio))|"
+                        r"\[(?:ASYNC DELEGATION|IMPORTANT: Background process|IMPORTANT: The user has invoked|System: )|"
                         + _COMMAND + "|".join(map(re.escape, (_ORIGIN, *HERMES_PROMPTS[1:]))) + ")")
 _VOICE_RE = re.compile(r'\[The user sent (?:a voice|an audio) message~ Here\'s what they said: "')
 # A line of Hermes's about a file that came with the message.
@@ -288,6 +286,7 @@ class _Row(NamedTuple):
     kind: str | None  # Hermes's mark on a row that is not a message of the chat (`INJECTED_DISPLAY_KINDS`)
     tools: int  # it calls tools
     ident: str | None  # the chat platform's id of the message; a /branch copy has none
+    branched: int  # a /branch copied it, without its id, mark and list of joined messages: it is older than its chat
 
     @property
     def locator(self) -> str:
@@ -310,6 +309,8 @@ class _Sent:
     joins a neighbour to it, or folds the assistant's reply into a user row. A row that is the first to hold a message
     and joins another to it (Hermes's /retry, a message sent while the chat was busy) is nobody's words: which are whose
     is not known. So is one with the start of a reply or a notice inside (`_JOINED_RE`): an older Hermes joined without a note.
+    So is a /branch copy with an empty line in its words, which Hermes puts between two, unless a row no /branch wrote holds the
+    same words as one message.
     Hermes's /branch, and a Hermes from before `message_uid`, copy rows without the uid: a row with an earlier one's time
     that begins with its words is that row's message, unless the chat platform gave the two an id each or the row is a notice
     of Hermes's, which is known by its uid only. The database can be many GB: only the rows a question needs are read, and of
@@ -324,7 +325,8 @@ class _Sent:
         tools = "coalesce(trim(m.tool_calls), '') NOT IN ('', '[]', 'null')" if "tool_calls" in columns else "0"
         rows = "FROM messages m LEFT JOIN sessions s ON s.id = m.session_id WHERE m.role IN ('user', 'assistant') AND"
         self._sql = (f"SELECT m.id, m.session_id, m.role, m.timestamp, {uid}, {joined}, m.active = 1 OR m.compacted = 1,"
-                     f" m.content, s.source, {kind}, {tools}, {ident} {rows} ")
+                     f" m.content, s.source, {kind}, {tools}, {ident},"
+                     f" m.timestamp < s.started_at AND instr(s.model_config, '\"_branched_from\"') > 0 {rows} ")
         self._family_rows = " m.session_id IN (SELECT value FROM json_each(?)) ORDER BY m.id"
         self._ids_sql = f"SELECT m.id, {uid}, {joined}, m.session_id IN {_CHATS_SQL} {rows}{self._family_rows}"
         self._families: dict[str, tuple[str, dict[str, list[tuple[int, bool, bool]]]]] = {}  # by session
@@ -384,8 +386,10 @@ class _Sent:
         """The owner's words in the message `sent`, or None when it is not theirs. A row a compaction merged a summary onto can
         hold the assistant's reply: should the row that was sent be gone, nobody's."""
         words = _authored(sent.content, sent.source) if sent.role == "user" and not (sent.injected or sent.joined) else None
-        return None if (words is None or _MERGED_DELIMITER in sent.content or _JOINED_RE.search(words)
-                        or self._noticed(sent)) else words
+        if words is None or _MERGED_DELIMITER in sent.content or _JOINED_RE.search(words) or self._noticed(sent):
+            return None
+        return words if not (sent.branched and "\n\n" in words) or any(
+            self.owners(r) == words for r in self._sent_at(sent.at) if not r.branched) else None
 
     def _noticed(self, sent: _Row) -> bool:
         """Whether `sent` is a notice of Hermes's (or the assistant's text) that lost its mark: a /branch copies it without,

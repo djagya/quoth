@@ -394,6 +394,7 @@ def _store(state_db, rows):
     db = sqlite3.connect(state_db)
     db.execute("INSERT INTO sessions(id, source) VALUES ('A', 'telegram')")
     db.execute("INSERT INTO sessions(id, source, parent_session_id) VALUES ('B', 'telegram', 'A'), ('C', 'cli', 'A')")
+    db.execute("UPDATE sessions SET started_at = 29, model_config = '{\"_branched_from\": \"A\"}' WHERE id = 'B'")
     db.executemany("INSERT INTO messages(id, session_id, role, message_uid, timestamp, content, active, absorbed_message_uids)"
                    " VALUES (?,?,?,?,?,?,?,?)", [(i, *row) for i, row in enumerate(rows, 11)])
     db.commit()
@@ -481,6 +482,7 @@ def test_two_messages_of_one_second_are_two(state_db):
 
 
 _WITH_A_FILE = f"[Ari] {_A}\n\n[Content of notes.txt]:\n{_THEIRS}"
+_TWO_PARTS = f"{_A}\n\nAnd the kayak."
 # (rows, the words that are the owner's and where they were sent): a message first stored in a row with another one.
 _FIRST_STORED_JOINED = {
     "both reinserted as one (/retry)": ([("A", "user", "a", 20, _JOINED, 1, '["b"]')], {}),
@@ -490,7 +492,17 @@ _FIRST_STORED_JOINED = {
         [("B", "user", "new", 20, _WITH_A_FILE, 1, None), ("A", "user", "a", 20, f"{_WITH_A_FILE}\n\n[Ari] {_B}", 1, '["b", "c"]')], {}),
     **{f"{kind} behind it, copied by /branch, the first chat deleted": ([("B", "user", "new", 20, f"[Ari] {_A}\n\n{begins}{_THEIRS}", 1, None)], {})
        for kind, begins in (("a report", "[Cron delivery: news]\n"), ("a goal's step", "[Continuing toward your standing goal]\nGoal: "),
-                            ("a file", "[The user sent a document: 'a.pdf'. It is saved at: /tmp/a.pdf. "))},
+                            ("a file", "[The user sent a document: 'a.pdf'. It is saved at: /tmp/a.pdf. "),
+                            ("a contact card", "[The user shared a contact card.]\nName: Ember Vale\n"), ("a webhook's text", "[Webhook delivery: bank]\n"),
+                            ("an older report", "Cronjob Response: "), ("a notice without a bracket", ""))},
+    "a contact card behind it, copied by /branch, then /retry in the first chat": (
+        [("B", "user", "new", 20, f"[Ari] {_A}\n\n[The user shared a contact card.]\n{_THEIRS}", 1, None),
+         ("A", "user", "a", 20, f"[Ari] {_A}\n\n[The user shared a contact card.]\n{_THEIRS}", 1, '["b"]')], {}),
+    "a message of two parts, copied by /branch, then /retry in the first chat": (
+        [("B", "user", "new", 20, f"[Ari] {_TWO_PARTS}", 1, None), ("A", "user", "a", 20, f"[Ari] {_TWO_PARTS}", 1, None)], {_TWO_PARTS: "hermes:B:11"}),
+    "a message of two parts, sent in the branch": ([("B", "user", "new", 30, f"[Ari] {_TWO_PARTS}", 1, None)], {_TWO_PARTS: "hermes:B:11"}),
+    "a message of two parts, copied by /branch, the first chat deleted": ([("B", "user", "new", 20, f"[Ari] {_TWO_PARTS}", 1, None)], {}),
+    "a message of one part, copied by /branch, the first chat deleted": ([("B", "user", "new", 20, _REPLIED, 1, None)], {_B: "hermes:B:11"}),
     "the neighbour written onto it in place": (
         [("A", "user", "a", 20, _JOINED, 1, '["b"]'), ("A", "user", "b", 21, f"[Ari] {_B}", 0, None)], {_B: "hermes:A:12"}),
     "a neighbour that was never a row": (
@@ -512,10 +524,11 @@ def test_words_first_stored_beside_anothers_are_nobodys(state_db, case):
     assert {m["text"]: m["locator"] for m in owner_messages(state_db, 20, 40, limit=9)["messages"]} == sent
     verify, places = StateDbVerifier(state_db), [f"hermes:{row[0]}:{i}" for i, row in enumerate(rows, 11)]
     for text in (_A, _B, _THEIRS):
-        assert find_authored(state_db, rows[0][0], text) == sent.get(text)
-        assert any(verify(at, text) for at in places) == (text in sent)
+        held = next((at for words, at in sent.items() if text in words), None)
+        assert find_authored(state_db, rows[0][0], text) == held
+        assert any(verify(at, text) for at in places) == bool(held)
     opened = _turn_message(state_db, rows[-1][0])  # approves only as the one message the row holds
-    assert opened == (("hermes:A:11", _A) if case.startswith("nothing") else None)
+    assert opened == (next(((at, words) for words, at in sent.items()), None) if case.startswith(("nothing", "a message of")) else None)
 
 
 _NOTICE = "Your parcel has reached the depot."
@@ -541,6 +554,7 @@ def test_a_notice_copied_without_its_mark_is_not_the_owners(state_db, case):
     _store(state_db, [(session, "user", uid, at, text, 1, None) for session, at, text, _, uid in rows])
     db = sqlite3.connect(state_db)
     db.execute("INSERT INTO sessions(id, source, parent_session_id) VALUES ('D', 'telegram', 'C'), ('E', 'telegram', NULL)")
+    db.execute("UPDATE sessions SET started_at = 30.5, model_config = '{\"_branched_from\": \"C\"}' WHERE id IN ('D', 'E')")
     db.executemany("UPDATE messages SET display_kind = ? WHERE id = ?", [(r[3], i) for i, r in enumerate(rows, 11)])
     db.commit()
     db.close()
