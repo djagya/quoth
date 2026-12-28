@@ -700,7 +700,9 @@ class Quoth:
             log.exception("sidecar %s failed", name)
             status, reply, outcome = 500, {"ok": False, "error": "internal"}, "internal"
         else:
-            refused = result.get("errors") if not result.get("results") else None  # no id went through
+            refused = result.get("errors") or result.get("refused")
+            if result.get("results") or result.get("picked"):  # some ids went through
+                refused = None
             outcome = refused[0]["error"] if refused else result.get("decision") or "ok"
             status, reply = 200, {"ok": True, **result}
         if name in TOOL_ROUTES:

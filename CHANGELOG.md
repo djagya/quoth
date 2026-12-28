@@ -18,7 +18,8 @@ the `v*` tags.
   the owner's words (the quote was checked, the wording was not).
 - The prefetch log has one `tool` line for every tool call of the assistant, with its `outcome` (`ok`, a decision or
   an error code; a review call that changed nothing logs why): failed searches and `owner_messages` calls left none
-  before. `eval online` still counts only the searches that succeeded.
+  before. The miss rate and the join of `eval online` leave failed searches out; its call counts now include every
+  tool call.
 - After a restart the claim index refills 4 claims at a time (was 32), so a turn waits for less of it.
 - The `memory-review` skill says how to bring a forgotten memory back (`undo` cannot): propose it again, with
   its date and subject, and accept it on the owner's next reply. The results of `review_claims` and `propose_claim`
