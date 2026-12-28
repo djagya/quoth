@@ -3,13 +3,16 @@
 Notable changes, newest first. Versions follow `version` in `pyproject.toml`; releases are
 the `v*` tags.
 
-## Unreleased
+## 0.22.0 — an "ok" approves what was shown; dates are computed; five-view memory page; read-only MCP memory tools
+
+0.21.0 was not published. This release has everything under 0.21.0 below too; where the two differ, 0.22.0 holds.
 
 ### Upgrade
 
-- **Back up `ledger.db` first: migration 0007 is one way.** It clears the ends and successors stored on accepted
-  memories, which are now read from the memory's subject. The current memories stay the same; a past value may show
-  another end than before (a value corrected to an earlier one now ends the day it began).
+- **Back up `ledger.db` first: from 0.20.5 it passes two one-way migrations, 0006 (see 0.21.0) and 0007.** 0007
+  clears the ends and successors stored on accepted memories, which are now read from the memory's subject. The
+  current memories stay the same; a past value may show another end than before (a value corrected to an earlier
+  one now ends the day it began).
 - **Stop the sidecar before `install-release.sh --activate`**, and run no `quoth ledger` command until the new one is
   up: the first one upgrades `ledger.db`, and an old sidecar still running on it then serves past values as current
   and fails each time it would replace or end a memory. Restart `quoth-control` too: it reads the same file.
@@ -77,7 +80,7 @@ the `v*` tags.
   pick refuses it (`not_core_kind`): the plugin and the memory-review skill now send what the assistant may or
   may not do to its skills. A `consent` memory still needs the owner's review and is still found by search.
 
-## 0.21.0
+## 0.21.0 (not published; part of 0.22.0)
 
 ### Upgrade
 
