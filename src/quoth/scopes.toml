@@ -1,7 +1,7 @@
 # Scope labels and ingestion exclusions.
 #
 # Every note in the vault is indexed and fully retrievable. `scope` is a metadata label
-# only: it never filters retrieval (scoped bundles use it to select what they export).
+# only: it never filters the index, and its recall tier (below) is read when serving.
 # Rules are evaluated in order; first match wins; unmatched paths get `default`.
 # A pattern ending in "/" matches the directory and everything below it;
 # any other pattern matches that exact file path. Matching is case-sensitive.

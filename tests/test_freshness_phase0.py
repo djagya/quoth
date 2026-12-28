@@ -1,4 +1,4 @@
-"""Phase 0 freshness: vector reuse, retired-vector pruning, explicit index rebase, heartbeat."""
+"""Phase 0 freshness: vector reuse, retired-vector pruning, heartbeat."""
 import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -12,8 +12,7 @@ from quoth.assets import eval_dir, eval_path
 from quoth.db import connect_read_only, open_db
 from quoth.embed.store import embed_chunks
 from quoth.ingest import ingest_vault
-from quoth.refresh import (REBASE_CONTRACT_FILES, code_digests, index_code_digests,
-                                 refresh, validate_code_compatibility)
+from quoth.refresh import refresh
 
 from test_refresh import source
 
@@ -92,33 +91,6 @@ def test_refresh_prunes_retired_vectors_only(tmp_path):
             "SELECT count(*) FROM chunks c JOIN source_versions v ON v.id=c.source_version_id"
             " WHERE v.is_current=0").fetchone()[0]
     assert retired == 0 and kept_chunks == 2  # history stays; only derived vectors go
-
-
-def _manifest_with(changed: set[str]) -> dict:
-    code, index = dict(code_digests()), dict(index_code_digests())
-    for name in changed:
-        if name in code:
-            code[name] = "0" * 64
-        if name in index:
-            index[name] = "0" * 64
-    return {"code_digests": code, "index_code_digests": index}
-
-
-@pytest.mark.parametrize("name", sorted(REBASE_CONTRACT_FILES))
-def test_rebase_allows_only_declared_files(name):
-    manifest = _manifest_with({name})
-    with pytest.raises(ValueError):
-        validate_code_compatibility(manifest, code_digests())
-    validate_code_compatibility(manifest, code_digests(), allow_index_contract_rebase=True)
-
-
-# db.py is rebase-declared in v0.4.0 only (package rename); scopes.toml stays data-shaping.
-@pytest.mark.parametrize("name", ["chunker.py", "ingest.py", "embed/backends.py",
-                                  "scopes.toml", "entities.py", "migrations/0001_evidence.sql"])
-def test_rebase_never_covers_data_shaping_files(name):
-    manifest = _manifest_with({name, "embed/store.py"})
-    with pytest.raises(ValueError):
-        validate_code_compatibility(manifest, code_digests(), allow_index_contract_rebase=True)
 
 
 def test_eval_assets_resolve_in_checkout_and_are_packaged():

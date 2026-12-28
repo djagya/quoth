@@ -15,43 +15,82 @@ and never written again. The manifest records:
 - `ignore_rules_sha256`: the SHA-256 of the vault's `.quothignore` at build time (`null`
   when there is none);
 - the model (`BAAI/bge-m3`) and the SHA-256 of `eval/models-manifest.json`;
-- `code_digests`: SHA-256 of every file that shapes the stored data (`chunker.py`, `db.py`,
-  `dense.py`, `embed/backends.py`, `embed/store.py`, `entities.py`, `ingest.py`, `links.py`,
-  `scopes.py`, `scopes.toml`, `search.py`, `vault.py`) and of every evidence-DB migration;
-  `index_code_digests` (the same minus `search.py`, plus `refresh.py` and `freshness.py`);
-  `serving_code_digests` (`search.py`);
+- `index_contract` and `embedding_contract`: the versions of what the building release stores
+  (below);
+- `scope_rules_sha256`: the digest of the scope and exclusion rules in `scopes.toml` (the
+  rules, not the file: comments and recall tiers don't count);
 - counts and an inventory digest of the current note paths and hashes.
 
-A snapshot built by different index code is **incompatible**: its stored chunks or vectors
-may not match what the current code would produce, so it is never silently reused. Only
-`search.py` (serving only) may differ. Two explicit flags widen this for one build:
+An index is judged by what it stores, not by the text of the code that built it. Two numbers
+in `src/quoth/refresh.py` name that:
 
-| Flag | Allows a difference in | Use |
+| Number | Raised when | Then |
 |---|---|---|
-| `--allow-scope-contract-change` (`refresh`) | `scopes.py`, `scopes.toml` | you changed the ingest scope rules on purpose |
-| `--allow-index-contract-rebase` (`refresh`, `successor`, `refresh-nightly`) | `embed/store.py`, `refresh.py`, `freshness.py` | the change does not alter stored chunks or vectors |
+| `INDEX_CONTRACT` | the same vault gives other rows: chunks, links, entities, scopes, exclusions, the schema | full build; vectors can be reused |
+| `EMBEDDING_CONTRACT` | the same passage gives another vector: its text, or the code that runs the model | full build; every vector is computed again |
 
-Changes to chunking or the embedder input (`chunker.py`), ingest, exclusion rules
-(`vault.py`), links (`links.py`), schema, entities or the embedder are never covered; rebuild instead. Never set either flag in a scheduled job: once
-one successor built across the change is serving, normal runs continue without it.
+A snapshot whose number differs from the installed release's is **incompatible**: the nightly run
+and `quoth successor` do not continue it, and no flag allows it. So is one built with other model files (the digest of
+`eval/models-manifest.json`). `tests/test_index_contract.py` keeps the numbers honest:
+
+- it builds a fixed invented vault three times over (first build, then two refreshes) and pins
+  the digest of every stored row and of the schema. A change in what is stored fails the test
+  until the number is raised;
+- it pins the vector a build stores for a set of fixed chunks, from a test embedder whose
+  vector names the exact text it was given;
+- the sample cannot show every form a note can take, and no test runs the real model, so the
+  code of each file that builds an index, and of each migration, is pinned too (comments and
+  docstrings left out). Any edit there, even one that only removes unused code, fails the test
+  until someone compares the content digests with the release before it: if they are the same,
+  the file's pin is replaced, and no index is affected.
+
+Neither number covers the libraries that run the model (`onnxruntime`, `tokenizers`; pinned
+per release): if a new version of one gave other vectors, nothing here would notice.
+
+Releases up to 0.22.0 compared SHA-256 digests of their code files instead. So 0.22.0 refused
+every index built by 0.20.5 or earlier, although it stores the same rows: unused code had been
+removed from three files. The indexes of 0.17.0 to 0.20.5 and of 0.22.0 are contract 1, read
+from the file digests in their manifests; older ones, and ones built by edited code, are
+incompatible. The three files that make a vector did not change from 0.15.0 to 0.22.0, so
+`--vectors-from` also takes the vectors of a 0.15.0 index, whose rows are different.
 
 ### Rebuilding across an index change
 
-A release that changes the evidence schema cannot open older snapshots at all, so its
-`refresh-nightly` fails (`FAIL`) until the pointer is moved. Rebuild before switching:
+When a release needs a rebuild, `deploy/install-release.sh` stops before it switches, and
+`quoth freshness` says `incompatible` (exit 4) with `index_contract`, `embedding_contract`,
+`model_contract`, `excluded_current_evidence` (a note this release leaves out is in the index) or
+`undeclared_scope` (a scope `scopes.toml` no longer declares). A `refresh-nightly` of that release would fail until the pointer moves. So
+build first, with the new release installed but not active, while the old one keeps serving
+(the build only reads the vault):
 
-1. With the new release, build a fresh snapshot of the same vault path with `quoth snapshot`
-   (below) while the old release keeps serving; it only reads the vault.
-2. Compare the two on your own set: `quoth eval run SET --db OLD --model bge-m3 --gold-drift
+1. Keep the old snapshot. After a successful run, `refresh-nightly` deletes older
+   `nightly-*.db` files from the staging folder, all but the serving one, the one before it and
+   the last held one. To keep it longer, hard-link its `.db` and its `.manifest.json` into a
+   folder outside staging. That copy is a source of vectors and a backup; to serve it, link
+   both files back at the path the manifest names (`db`).
+2. Build a full snapshot of the same vault path beside it:
+
+   ```sh
+   "$QUOTH_PREFIX/quoth-X.Y.Z/bin/quoth" snapshot --vault /abs/vault \
+     --target "$QUOTH_HOME/staging/rebuilt-X.Y.Z.db" --vectors-from "$QUOTH_HOME/staging/serving.db"
+   ```
+
+   With `--vectors-from`, a passage whose text is unchanged takes its stored vector, and only
+   the others go through the model. It is refused when the embedding contract or the model
+   changed: leave it out, and plan for hours on a large vault (one of about 28,000 passages
+   took over 4 hours on CPU). To go on with a stopped build, repeat the whole command with
+   `--resume`, `--vectors-from` included. The first refresh of the new release picks up what changed meanwhile.
+3. Compare the two on your own set: `quoth eval run SET --db OLD --model bge-m3 --gold-drift
    --out old.json` with the old release, the same with `--db NEW` and `--out new.json` with the
    new one, then `quoth eval compare old.json new.json`.
    A fresh snapshot has no version history, so a gold path that names a note renamed before
    the rebuild no longer resolves (`gold_drift.stale` in the new receipt). Update such paths
    in the suite's sets, or the nightly gate fails with
    `gold_drift_excessive`.
-3. Point the serving pointer at the new snapshot (an atomic symlink replace) and restart the
-   sidecar on the new release before the next `refresh-nightly` run. Keep the old snapshot and
-   the old release together as the rollback pair.
+4. Point the serving pointer at the new snapshot (an atomic symlink replace), activate the new
+   release (`QUOTH_HOME="$QUOTH_HOME" deploy/install-release.sh --activate X.Y.Z --prefix "$QUOTH_PREFIX"`,
+   which checks the index again) and restart
+   the sidecar, before the next `refresh-nightly` run.
 
 ## What a snapshot holds
 
@@ -86,7 +125,7 @@ historical (source, versions, chunks, vectors, entities, lexical-index rows and 
 the lexical indexes, and the freeze `VACUUM` rewrites the file, so its text is not left in
 free pages either (`ingest.purged` in the manifest counts these notes). A note that is merely
 deleted from the vault keeps its retired history, as before. A snapshot that holds any row
-under a built-in exclusion is `invalid`.
+under a built-in exclusion is `incompatible`.
 
 **Rollback re-exposes excluded material.** An older snapshot still holds whatever it held
 when it was built. Pointing serving back at it brings back notes you have since excluded;
@@ -94,7 +133,10 @@ delete older snapshots that hold such notes.
 
 Changing `.quothignore` (adding, editing or removing it) makes the snapshot `stale`
 (`ignore_rules_changed`), even when no indexed note changes; the successor records the new
-digest.
+digest. Changing the scope or exclusion rules in `scopes.toml` does the same
+(`scope_rules_changed`): the successor labels every note again. If a scope that notes still
+carry is no longer declared, or a folder that is indexed becomes a built-in exclusion, the
+snapshot is `incompatible` instead: build a new one with `quoth snapshot --vectors-from`.
 
 ### Links
 
@@ -141,7 +183,7 @@ into a new file and writes the same manifest a refresh writes (with `source_db_s
 so the result can be served and used as the source of every later refresh. A killed build
 leaves its checkpoint and every committed batch: rerun with the same `--target`, `--vault`
 and `--resume` to embed only what is missing. The checkpoint must name this target and vault
-and match the current code and model digests; otherwise start a new target:
+and match the current contract and model digest; otherwise start a new target:
 
 ```sh
 quoth snapshot --vault /abs/vault --target /abs/snapshots/first.db
@@ -152,6 +194,7 @@ quoth snapshot --vault /abs/vault --target /abs/snapshots/first.db
 | `--target PATH` | required | the new snapshot; must not exist yet |
 | `--vault DIR` | required | the vault to index |
 | `--resume` | off | continue this exact interrupted build from `<target>.checkpoint.json` |
+| `--vectors-from DB` | off | a frozen snapshot whose vectors are copied for every passage with the same text ([rebuilding](#rebuilding-across-an-index-change)); same embedding contract and model only |
 | `--retries N` | 2 | embedding retries when the vault changes during the build |
 | `--threads N`, `--batch-size N` | 4, 32 | embedding settings |
 
@@ -190,9 +233,8 @@ as JSON.
   `--resume`. An interruption before the target database exists cannot be resumed: pick a new
   target.
 
-The source must itself be a frozen snapshot with a full manifest. quoth does not yet have a
-command that freezes a development database (`quoth ingest` + `quoth embed`) into the first
-such source.
+The source must itself be a frozen snapshot with a full manifest: one that `quoth snapshot` or
+an earlier refresh built.
 
 ## Checking freshness: `quoth freshness`
 
@@ -206,9 +248,9 @@ writes nothing. Repeated checks against unchanged inputs give byte-identical out
 | State | Exit | Meaning |
 |---|---|---|
 | `fresh` | 0 | the vault's current allowed paths and hashes equal the snapshot's |
-| `stale` | 3 | a valid, compatible snapshot; `delta` gives added, removed and changed counts; reasons `inventory_changed` and/or `ignore_rules_changed` |
-| `incompatible` | 4 | code, scope, model or vault contract differs; no automatic migration |
-| `invalid` | 5 | unreadable or corrupt snapshot, incomplete vectors, any row (current or historical) under a built-in exclusion such as `ASSISTANT/`, inconsistent manifest, or vault drift during the check |
+| `stale` | 3 | a valid, compatible snapshot; `delta` gives added, removed and changed counts; reasons `inventory_changed`, `ignore_rules_changed`, `scope_rules_changed` |
+| `incompatible` | 4 | another index contract, embedding contract, model or vault path, any row (current or historical) under a built-in exclusion such as `ASSISTANT/`, or a scope `scopes.toml` no longer declares; [rebuild](#rebuilding-across-an-index-change) |
+| `invalid` | 5 | the snapshot could not be checked: unreadable or corrupt, incomplete vectors, inconsistent manifest, or vault drift during the check |
 
 Exit 1 is a runtime failure and 2 a usage error. The checks cover the database digest and
 size, schema, integrity, foreign keys, `query_only`, manifest counts and inventory digest, full
@@ -269,7 +311,6 @@ quoth refresh-nightly --pointer "$QUOTH_HOME/staging/serving.db" --vault /abs/va
 | `--suite-fixture NAME` | `private` | the fixture the suite must declare |
 | `--deadline-seconds S` | 3000 | internal wall-clock budget (> 0, ≤ 3000) |
 | `--heartbeat PATH` | `<receipts>/../heartbeat.json` | heartbeat written after every run |
-| `--allow-index-contract-rebase` | off | one operator-run build across a declared rebase |
 
 A run:
 
@@ -314,7 +355,7 @@ modes, recorded as `gate_mode`:
 
 | Mode | When | Rule |
 |---|---|---|
-| `content` | both manifests carry identical index-code digests (or differ only in the rebase files under `--allow-index-contract-rebase`): only vault content changed | every tolerance `max_drop` is at least 0.03 (`CONTENT_TOLERANCE` in `nightly.py`); a row that loses its gold is excused only when a gold note was changed (`gold_note_changed`) or deleted (`gold_note_removed`) by this refresh |
+| `content` | both were built under the same contract and scope rules: only vault content changed | every tolerance `max_drop` is at least 0.03 (`CONTENT_TOLERANCE` in `nightly.py`); a row that loses its gold is excused only when a gold note was changed (`gold_note_changed`) or deleted (`gold_note_removed`) by this refresh |
 | `code` | anything else | each tolerance applies as written; no gold is excused |
 
 A pure rename is not a content change: gold drift follows it, so a loss there still blocks.

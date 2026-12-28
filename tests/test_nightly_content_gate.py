@@ -5,24 +5,13 @@ from pathlib import Path
 from quoth import nightly
 from quoth.evals.compare import DEFAULT_TOLERANCES, compare
 from quoth.freshness import successor
-from quoth.refresh import index_code_digests
 from test_nightly import comparison, setup, suite_file
 from test_refresh import FakeEmbedder
 
 
-def content_setup(tmp_path):
-    """Serving snapshot whose manifest carries the current index-code digests."""
-    src, vault, pointer = setup(tmp_path)
-    path = src.with_suffix('.manifest.json')
-    data = json.loads(path.read_text())
-    data['index_code_digests'] = index_code_digests()
-    path.write_text(json.dumps(data))
-    return src, vault, pointer
-
-
 def run(tmp_path, seen):
     """One nightly run with a fake suite evaluator that records what the gate hands it."""
-    src, vault, pointer = content_setup(tmp_path)
+    src, vault, pointer = setup(tmp_path)
 
     def evaluate(*args, mode, note_changes, **kwargs):
         seen.update(mode=mode, note_changes=note_changes)
@@ -67,33 +56,15 @@ def test_lost_gold_excused_only_for_changed_or_removed_notes():
     assert code['exit'] == 1 and code['excused_lost_gold'] == []
 
 
-def test_gate_mode_requires_identical_index_digests(tmp_path):
+def test_gate_mode_is_content_only_under_the_same_contract(tmp_path):
     old, new = tmp_path / 'old.db', tmp_path / 'new.db'
-    digests = {'chunker.py': 'x'}
-
-    def write(db, value):
-        db.with_suffix('.manifest.json').write_text(json.dumps(
-            {} if value is None else {'index_code_digests': value}))
-    write(old, digests)
-    write(new, dict(digests))
+    same = {'index_contract': 1, 'embedding_contract': 1, 'scope_rules_sha256': 'r'}
+    old.with_suffix('.manifest.json').write_text(json.dumps(same))
+    new.with_suffix('.manifest.json').write_text(json.dumps({**same, 'counts': {}}))
     assert nightly.gate_mode(old, new) == 'content'
-    write(new, {'chunker.py': 'y'})
-    assert nightly.gate_mode(old, new) == 'code'
-    # The rebase flag excuses only the declared semantics-preserving files.
-    assert nightly.gate_mode(old, new, allow_index_contract_rebase=True) == 'code'
-    write(old, {'chunker.py': 'x', 'refresh.py': 'a'})
-    write(new, {'chunker.py': 'x', 'refresh.py': 'b', 'embed/store.py': 'c'})
-    assert nightly.gate_mode(old, new) == 'code'
-    assert nightly.gate_mode(old, new, allow_index_contract_rebase=True) == 'content'
-    # Legacy manifests: code_digests only; serving-only search.py never decides the mode.
-    old.with_suffix('.manifest.json').write_text(json.dumps(
-        {'code_digests': {'chunker.py': 'x', 'search.py': 's1'}}))
-    new.with_suffix('.manifest.json').write_text(json.dumps(
-        {'code_digests': {'chunker.py': 'x', 'search.py': 's2'}, 'index_code_digests': {'x': 'y'}}))
-    assert nightly.gate_mode(old, new) == 'content'
-    write(old, None)
-    write(new, None)
-    assert nightly.gate_mode(old, new) == 'code'
+    for key in same:
+        new.with_suffix('.manifest.json').write_text(json.dumps({**same, key: 'other'}))
+        assert nightly.gate_mode(old, new) == 'code', key
 
 
 # ---- end to end through nightly.run ----------------------------------------
@@ -110,8 +81,8 @@ def test_a_content_only_refresh_runs_the_gate_in_content_mode(tmp_path):
 
 
 def test_a_code_change_runs_the_gate_in_code_mode(tmp_path, monkeypatch):
-    # Preflight already refuses undeclared index-code changes, so a run reaches the
-    # gate in code mode only when gate_mode() cannot prove content-only; force that.
+    # Preflight refuses an index of another contract, so a run reaches the gate in code mode
+    # only when the scope rules changed (test_index_contract.py); force that.
     monkeypatch.setattr(nightly, 'gate_mode', lambda *a, **k: 'code')
     seen = {}
     r = run(tmp_path, seen)
@@ -121,7 +92,7 @@ def test_a_code_change_runs_the_gate_in_code_mode(tmp_path, monkeypatch):
 
 
 def test_note_changes_reports_changed_removed_not_renamed(tmp_path):
-    src, vault, pointer = content_setup(tmp_path)
+    src, vault, pointer = setup(tmp_path)
     (vault / 'deleted.md').unlink()
     candidate = tmp_path / 'candidate.db'
     successor(src, candidate, vault, embedder=FakeEmbedder())

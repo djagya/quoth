@@ -341,7 +341,8 @@ def test_snapshot_resume_after_kill_mid_embedding(tmp_path):
         snapshot(target, other, embedder=FakeEmbedder(), resume=True)
     resumed = snapshot(target, vault, embedder=FakeEmbedder(), batch_size=1, resume=True)
     assert resumed["embed"]["embedded"] == 4 and not checkpoint.exists()
-    for key in ("counts", "source_inventory_sha256", "code_digests", "index_code_digests",
+    for key in ("counts", "source_inventory_sha256", "index_contract", "embedding_contract",
+                "scope_rules_sha256",
                 "model_manifest_sha256", "ignore_rules_sha256", "vault_root", "status"):
         assert resumed[key] == whole[key], key
 
