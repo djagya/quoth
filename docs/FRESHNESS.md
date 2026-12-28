@@ -289,7 +289,8 @@ A run:
    (`probe_tool_error` with the error's class or code: `no_evidence` when the snapshot
    answered with nothing), never with the error's text;
 7. after a successful check, deletes older frozen `nightly-*` outputs in staging, keeping the
-   current, the previous and the last held candidate;
+   current, the previous and the last held candidate, and the `nightly-*.lock` files whose
+   database is gone and that no process holds;
 8. writes the receipt and the heartbeat, and keeps the newest 14 suite-run directories under
    `<receipts>/suite-runs/`.
 

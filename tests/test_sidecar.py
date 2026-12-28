@@ -16,6 +16,7 @@ import tempfile
 import threading
 import types
 
+import numpy as np
 import pytest
 
 import quoth
@@ -293,16 +294,19 @@ def test_memories_come_back_when_vault_evidence_is_unavailable(provider, served,
     assert "memories" not in _call(provider, "evidence_bundle", path="a.md")  # a note read searches nothing
 
 
-def test_core_block_and_mirror(provider, served):
+def test_built_in_memory_is_not_mirrored_and_what_was_stays_reviewable(provider, served):
+    app, _ = served
+    assert "on_memory_write" not in vars(type(provider))  # Hermes's own writes stay with Hermes
+    assert provider._client.post("/v1/mirror", {"action": "add", "content": "Alex has a cat."})["error"] == "not_found"
+    with app.lock:  # what an earlier release copied
+        cid = core.propose(app.conn, text="Alex's cat is called Pixel.", kind="unclassified", origin="imported",
+                           proposer="builtin_user")["claim"]["id"]
+    assert cid in [c["id"] for c in _call(provider, "review_claims", action="queue")["claims"]]
+
+
+def test_core_block(provider, served):
     app, _ = served
     assert "Quoth memory" in provider.system_prompt_block()
-    provider.on_memory_write("add", "user", "Alex's cat is called Pixel.")
-    for t in threading.enumerate():
-        if t.name == "quoth-mirror":
-            t.join(10)
-    with app.lock:
-        row = app.conn.execute("SELECT origin, kind, review_status, proposer FROM claims").fetchone()
-    assert tuple(row) == ("imported", "unclassified", "pending", "builtin_user")
     # Accepted claims reach the core on the next session start.
     cid = _call(provider, "propose_claim", text="Alex lives in Quendorf.", kind="identity",
                 reason="r", quote="moved to Quendorf", auto=True)["claim"]["id"]
@@ -520,6 +524,36 @@ def test_claim_sync_waits_for_quiet_and_catches_up_in_batches(monkeypatch):
     with pytest.raises(KeyboardInterrupt):
         sidecar._claim_sync_loop(app, 60.0, wait)
     assert passes == [60.0, 60.0, 60.0] and len(synced) == 2
+
+
+def test_a_turn_during_the_claim_index_rebuild_waits_for_one_small_batch_only(tmp_path, state_db, monkeypatch):
+    """After a restart the index refills from every accepted claim; a turn that arrives during a batch
+    finds the rebuild stopped at the end of it."""
+    batches, turn = [], []
+
+    class Embedder:
+        def embed_passages(self, texts):
+            batches.append(len(texts))
+            turn.append(True)  # a live turn arrives while this batch embeds
+            return np.ones((len(texts), 2), dtype=np.float32)
+
+    def stop(seconds):
+        raise KeyboardInterrupt  # ends the loop, which has no other end
+
+    queries = types.SimpleNamespace(embedder=lambda model: Embedder())
+    app = sidecar.Quoth(ledger_path=tmp_path / "l.db", state_db=state_db, gate=relevance.Gate(),
+                        evidence=types.SimpleNamespace(queries=queries))
+    try:
+        with app.lock:
+            core.seed(app.conn, [{"text": f"Fact {n}.", "kind": "preference"} for n in range(10)])
+            for claim in core.review_queue(app.conn, 10):
+                core.accept(app.conn, claim["id"], actor="t")
+        monkeypatch.setattr(sidecar, "_wait_quiet", lambda busy: not turn)
+        with pytest.raises(KeyboardInterrupt):
+            sidecar._claim_sync_loop(app, 60.0, stop)
+        assert batches == [4]
+    finally:
+        app.close()
 
 
 def test_memory_command_views(provider, served, monkeypatch):
@@ -1200,7 +1234,7 @@ def test_a_memory_page_search_leaves_the_plugin_version_alone(served, provider):
 
 
 def _log_lines(log, n):
-    """The log's next n lines, and no more, waiting for them: the sidecar writes each just after its reply."""
+    """The log's next n lines, and no more, waiting for them."""
     lines = [log.get(timeout=10) for _ in range(n)]
     assert log.empty() and {line["type"] for line in lines} == {"tool"}
     return lines
@@ -1216,10 +1250,32 @@ def test_each_memory_tool_call_writes_one_outcome_line(served, provider):
     lines += _log_lines(log, 1)
     _call(provider, "review_claims", action="summary")
     lines += _log_lines(log, 1)
+    refused = _call(provider, "review_claims", action="reject", ids=[99], approval_quote="ok, drop 2")
+    assert refused["errors"] and not refused["results"]  # answered 200, but nothing went through
+    lines += _log_lines(log, 1)
     assert [(r["tool"], r["action"], r["outcome"]) for r in lines] == [
         ("propose_claim", None, "add"), ("review_claims", "accept", "approval_quote_not_found"),
-        ("review_claims", "summary", "ok")]
+        ("review_claims", "summary", "ok"), ("review_claims", "reject", "not_found")]
     assert "sorrel" not in json.dumps(lines) and "tg1" not in json.dumps(lines)
+
+
+def test_a_search_or_message_listing_that_fails_still_leaves_one_line_saying_how(served, provider):
+    app, _ = served
+    log = queue.Queue()
+    app.prefetch_log = types.SimpleNamespace(write=log.put, close=lambda: None)
+    calls = [("evidence_bundle", {"query": "south bed tomatoes"}, "ok"),
+             ("evidence_bundle", {"path": "Private sorrel note.md"}, "not_found"),
+             ("episode_search", {"query": "sorrel", "who": "sorrel"}, "invalid_episodes_request"),
+             ("episode_search", {"query": "sorrel"}, "episodes_unconfigured"),
+             ("owner_messages", {"since": "2025-10-09"}, "ok"),
+             ("owner_messages", {"locator": "hermes:tg1:999"}, "message_not_found")]
+    lines = []
+    for tool, args, _ in calls:
+        _call(provider, tool, **args)
+        lines += _log_lines(log, 1)
+    assert [(r["tool"], r["outcome"]) for r in lines] == [(tool, outcome) for tool, _, outcome in calls]
+    assert len({r["session"] for r in lines}) == 1 and lines[0]["session"]
+    assert lines[2]["who"] is None and "sorrel" not in json.dumps(lines).lower()
 
 
 def test_review_card_posts_are_not_logged_as_the_assistants_tool_use(served, provider):
