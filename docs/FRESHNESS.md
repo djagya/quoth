@@ -34,12 +34,15 @@ continues it, and no flag allows it. So is one built with other model files (the
 `eval/models-manifest.json`). `tests/test_index_contract.py` keeps the numbers honest:
 
 - it builds a fixed invented vault three times over (first build, then two refreshes) and pins
-  the digest of every stored row and of the schema. Removing unused code or a comment leaves
-  the digest alone; a change in what is stored fails the test until the number is raised. The
-  test sees only what the vault shows, so a new feature needs a note there;
-- it pins the exact text whose vector is stored for a set of fixed chunks. No test runs the
-  real model, so the code that turns this text into a vector is pinned as code (comments left
-  out), with everything in its file that it uses.
+  the digest of every stored row and of the schema. A change in what is stored fails the test
+  until the number is raised;
+- it pins the vector a build stores for a set of fixed chunks, from a test embedder whose
+  vector names the exact text it was given;
+- the sample cannot show every form a note can take, and no test runs the real model, so the
+  code of each file that builds an index, and of each migration, is pinned too (comments and
+  docstrings left out). Any edit there, even one that only removes unused code, fails the test
+  until someone compares the content digests with the release before it: if they are the same,
+  the file's pin is replaced, and no index is affected.
 
 Neither number covers the libraries that run the model (`onnxruntime`, `tokenizers`; pinned
 per release): if a new version of one gave other vectors, nothing here would notice.

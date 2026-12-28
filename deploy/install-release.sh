@@ -55,8 +55,8 @@ try:
     os.lstat(sys.argv[1])
 except FileNotFoundError:
     sys.exit()
-db = pathlib.Path(sys.argv[1]).resolve(strict=True)
-print(json.loads(db.with_suffix(".manifest.json").read_text())["vault_root"])' "$index") \
+manifest = pathlib.Path(sys.argv[1]).resolve(strict=True).with_suffix(".manifest.json")
+print(json.loads(manifest.read_text())["vault_root"])' "$index") \
     || fail "quoth-$1 is not activated: it cannot read the index $index or its manifest"
   [ -n "$vault" ] || { echo "index not checked: there is none at $index"; return; }
   code=0

@@ -1,16 +1,23 @@
-"""The index contract: what a release stores for a fixed vault, pinned by content.
+"""The index contract: what a release stores for a fixed vault, pinned by content, and the
+code that stores it, pinned by file.
 
 A manifest carries two numbers (`quoth.refresh`): INDEX_CONTRACT, for the rows a build stores,
 and EMBEDDING_CONTRACT, for the vector of a passage. An index built under other numbers is
-refused, so a change here must raise one, and an edit that changes neither (a comment, unused
-code) must not. Every digest is of invented notes. The module also runs without pytest against
-an older release's code (`PYTHONPATH=<its src> python tests/test_index_contract.py`).
+refused, so a change in either must raise it, and an edit that changes neither (a comment,
+unused code) must not. The sample cannot show every form a note can take, so the code of each
+file that builds the index is pinned too: an edit there asks for a look. Every digest is of
+invented notes. To compare the content digests with an earlier release, run this module
+without pytest on its code and on this tree:
+
+    PYTHONPATH=<its src> python tests/test_index_contract.py
+    PYTHONPATH=src python tests/test_index_contract.py
 """
 from __future__ import annotations
 
 import ast
 import hashlib
 import json
+import math
 import os
 import re
 import sys
@@ -27,7 +34,7 @@ from quoth import refresh as R
 from quoth import vault as vault_rules
 from quoth.chunker import passage_text
 from quoth.cli import main
-from quoth.db import connect_read_only, open_db
+from quoth.db import connect_read_only, list_migrations, open_db
 from quoth.embed import backends
 from quoth.embed.store import embed_chunks
 from quoth.freshness import status, successor
@@ -35,16 +42,36 @@ from quoth.links import Resolver
 from quoth.nightly import gate_mode
 from quoth.scopes import load_config
 
-# {contract version: digest}. A new digest gets a new version, never the old one's place:
-# indexes built under the old version are out there and hold the old content.
-INDEX_PINS = {1: "70acf3be4389bc43e4c4e85d151f98a1bb9840f4d8ca0b1e6f15ad958fb637c3"}
-EMBEDDING_PINS = {1: "5f46f7f29bad248d3c4a351f87cb0995b339b4882809d7a9322afdfe87deb704"}
+# {contract version: digest of the content}. A new digest gets a new version, never the old
+# one's place: indexes built under the old version are out there and hold the old content.
+INDEX_PINS = {1: "0397d10b1acef07adc947790ca984ad683746c7d80bedd9e7d03079bb29c6e88"}
+EMBEDDING_PINS = {1: "d43ca7b6bd0a4fb3f6b5917680f83862454423af413b0069f81baac647cc2a23"}
+
+# The files that build an index, and the digest of each one's code (`code_digest`), besides
+# the migrations it applies.
+INDEX_FILES = ("chunker.py", "db.py", "entities.py", "ingest.py", "links.py", "scopes.py", "vault.py",
+               "embed/store.py", "embed/backends.py")
+CODE_PINS = {
+    "chunker.py": "a8a22d847e7236f8e69fe96a698c9f4da66af8c1e450fed0c04b48464c277408",
+    "db.py": "32691f0e1a58843dcfaa933127c2f19b970fcf0173b3f95210b525bdadaf677a",
+    "entities.py": "2591cb066ed0193f51ad70cbf403409dc6dfbec62d55029a301814b17effabe2",
+    "ingest.py": "56dc46e1df9f78d2a7b8c21869b69265eab1eeebeab8bccc4d699d0d4eccb146",
+    "links.py": "a6bcef879ea6a4cd545a8fb4c83f5c25b028c4e4d7baea4409ca59b8c3c1c8fa",
+    "scopes.py": "41b98acd1d47179c2a571dab0faf2c898f4f1644f9e9f9616f13baff48268ecf",
+    "vault.py": "6323696214c674ebd6a8c22e1a5fda792dae669e98bccd6a289c6b42a6941905",
+    "embed/store.py": "a1e95bfa8345c50f7dcef117d3a28f6a97fddf1b098d9ce9219442e49038f3d0",
+    "embed/backends.py": "b25a30fa196056a5dd5bc45022f311b2440fea9a8f1ac9110462048f215f0cc9",
+    "migrations/0001_evidence.sql": "116387c48c026b23607116ad6f52af4093fca13a23d4b4d75da28148431f5e06",
+}
+# The other quoth modules those files may import, and why each needs no pin.
+NOT_PINNED = {"paths": "where the model files are: it cannot change what is stored"}
 
 VOLATILE = {"ingested_at", "applied_at", "vector"}  # clock times; vectors are checked on their own
 
 
 class TextEmbedder:
-    """A vector that names its text: 32 whole numbers from the text's SHA-256."""
+    """A vector that names its text: 32 fractions from the text's SHA-256, of length one, so
+    a store that rounds or halves them holds another vector."""
     spec = SimpleNamespace(name="bge-m3", dim=1024)
 
     def __init__(self):
@@ -53,7 +80,9 @@ class TextEmbedder:
     def embed_passages(self, texts):
         out = np.zeros((len(texts), 1024), dtype="<f4")
         for row, text in zip(out, texts):
-            row[:32] = list(hashlib.sha256(text.encode()).digest())
+            raw = [byte + 1 for byte in hashlib.sha256(text.encode()).digest()]
+            length = math.sqrt(sum(x * x for x in raw))  # plain Python: the same bits everywhere
+            row[:32] = [x / length for x in raw]
             self.text_of[row.tobytes()] = text
         return out
 
@@ -75,6 +104,9 @@ FIRST = {
                  "# a comment\nInvented key: a value\nсвойство: значение\nempty:\nsee: \"[[Plan]]\"\n---\n"
                  "Intro before any heading, 2026-05-22.\n\n# Osmark\n\n## History ##\nFounded in 1873 by Ada Brill's "
                  "crew-mates. What and Когда are not names; Ёлкин and Tom are.\n\n#### Skipped level\nText.\n\n"
+                 "##### Level five\nEvery stop word: What Where When Which Whose Were Does This That Then There "
+                 "These Those They Their Сколько Почему Какой Какая Какое Какие Который Была Было Также Итак "
+                 "Только Если Чтобы Когда.\n\n###### Level six [[Маяк]]\nText.\n\n"
                  "## Only a heading\n\n## Lamps\n" + LINES + "\n\n# Second top\nTail text.\n\n\n",
     "Маяк.md": "# Маяк\n" + SENTENCES + "\n\n## Редко\n" + SPARSE + "\n\n## Слова\n" + WORDS + "\n\n## Буквы\n" + LETTERS + "\n\n## 灯台\n" + WIDE + "\n",
     "Links.md": "---\nrelated: [[Osmark]]\n---\n# Links\n[[Osmark]] [[osmark|the town]] ![[Osmark#History]] [[#Links]]\n"
@@ -83,7 +115,10 @@ FIRST = {
                 "[web](https://example.org/a.md) [image](a.png) [self](#Links) ![pic](Osmark.md) [[/Osmark]]\n"
                 "`[[Osmark]]` and \\[no](Osmark.md) [nested [x]](Osmark.md) [[Health/Sleep]] [up](../Osmark.md)\n\n"
                 "```md\n# not a heading\n[[Osmark]]\n~~~\n```\n~~~\n## nor this\n```\n~~~\n## After the fences\n"
-                "Text [[Osmark]].\n",
+                "Text [[Osmark]].\n\n| link | note |\n| --- | --- |\n| [[Osmark\\|the town]] | [[Osmark#History\\|then]] |\n\n"
+                "``one ` then [[Osmark]]`` [upper](Osmark.MD) [single](Osmark.md 'a title')\n\n"
+                "``two ` and ` then [[Маяк]]``\n\n"
+                "    ```\n## Not in a fence [[Osmark]]\n    ```\n",
     "A/Twin.md": "# Twin\nFirst twin [up](../Osmark.md) [side](Other.md) [root](Osmark.md) [[/Osmark]].\n",
     "B/Twin.md": "# Twin\r\nSecond twin,\r\nwindows lines [beside](Osmark.md).\r\n",
     "B/Osmark.md": "# Osmark\nA second note of that name.\n",
@@ -146,7 +181,8 @@ def stored(db: Path) -> dict:
                 "SELECT s.path, c.heading_path, c.text, v.metadata, e.vector FROM embeddings e"
                 " JOIN chunks c ON c.id = e.chunk_id JOIN source_versions v ON v.id = c.source_version_id"
                 " JOIN sources s ON s.id = v.source_id"):
-            assert vector == TextEmbedder().embed_passages([passage_text(path, heading, text, meta)])[0].tobytes()
+            expected = TextEmbedder().embed_passages([passage_text(path, heading, text, meta)])[0].tobytes()
+            assert vector == expected, f"the stored vector of a chunk of {path} is not the embedder's"
     return out
 
 
@@ -180,7 +216,7 @@ PASSAGES = [  # (path, heading path, text, frontmatter)
 
 
 def passages_embedded(tmp: Path) -> list:
-    """The exact text whose vector a build stores for each fixed chunk row."""
+    """The vector a build stores for each fixed chunk row; it names the exact text embedded."""
     conn, embedder = open_db(tmp / "passages.db"), TextEmbedder()
     for i, (path, heading, text, meta) in enumerate(PASSAGES, 1):
         conn.execute("INSERT INTO sources(id, path, scope) VALUES (?, ?, 'general')", (i, path))
@@ -189,44 +225,47 @@ def passages_embedded(tmp: Path) -> list:
         conn.execute("INSERT INTO chunks(id, source_version_id, heading_path, line_start, line_end, text)"
                      " VALUES (?, ?, ?, 1, 1, ?)", (i, i, heading, text))
     embed_chunks(conn, embedder, batch_size=3)
-    out = [[row[0], embedder.text_of[row[1]]] for row in conn.execute(
+    out = [[row[0], row[1].hex()] for row in conn.execute(
         "SELECT chunk_id, vector FROM embeddings ORDER BY chunk_id")]
     conn.close()
     return out
 
 
-def vector_code(source: str, *, start: str = "OnnxEmbedder") -> str:
-    """`start` and every module-level name it reaches, without comments and docstrings.
-
-    No test here can run the real model, so the code that turns a text into its vector is
-    pinned as code. It may use no other quoth module than `paths` (where the files are)."""
-    tree = ast.parse(source)
-    defs = {}
-    for node in tree.body:
-        names = ([node.name] if isinstance(node, (ast.ClassDef, ast.FunctionDef))
-                 else [a.asname or a.name.split(".")[0] for a in node.names] if isinstance(node, (ast.Import, ast.ImportFrom))
-                 else [t.id for t in getattr(node, "targets", [getattr(node, "target", None)]) if isinstance(t, ast.Name)])
-        defs.update(dict.fromkeys(names, node))
-    reached, todo = {}, [start]
-    while todo:
-        name = todo.pop()
-        if name in reached or name not in defs:
-            continue
-        node = reached[name] = defs[name]
-        if isinstance(node, ast.ImportFrom) and node.level:
-            assert name == "paths", f"{start} uses {name} from another module, which this test does not see"
-        todo += [n.id for n in ast.walk(node) if isinstance(n, ast.Name)]
-    for node in reached.values():
-        for part in ast.walk(node):
-            if (isinstance(part, (ast.ClassDef, ast.FunctionDef)) and ast.get_docstring(part) is not None):
-                part.body = part.body[1:] or [ast.Pass()]
-    return "\n".join(ast.unparse(reached[name]) for name in sorted(reached))
-
-
 def embedding_content(tmp: Path) -> list:
     spec = backends.MODELS["bge-m3"]
-    return [passages_embedded(tmp), vector_code(Path(backends.__file__).read_text(encoding="utf-8")),
-            [spec.backend, spec.source_id, spec.dim, spec.query_prefix, spec.passage_prefix]]
+    return [passages_embedded(tmp), [spec.backend, spec.source_id, spec.dim, spec.query_prefix, spec.passage_prefix]]
+
+
+# ---------------------------------------------------------------- the code that builds an index
+
+def code_digest(path: Path) -> str:
+    """Of a module's code without comments and docstrings, or of SQL without comments."""
+    source = path.read_text(encoding="utf-8")
+    if path.suffix == ".sql":
+        code = " ".join(re.sub(r"--[^\n]*|/\*.*?\*/", " ", source, flags=re.S).split())
+    else:
+        tree = ast.parse(source)
+        for node in ast.walk(tree):
+            if (isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
+                    and ast.get_docstring(node) is not None):
+                node.body = node.body[1:] or [ast.Pass()]
+        code = ast.unparse(tree)
+    return hashlib.sha256(code.encode()).hexdigest()
+
+
+def quoth_imports(source: str, package: list[str]) -> set[str]:
+    """The quoth modules a module of ``package`` imports, as dotted names inside quoth."""
+    names = []
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Import):
+            names += [a.name for a in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            base = package[:len(package) - node.level + 1] if node.level else []
+            if node.module:
+                names.append(".".join([*base, node.module]))
+            else:  # `from .. import paths`
+                names += [".".join([*base, a.name]) for a in node.names]
+    return {name.removeprefix("quoth.") for name in names if name.split(".")[0] == "quoth"}
 
 
 def digest(value) -> str:
@@ -245,34 +284,47 @@ def test_a_change_in_what_is_stored_needs_a_new_index_contract(tmp_path):
 def test_a_change_in_a_passages_vector_needs_a_new_embedding_contract(tmp_path):
     built = digest(embedding_content(tmp_path))
     assert built == EMBEDDING_PINS.get(R.EMBEDDING_CONTRACT), (
-        "The text given to the embedder, or the code that turns it into a vector, changed. Raise"
+        "The text given to the embedder, or how its vector is stored, changed. Raise"
         " EMBEDDING_CONTRACT in src/quoth/refresh.py and add the new digest below the old one: a stored"
-        " vector may no longer be what this code computes, so none is reused. Replace the old digest"
-        " only for an edit of the model code that you showed, on the real model, to give the same"
-        f" vectors. New digest: {built}")
+        f" vector is no longer what this code computes, so none is reused. New digest: {built}")
 
 
-def test_the_pinned_vector_code_is_the_code_that_runs():
-    code = """
-import numpy as np
-LIMIT = 8
-def _norm(m):
-    return m / 2
-def _l2(m):
-    'Docstring.'
-    return _norm(m)  # comment
-class Other: pass
-class OnnxEmbedder:
-    'Docstring.'
-    def embed(self, x): return _l2(np.asarray(x)[:LIMIT])
-"""
-    pinned = vector_code(code)
-    assert vector_code(code.replace("Docstring.", "Other words.").replace("# comment", "")
-                       .replace("class Other: pass", "")) == pinned
-    for old, new in (("m / 2", "m / 3"), ("LIMIT = 8", "LIMIT = 9"), ("_l2(np", "(np")):
-        assert vector_code(code.replace(old, new)) != pinned, old
-    with pytest.raises(AssertionError, match="another module"):
-        vector_code("from .maths import _l2\n" + code.replace("def _l2", "def _l3"))
+def test_the_code_that_builds_an_index_is_pinned():
+    src = Path(backends.__file__).parents[1]
+    files = [*INDEX_FILES, *(f"migrations/{name}" for _, name, _ in list_migrations())]
+    built = {name: code_digest(src / name) for name in files}
+    moved = {name: value for name, value in built.items() if CODE_PINS.get(name) != value}
+    assert built == CODE_PINS, (
+        "The code that builds an index changed. 1. Run this module on the release before the change and"
+        " on this tree (the command is in its docstring). 2. If the content digests are the same and the"
+        " edited behaviour is in the sample notes, replace the file's pin in CODE_PINS; for"
+        " embed/backends.py first show the same token ids or vectors on the real model. 3. Otherwise raise"
+        " INDEX_CONTRACT (other rows) or EMBEDDING_CONTRACT (other vectors) in src/quoth/refresh.py, add the"
+        " content digest under the new number and write 'Index rebuild needed: yes' in CHANGELOG.md."
+        f" New pins: {json.dumps(moved)}")
+
+
+def test_a_comment_or_a_docstring_moves_no_code_pin(tmp_path):
+    for suffix, code, same, other in (
+            (".py", "'Module.'\nLIMIT = 8\ndef f(x):\n    'Docstring.'\n    return x[:LIMIT]  # why\n",
+             "LIMIT = 8\n\n\ndef f(x):\n    return x[:LIMIT]\n", ("LIMIT = 8", "LIMIT = 9")),
+            (".sql", "-- A table.\nCREATE TABLE t (\n    a TEXT  -- why\n);\n",
+             "CREATE TABLE t (\n    /* other */ a TEXT\n);\n", ("a TEXT", "a BLOB"))):
+        digests = []
+        for i, text in enumerate((code, same, code.replace(*other))):
+            (tmp_path / f"{i}{suffix}").write_text(text, encoding="utf-8")
+            digests.append(code_digest(tmp_path / f"{i}{suffix}"))
+        assert digests[0] == digests[1] != digests[2], suffix
+
+
+def test_the_files_that_build_an_index_import_no_unpinned_module():
+    src = Path(backends.__file__).parents[1]
+    pinned = {name.removesuffix(".py").replace("/", ".") for name in INDEX_FILES}
+    for name in INDEX_FILES:
+        used = quoth_imports((src / name).read_text(encoding="utf-8"), ["quoth", *Path(name).parts[:-1]])
+        assert used <= pinned | NOT_PINNED.keys(), (
+            f"{name} imports {used - pinned - NOT_PINNED.keys()}, which no code pin covers: add it to"
+            " INDEX_FILES, or to NOT_PINNED with why it cannot change what is stored")
 
 
 # ---------------------------------------------------------------- indexes of earlier releases

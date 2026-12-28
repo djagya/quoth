@@ -59,11 +59,13 @@ Examples: `feat(models): verify every download against its pinned sha256`,
 ## Rules that keep snapshots valid
 
 - **The index contract.** `tests/test_index_contract.py` pins what a build stores for a fixed
-  vault, and the text and code behind each vector. When it fails, your change makes every existing
-  index different from what the code builds: raise `INDEX_CONTRACT` or `EMBEDDING_CONTRACT` in
-  `src/quoth/refresh.py` as the message says, never the pinned digest alone, and call it out in the
-  PR and the changelog ("Index rebuild needed: yes"). A new feature of the index files needs a note
-  in the sample vault that shows it. See [`docs/FRESHNESS.md`](docs/FRESHNESS.md#snapshots-and-the-index-contract).
+  vault, the vector of each passage, and the code of every file that builds the index. A content
+  pin that moves means your change makes every existing index different from what the code builds:
+  raise `INDEX_CONTRACT` or `EMBEDDING_CONTRACT` in `src/quoth/refresh.py` as the message says,
+  never the pinned digest alone, and call it out in the PR and the changelog ("Index rebuild
+  needed: yes"). A code pin that moves alone asks for a comparison with the release before your
+  change; its message says how. A new feature of the index files needs a note in the sample vault
+  that shows it. See [`docs/FRESHNESS.md`](docs/FRESHNESS.md#snapshots-and-the-index-contract).
 - **Migrations.** The ledger and the episode lanes hold data that is never rebuilt, so their
   migrations (`src/quoth/ledger/migrations/`, the episodes schema) are additive: add a new
   numbered file, never edit or delete one. The evidence database is rebuilt from the vault, so
