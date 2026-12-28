@@ -80,7 +80,6 @@ _LABELLED = re.compile(r"(?i)(?:\b(password|passwd|pwd|парол[ьи])|(?:api|
 _PLAIN = re.compile(r"[^\w\"'\u201c\u201e\u00ab`]*[^\W\d_]+(?:[-'\u2019/][^\W\d_]+)*\W*")
 _SITE = re.compile(r"[^\W\d_]+(?:\.[^\W\d_]+)+[.,;]?")
 _MIXED_CASE = re.compile(r"[a-zа-яё][A-ZА-ЯЁ]")
-_DIGIT_RUN = re.compile(r"[+\d -]+")
 _CARD_START = re.compile(r"4|5[1-5]|2[2-7]|3[04-9]|6")  # what card networks issue: no year, no phone's 0
 
 
@@ -102,15 +101,10 @@ def holds_secret(text: str) -> bool:
     only when it has a card's start, length and check digit (a phone number or two dates have not)."""
     if any(map(_is_value, _LABELLED.finditer(text))):
         return True
-    read = 0  # a run of digits is read once, from the first match in it
     for label, pat in _REDACTIONS:
         for m in pat.finditer(text):
             if label == "card":
-                if m.start() < read:
-                    continue
-                run = _DIGIT_RUN.search(text, max(0, m.start() - 1))
-                read = run.end()
-                if _holds_card(run[0]):
+                if _holds_card(text[max(0, m.start() - 1):m.end()]):  # with a "+" in front: a phone number
                     return True
             elif label not in ("api_key_label", "password_pair", "bearer") or label == "bearer" and not _PLAIN.fullmatch(m[2]):
                 return True
