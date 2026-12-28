@@ -12,7 +12,6 @@ claims), the compiled core block and the dense vault evidence (bge-m3).
 - ``prefetch``: accepted claims + top vault evidence for the turn (plus the values a claim
   replaced, marked "previously", when the turn asks about the past)
 - tools: ``propose_claim``, ``review_claims``, ``evidence_bundle``, ``episode_search``, ``owner_messages``
-- ``on_memory_write``: keeps Hermes built-in MEMORY/USER writes as pending ``imported`` claims
 - ``/quoth review``: the review card, buttons on one Telegram message (``review_card``)
 
 Socket: ``QUOTH_SOCKET``; else ``{"socket": ...}`` in ``$HERMES_HOME/quoth.json`` (what the
@@ -622,20 +621,6 @@ class QuothMemoryProvider(MemoryProvider):
 
     def _proposer(self) -> str:
         return "assistant" if self._context == "primary" else f"assistant:{self._context}"
-
-    def on_memory_write(self, action: str, target: str, content: str, metadata=None) -> None:
-        if self._client is None:
-            return
-        client = self._client
-        body = {"action": action, "target": target, "content": content}
-
-        def _send():
-            try:
-                client.post("/v1/mirror", body, timeout=TOOL_TIMEOUT)
-            except SidecarUnavailable:
-                logger.warning("quoth copy of a built-in %s write failed", target)
-
-        spawn_context_thread(_send, name="quoth-mirror").start()
 
     def get_config_schema(self) -> list[dict[str, Any]]:
         return [{"key": "socket", "description": "Unix socket of `quoth sidecar`",

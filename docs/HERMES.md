@@ -131,13 +131,14 @@ Quote checks and both lanes currently read only sessions whose Hermes source is 
 | `evidence_bundle` tool | `POST /v1/evidence` | the same evidence as the MCP tool, byte for byte, plus `memories` for a query (and `memory_history` when `include_history` is set) |
 | `episode_search` tool | `POST /v1/episodes` | searches earlier chats: the assistant's words or the owner's |
 | `owner_messages` tool | `POST /v1/owner-messages` | lists what the owner wrote in a date range, oldest first, or reads one message whole by its locator |
-| `on_memory_write` | `POST /v1/mirror` | Hermes built-in MEMORY/USER `add`/`replace` become pending `imported` claims; `remove` is ignored |
 | `/quoth` command | `POST /v1/view` | read-only text views (below) |
 | `/quoth review` | `POST /v1/review` | the [review card](#review-card-quoth-review): buttons on one Telegram message |
 
 `sync_turn` only tracks the session id. Prefetch uses a 3-second timeout, tools 20 seconds.
 Scheduled, delegated and other non-primary runs get no automatic recall; the tools stay
 available there, and the guide tells the model to use them only when the owner asked.
+Writes to Hermes's own memory files (USER.md, MEMORY.md) are not copied into quoth: turn its
+built-in memory off, or it is a second store that no review reaches.
 
 ### Tools
 
@@ -545,7 +546,6 @@ query string.
 | POST | `/v1/propose` | `{text, kind, reason, quote?, locator?, note_path?, valid_from?, auto?, subject_key?, supersedes?, confidence?, session_id, proposer?}` | `{decision, auto_accepted, claim, closest}` |
 | POST | `/v1/review` | `{action, context, session_id, approval_quote?, ...}` | per action |
 | POST | `/v1/evidence` | `{query, k?, session_id?}` | the evidence bundle |
-| POST | `/v1/mirror` | `{action, target, content}` | `{decision, claim_id}` or `{decision: "ignored"}` |
 | POST | `/v1/view` | `{args}` | `{text}` for `/quoth` |
 | POST | `/v1/episodes` | `{query, k?, who?, session_id?}` | `{origin, answer_use, model, hits}` |
 | POST | `/v1/owner-messages` | `{since, until?, limit?, offset?}` or `{locator}` | `{since, until, messages, next_offset}`, or `{messages}` with the one message whole; each message has `cited_by` |

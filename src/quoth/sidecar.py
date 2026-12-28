@@ -11,7 +11,6 @@ here, behind JSON over HTTP on a Unix socket. One process serves:
   or a card ``tap`` (the plugin's Telegram handler checks who pressed; the sidecar trusts a ``tap``
   as it trusts any caller of its socket)
 - ``POST /v1/evidence``    ``evidence_bundle``: the read-only MCP tool's reply plus ``memories`` (``include_history`` adds their past values)
-- ``POST /v1/mirror``      Hermes built-in MEMORY/USER writes, kept as pending ``imported`` claims
 - ``POST /v1/view``        read-only text views for the ``/quoth`` chat command
 - ``POST /v1/episodes``    earlier chat messages: what the assistant said, or what the owner wrote
 - ``POST /v1/owner-messages`` what the owner wrote in a date range, oldest first, paged; or one
@@ -1262,22 +1261,6 @@ class Quoth:
                  for c in current if c["id"] in past]
         return {"note": MEMORY_HISTORY_NOTE, "items": items}
 
-    def mirror(self, body: dict) -> dict:
-        """Hermes built-in memory writes: add/replace become pending `imported` claims."""
-        action = body.get("action")
-        if action not in ("add", "replace", "remove"):
-            raise SidecarError("unknown_action")
-        content = (_opt_str(body, "content") or "").strip()
-        if action == "remove" or not content:
-            return {"decision": "ignored", "action": action}
-        target = _opt_str(body, "target") or "memory"
-        with self.lock:
-            result = ledger.propose(self.conn, text=content[:ledger.MAX_CLAIM_CHARS],
-                                    kind="unclassified", origin="imported",
-                                    proposer=f"builtin_{target}",
-                                    reason=f"mirrored built-in {target} {action}")
-        return {"decision": result["decision"], "claim_id": result["claim"]["id"]}
-
     def view(self, body: dict) -> dict:
         """Read-only text views for the /quoth chat command (Telegram-sized)."""
         return {"text": render_view(self, _opt_str(body, "args") or "")[:VIEW_MAX_CHARS]}
@@ -1904,7 +1887,7 @@ def add_section(text: str, body: list[str]) -> str:
 ROUTES = {("GET", "/v1/health"): "health", ("GET", "/v1/core"): "core",
           ("POST", "/v1/prefetch"): "prefetch", ("POST", "/v1/propose"): "propose",
           ("POST", "/v1/review"): "review", ("POST", "/v1/evidence"): "evidence_bundle",
-          ("POST", "/v1/mirror"): "mirror", ("POST", "/v1/view"): "view",
+          ("POST", "/v1/view"): "view",
           ("POST", "/v1/episodes"): "episodes_search", ("POST", "/v1/owner-messages"): "owner_messages",
           ("POST", "/v1/ledger-view"): "ledger_view"}
 ALLOWED = {path: [m for m, p in ROUTES if p == path] for _, path in ROUTES}

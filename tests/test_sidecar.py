@@ -294,16 +294,19 @@ def test_memories_come_back_when_vault_evidence_is_unavailable(provider, served,
     assert "memories" not in _call(provider, "evidence_bundle", path="a.md")  # a note read searches nothing
 
 
-def test_core_block_and_mirror(provider, served):
+def test_built_in_memory_is_not_mirrored_and_what_was_stays_reviewable(provider, served):
+    app, _ = served
+    assert "on_memory_write" not in vars(type(provider))  # Hermes's own writes stay with Hermes
+    assert provider._client.post("/v1/mirror", {"action": "add", "content": "Alex has a cat."})["error"] == "not_found"
+    with app.lock:  # what an earlier release copied
+        cid = core.propose(app.conn, text="Alex's cat is called Pixel.", kind="unclassified", origin="imported",
+                           proposer="builtin_user")["claim"]["id"]
+    assert cid in [c["id"] for c in _call(provider, "review_claims", action="queue")["claims"]]
+
+
+def test_core_block(provider, served):
     app, _ = served
     assert "Quoth memory" in provider.system_prompt_block()
-    provider.on_memory_write("add", "user", "Alex's cat is called Pixel.")
-    for t in threading.enumerate():
-        if t.name == "quoth-mirror":
-            t.join(10)
-    with app.lock:
-        row = app.conn.execute("SELECT origin, kind, review_status, proposer FROM claims").fetchone()
-    assert tuple(row) == ("imported", "unclassified", "pending", "builtin_user")
     # Accepted claims reach the core on the next session start.
     cid = _call(provider, "propose_claim", text="Alex lives in Quendorf.", kind="identity",
                 reason="r", quote="moved to Quendorf", auto=True)["claim"]["id"]

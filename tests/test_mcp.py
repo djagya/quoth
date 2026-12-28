@@ -555,7 +555,7 @@ def test_memory_tools_touch_only_the_read_routes_and_log_no_tool_use(provider, s
     logged = [json.loads(line) for f in (tmp_path / "plog").glob("*.jsonl") for line in f.open()]
     assert [r["type"] for r in logged if r["type"] != "instance"] == []  # not Sera's tool use
     assert miss.calls == []  # and not a missed recall of hers
-    assert sorted(set(touched)) == ["core", "evidence_bundle"]  # propose, review, mirror: never
+    assert sorted(set(touched)) == ["core", "evidence_bundle"]  # propose, review: never
     with app.lock:
         assert app.conn.execute("SELECT count(*) FROM claims").fetchone()[0] == claims
 
