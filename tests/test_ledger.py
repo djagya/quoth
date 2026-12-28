@@ -500,6 +500,8 @@ _FIRST_STORED_JOINED = {
          ("A", "user", "a", 20, f"[Ari] {_A}\n\n[The user shared a contact card.]\n{_THEIRS}", 1, '["b"]')], {}),
     "the same, the branch split by a compaction since": (
         [(chat, "user", "new", 20, f"[Ari] {_A}\n\n[The user shared a contact card.]\n{_THEIRS}", 1, None) for chat in ("B", "B2")], {}),
+    "a notice behind a voice message without words, copied by /branch, the first chat deleted": (
+        [("B", "user", "new", 20, f"[voice message could not be transcribed; saved at: /tmp/v.ogg]\n\n{_THEIRS}", 1, None)], {}),
     "a message of two parts, copied by /branch, then /retry in the first chat": (
         [("B", "user", "new", 20, f"[Ari] {_TWO_PARTS}", 1, None), ("A", "user", "a", 20, f"[Ari] {_TWO_PARTS}", 1, None)], {_TWO_PARTS: "hermes:B:11"}),
     "a message of two parts, sent in the branch": ([("B", "user", "new", 30, f"[Ari] {_TWO_PARTS}", 1, None)], {_TWO_PARTS: "hermes:B:11"}),
@@ -551,8 +553,8 @@ _NOTICE_ROWS = {
         ("C", 20, _NOTICE, "internal_notification", "n"), ("D", 20, _NOTICE, None, "n2")],
     "the same, after a compaction": [
         ("C", 20, _NOTICE, "internal_notification", "n"), ("C", 30, _NOTICE, None, "n"), ("D", 30, _NOTICE, None, "n2")],
-    "a neighbour joined to a copy whose chat is linked to no other": [
-        ("A", 20, _NOTICE, "internal_notification", "n"), ("E", 20, f"{_NOTICE}\n\n[Ari] {_A}", None, "n2")],
+    "a copy whose chat is linked to no other": [
+        ("A", 20, _NOTICE, "internal_notification", "n"), ("E", 20, _NOTICE, None, "n2")],
     "a neighbour joined to the copy": [
         ("B", 20, f"{_NOTICE}\n\n[Ari] {_A}", None, "n2"), ("A", 20, _NOTICE, "internal_notification", "n")],
 }
