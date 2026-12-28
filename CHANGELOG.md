@@ -3,6 +3,21 @@
 Notable changes, newest first. Versions follow `version` in `pyproject.toml`; releases are
 the `v*` tags.
 
+## Unreleased
+
+### Changed
+
+- **MCP `evidence_bundle` says why it failed.** A refused call ends in its code (`not_found`, `invalid_path`,
+  `invalid_path_prefix`, `invalid_evidence_request`) and a failure on the server's side in `evidence_unavailable`, with the
+  cause in the server's log only. The SDK hid all of these behind "Error executing tool".
+- `quoth mcp --self-check --socket` searches for a new text on every run, so the sidecar has to run its model. It was
+  answered from the cache of query vectors after the first run.
+
+### Fixed
+
+- The memory page's Overview shows the sidecar's state while an Ask is running (it said `busy`).
+- A visitor whose connection breaks off leaves no traceback in the memory page's log.
+
 ## 0.22.0 — an "ok" approves what was shown; dates are computed; five-view memory page; read-only MCP memory tools
 
 0.21.0 was not published. This release has everything under 0.21.0 below too; where the two differ, 0.22.0 holds.

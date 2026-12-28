@@ -16,6 +16,7 @@ from quoth.refresh import sha
 from quoth.serving import ServingSnapshot, replace_pointer
 
 pytest.importorskip("mcp")
+from mcp.server.mcpserver.exceptions import ToolError  # noqa: E402
 
 QUERIES = ["tomatoes basil", "platypus", "медитация по утрам", "vault folders", "platypus",
            "ferritin protocol", "zanzibar", "Quarterly plan pipeline", "tomatoes basil", "  dream  "]
@@ -213,12 +214,14 @@ def test_warmup_failure_keeps_fail_closed(db, monkeypatch):
     server = build_server(str(db), warm_models=("bge-m3", "hash-ngram"))
     _join_warmup()
     fn = _tool(server)
-    with pytest.raises(EmbedderUnavailable):
-        fn(query="tomatoes basil", k=5, model="hash-ngram")
-    with pytest.raises(RuntimeError, match="no current vectors for bge-m3"):
-        fn(query="tomatoes basil", k=5, model="bge-m3")
-    with pytest.raises(EmbedderUnavailable):  # failures are never cached as success
-        fn(query="tomatoes basil", k=5, model="hash-ngram")
+    for model, cause, text in (
+        ("hash-ngram", EmbedderUnavailable, "no model files"),
+        ("bge-m3", RuntimeError, "no current vectors for bge-m3"),
+        ("hash-ngram", EmbedderUnavailable, "no model files"),  # failures are never cached as success
+    ):
+        with pytest.raises(ToolError, match="^evidence_unavailable$") as failed:  # the client's code; the cause is logged
+            fn(query="tomatoes basil", k=5, model=model)
+        assert isinstance(failed.value.__cause__, cause) and text in str(failed.value.__cause__)
     monkeypatch.setattr(serving_cache, "get_embedder", get_embedder)
     assert fn(query="tomatoes basil", k=5, model="hash-ngram") == _expected(
         db, "tomatoes basil", 5, sha(db))
