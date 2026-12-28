@@ -56,8 +56,9 @@ incompatible.
 ### Rebuilding across an index change
 
 When a release needs a rebuild, `deploy/install-release.sh` stops before it switches, and
-`quoth freshness` says `incompatible` (exit 4) with `index_contract`, `embedding_contract` or
-`model_contract`. A `refresh-nightly` of that release would fail until the pointer moves. So
+`quoth freshness` says `incompatible` (exit 4) with `index_contract`, `embedding_contract`,
+`model_contract`, `excluded_current_evidence` (a note this release leaves out is in the index) or
+`undeclared_scope` (a scope `scopes.toml` no longer declares). A `refresh-nightly` of that release would fail until the pointer moves. So
 build first, with the new release installed but not active, while the old one keeps serving
 (the build only reads the vault):
 
@@ -246,8 +247,8 @@ writes nothing. Repeated checks against unchanged inputs give byte-identical out
 |---|---|---|
 | `fresh` | 0 | the vault's current allowed paths and hashes equal the snapshot's |
 | `stale` | 3 | a valid, compatible snapshot; `delta` gives added, removed and changed counts; reasons `inventory_changed`, `ignore_rules_changed`, `scope_rules_changed` |
-| `incompatible` | 4 | another index contract, embedding contract, model or vault path; [rebuild](#rebuilding-across-an-index-change) |
-| `invalid` | 5 | unreadable or corrupt snapshot, incomplete vectors, any row (current or historical) under a built-in exclusion such as `ASSISTANT/`, inconsistent manifest, or vault drift during the check |
+| `incompatible` | 4 | another index contract, embedding contract, model or vault path, any row (current or historical) under a built-in exclusion such as `ASSISTANT/`, or a scope `scopes.toml` no longer declares; [rebuild](#rebuilding-across-an-index-change) |
+| `invalid` | 5 | the snapshot could not be checked: unreadable or corrupt, incomplete vectors, inconsistent manifest, or vault drift during the check |
 
 Exit 1 is a runtime failure and 2 a usage error. The checks cover the database digest and
 size, schema, integrity, foreign keys, `query_only`, manifest counts and inventory digest, full

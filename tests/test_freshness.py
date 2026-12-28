@@ -72,15 +72,20 @@ def test_incompatible_refuses(tmp_path, field, value, reason):
     assert not target.exists()
 
 
-def test_excluded_rejection_even_with_matching_manifest(tmp_path):
+@pytest.mark.parametrize("edit,reason", [
+    ("UPDATE sources SET path='ASSISTANT/private.md' WHERE path='a.md'", "excluded_current_evidence"),
+    ("UPDATE sources SET scope='retired' WHERE path='a.md'", "undeclared_scope"),
+])
+def test_an_index_holding_what_this_release_leaves_out_needs_a_rebuild(tmp_path, capsys, edit, reason):
     src, vault = accepted(tmp_path)
     with sqlite3.connect(src) as conn:
-        conn.execute("UPDATE sources SET path='ASSISTANT/private.md' WHERE path='a.md'")
+        conn.execute(edit)
     path = src.with_suffix(".manifest.json")
     data = json.loads(path.read_text())
     data.update(db_sha256=sha(src), db_bytes=src.stat().st_size)
     path.write_text(json.dumps(data))
-    assert status(src, vault) == {"state": "invalid", "reasons": ["excluded_current_evidence"]}
+    assert status(src, vault) == {"state": "incompatible", "reasons": [reason]}
+    assert main(["freshness", "--source", str(src), "--vault", str(vault)]) == 4
 
 
 def test_resume_interruption_and_drift(tmp_path):
