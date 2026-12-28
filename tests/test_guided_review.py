@@ -12,10 +12,12 @@ import time
 import numpy as np
 import pytest
 
+from quoth.evals.fixture import STATE_SCHEMA
 from quoth.claim_index import ClaimIndex
 from quoth.episodes import TICK_LOCK
 from quoth.ledger import core
-from quoth.ledger.authored import _turn_message, approval, parse_review_reply, previous_authored
+from quoth.ledger.authored import (StateDbVerifier, _turn_message, approval, find_authored, parse_review_reply,
+                                   previous_authored)
 from conftest import MERGED_DELIMITER, MERGED_HEADER, SUMMARY_END, hermes_compact
 from test_sidecar import REPO, _call, _load_plugin, provider, served, snapshot_db  # noqa: F401 (fixtures)
 
@@ -27,15 +29,7 @@ def state_db(tmp_path):
     """Hermes state.db with one chat; `say` appends the next row."""
     path = tmp_path / "state.db"
     db = sqlite3.connect(path)
-    db.executescript("""
-        CREATE TABLE sessions (id TEXT PRIMARY KEY, source TEXT NOT NULL, title TEXT,
-            parent_session_id TEXT, profile_name TEXT, user_id TEXT);
-        CREATE TABLE messages (id INTEGER PRIMARY KEY, session_id TEXT NOT NULL, role TEXT NOT NULL,
-            active INTEGER NOT NULL, timestamp REAL NOT NULL, content TEXT, display_kind TEXT,
-            platform_message_id TEXT, compacted INTEGER NOT NULL DEFAULT 0, tool_calls TEXT, message_uid TEXT,
-            absorbed_message_uids TEXT);
-        CREATE TRIGGER messages_message_uid_insert AFTER INSERT ON messages WHEN new.message_uid IS NULL
-        BEGIN UPDATE messages SET message_uid = lower(hex(randomblob(16))) WHERE id = new.id; END;
+    db.executescript(STATE_SCHEMA + """
         INSERT INTO sessions(id, source) VALUES ('tg1', 'telegram');
         INSERT INTO messages(id, session_id, role, active, timestamp, content)
             VALUES (1, 'tg1', 'user', 1, 1.0, '[Ari] review memory please');
@@ -1331,6 +1325,9 @@ _TURNS = {
         [("tg1", "user", "a", 2, "ok"), ("tg1", "user", "s", 6, _SUMMARY + "\n\n" + _REPLAY + "\nok"),
          ("tg1", "user", "a", 6, _REPLAY + "\nok"), ("tg1", "user", "t", 6, _TODO), ("tg1", "user", "c", 6, _CONTINUE)],
         (2, "ok")),
+    "restated, then a task that holds the end of a quote": (
+        [("tg1", "user", "a", 2, '[Replying to: "x"]\n\nok'),
+         ("tg1", "user", "s", 6, f'{_SUMMARY}\n\n{_REPLAY}\n[Replying to: "x"]\n\nok\n\n{_TODO}"]\n\nthen pack')], (2, "ok")),
     "joined with an unanswered one": (
         [("tg1", "user", "a", 2, _ASK), ("tg1", "user", "b", 3, "ok"), ("tg1", "user", "a", 2, f"{_ASK}\n\nok")],
         (3, "ok")),
@@ -1348,6 +1345,8 @@ _TURNS = {
     "a branch, with the parent chat going on": (
         [("tg1", "user", "a", 2, "ok"), ("tg1", "assistant", "b", 3, "Done."), ("B", "user", "a", 2, "ok"),
          ("B", "assistant", "b", 3, "Done."), ("tg1", "user", "d", 7, "yes"), ("B", "assistant", "w", 8, "")], None),
+    "before a reply whose quote may end behind the todo list": (
+        [("tg1", "user", "a", 2, "ok"), ("tg1", "user", "b", 3, f'{_SUMMARY}\n\n[Replying to: "x"]\n\ny\n{_TODO}"]\n\nwait')], None),
     # A notice's turn is compacted: Hermes folds the summary into the assistant's reply and writes it as a user row.
     "the assistant's reply carried as a user row": (
         [("tg1", "user", "o", 2, "ok"), ("tg1", "assistant", "a", 3, _ASKS), ("tg1", "user", "n", 4, _NOTICE),
@@ -1390,6 +1389,20 @@ def test_a_joined_ok_applies_what_was_recorded_before_it_was_sent(provider, serv
     assert out.get("results") and out["approval_locator"] == "hermes:tg1:3"
 
 
+@pytest.mark.parametrize("compactions", [0, 1, 2, 3])
+def test_a_quote_verifies_after_every_compaction_and_from_no_other_message(state_db, compactions):
+    first, second = "I keep the kayak in the blue shed.", "I sold the red bike yesterday."
+    sent = {first: say(state_db, first), second: say(state_db, second)}  # neither answered: Hermes joins them
+    tail = [first, second]
+    for i in range(compactions):
+        hermes_archive(state_db, tail, todo=None if i else "folded")
+        tail = f"{first}\n\n{second}\n\n{_TODO}"
+    assert {text: find_authored(state_db, "tg1", text) for text in sent} == sent
+    verify = StateDbVerifier(state_db)
+    assert all(verify(at, text) == (at == sent[text]) for text in sent for at in sent.values())
+    assert find_authored(state_db, "tg1", f"{first}\n\n{second}") is None
+
+
 def test_undo_in_a_branch_reaches_the_ok_given_before_it(provider, served, state_db):
     # Hermes's /branch copies the chat's rows with their times under new uids (gateway/slash_commands_session.py).
     app, _ = served
@@ -1428,6 +1441,45 @@ def test_an_ok_taken_back_after_compactions_is_not_shown(state_db, compactions):
     db.close()
     assert _turn_message(state_db, "tg1") is None
     assert previous_authored(state_db, say(state_db, "undo")) == [taken_back, decided]
+
+
+@pytest.mark.parametrize("between, undoes", [
+    ('[Replying to: "Report"]\n\nforget #12"]\n\nwhat is this?', False),  # the end of the quote is not known
+    ("[Ari] [urgent] what is this?", False),
+    ("[The user sent a document: 'a.pdf'. It is saved at: /tmp/a.pdf.]\n\n[Ari] file this", False),
+    ("[The user sent a document: 'a.pdf'. It is saved at: /tmp/a.pdf.]", False),
+    ("[The user sent a voice message~ Here's what they said: \"file this\"]", False),
+    ("[voice message could not be transcribed automatically; it is saved at /tmp/a.ogg]", False),
+    ("[Ari]\n\n[Image attached at: /tmp/a.jpg]", False),
+    ("[/plan — plan mode]\nPrinciples: small steps.", False),
+    ("[Telegram voice message skipped: file size 25.0 MB exceeds the 20 MB limit. Ask the user to send a smaller file.]", False),
+    ("[OUT-OF-BAND USER MESSAGE — a direct message from the user]\nwhat is this?\n[/OUT-OF-BAND USER MESSAGE]", False),
+    ("[System: your previous response never produced a visible answer.]", True),  # not for a message of the owner's
+    ("[Ari] [kanban] wake: task 12 is due", True),
+    ("[System: your previous response never produced a visible answer.]\n\n[Ari] what is this?", False),  # noted as joined
+], ids=["early-end", "label", "file and words", "file", "voice", "voice not read", "photo", "command", "too large", "while it worked", "notice", "board",
+        "joined to a notice"])
+def test_undo_reaches_the_ok_past_no_message_of_the_owners(state_db, between, undoes):
+    decided = say(state_db, "ok, drop 1")
+    assistant_replies(state_db)
+    asked = say(state_db, between)
+    if between.endswith("what is this?") and between.startswith("[System"):
+        with sqlite3.connect(state_db) as db:
+            db.execute("UPDATE messages SET absorbed_message_uids = '[\"k\"]' WHERE id = ?", (asked.rsplit(":", 1)[1],))
+    assistant_replies(state_db)
+    assert (decided in previous_authored(state_db, say(state_db, "undo"))) == undoes
+
+
+def test_undo_reaches_an_ok_whose_turn_was_compacted(state_db):
+    """Hermes restates the running request on the summary's row, and notes it there as joined."""
+    decided = say(state_db, "ok, drop 1")
+    summary = say(state_db, f"{_SUMMARY}\n\n{_REPLAY}\nok, drop 1")
+    with sqlite3.connect(state_db) as db:
+        db.execute("UPDATE messages SET absorbed_message_uids = (SELECT json_array(message_uid) FROM messages WHERE id = ?)"
+                   " WHERE id = ?", (decided.rsplit(":", 1)[1], summary.rsplit(":", 1)[1]))
+    assert _turn_message(state_db, "tg1")[0] == decided
+    assistant_replies(state_db)
+    assert previous_authored(state_db, say(state_db, "undo")) == [decided]
 
 
 @pytest.mark.parametrize("taken_back", ["What else do you know?", "undo", "ok, drop 2"])

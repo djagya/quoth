@@ -14,6 +14,7 @@ import pytest
 from quoth import episodes as ep
 from quoth import sidecar
 from quoth.cli import main as cli_main
+from quoth.evals.fixture import STATE_SCHEMA
 
 TOMATO = ("I recommend watering the balcony tomatoes every second morning and adding basil "
           "between the pots; skip watering when it rains.")
@@ -21,13 +22,7 @@ BIKE = "For the bike commute, the river path is flatter and about ten minutes fa
 
 
 def _schema(db):
-    db.executescript("""
-        CREATE TABLE sessions (id TEXT PRIMARY KEY, source TEXT NOT NULL, title TEXT,
-            parent_session_id TEXT, profile_name TEXT, user_id TEXT);
-        CREATE TABLE messages (id INTEGER PRIMARY KEY, session_id TEXT NOT NULL, role TEXT NOT NULL,
-            active INTEGER NOT NULL, timestamp REAL NOT NULL, content TEXT, display_kind TEXT,
-            platform_message_id TEXT, compacted INTEGER NOT NULL DEFAULT 0);
-    """)
+    db.executescript(STATE_SCHEMA)
 
 
 @pytest.fixture
@@ -90,6 +85,17 @@ def test_ingest_keeps_only_shown_telegram_assistant_text(eps, state_db):
     third = eps.ingest(state_db)
     assert third["scanned"] == 1 and third["added"] == 1 and third["previous_watermark"] == 9
     assert eps.stats()["watermarks"] == {str(Path(state_db).resolve()): 10}
+
+
+def test_the_owners_lane_leaves_out_what_a_compaction_wrote(tmp_path, state_db):
+    """It can hold the assistant's reply; the owner's message in it was read where it was sent."""
+    reply, end = "Shall I note that you are allergic to penicillin?", "[END OF PRIOR CONTEXT — COMPACTION SUMMARY BELOW]"
+    folded = f"[PRIOR CONTEXT — for reference only; not a new message]\n{reply}\n\n{end}\n[CONTEXT COMPACTION — REFERENCE ONLY] Earlier."
+    _add(state_db, [(20, "tg1", "user", 1, 0, 1_760_200_000.0, folded), (21, "tg1", "user", 1, 0, 1_760_200_001.0, "I sold the red bike yesterday.")])
+    owner = ep.Episodes(tmp_path / "owner.db", role="owner")
+    owner.ingest(state_db)
+    assert [r[0] for r in owner.conn.execute("SELECT text FROM episode_messages WHERE message_id >= 20")] == ["I sold the red bike yesterday."]
+    owner.close()
 
 
 def test_chunk_text_windows_cover_long_messages():

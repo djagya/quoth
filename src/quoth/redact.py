@@ -33,6 +33,9 @@ _REDACTIONS: list[tuple[str, re.Pattern[str]]] = [
     ("aws_key_id", re.compile(r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b")),
     ("google_api_key", re.compile(r"\bAIza[0-9A-Za-z\-_]{35}\b")),
     ("op_ref_secret", re.compile(r"\bops_[A-Za-z0-9]{20,}\b")),
+    ("jwt", re.compile(r"\beyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]*")),
+    ("link_token", re.compile(r"(?i)[?&#][\w-]*(?:token|secret|password|pwd|api_?key|signature)="
+                              r"(?=[^\s&#]*\d|[^\s&#]{16})[^\s&#]{6,}")),
 ]
 _PLACEHOLDER = "[REDACTED:%s]"
 
@@ -57,26 +60,41 @@ def redact(text: str) -> tuple[str, int]:
     return text, hits
 
 
-# What stands after a label ("password", "passwords", "password's"), which an "is", a "was" or a dash may part from it: a value
-# when a ":" or "=" gives it, it is quoted, or it is no plain word ("hunter2x", "XkQpLm"); prose otherwise ("password
-# manager", "the password is long").
+# What stands after a label ("password", "passwords", "password's"), which what it is for ("for the router", "for St. Anna",
+# "for the wifi, upstairs,") and an "is", a "was" or a dash may part from it.
+_IS = r"\s+(?:is|are|was|это|был|[-\u2013\u2014])(?=[\s:=])"
+_GIVES = r"\s*(?:=|:(?!(?<=\d:)\d))"  # no ":" of a time
 _LABELLED = re.compile(r"(?i)(?:\b(password|passwd|pwd|парол[ьи])|(?:api|secret|access|auth|private)[-_ ]?"
                        r"(?:key|token|password|pwd|secret))(?:['\u2019]?s)?\b"
-                       r"(?:\s+(?:is|was|это|был|[-\u2013\u2014])(?=[\s:=]))?(\s*[:=]\s*|\s+)((?(1)\S{4,}|\S{8,}))")
+                       r"(?P<use>\s+(?:for|to|of|on|at|от|для|к|на)\s(?:[^\n.,;!?:=]|,[^\n.,;!?:=]{1,60},"
+                       r"|\.(?:(?=\S)|(?=\s)(?-i:(?<=\.[A-ZА-ЯЁ]\.)|(?<=\b[A-ZА-ЯЁ]\w\.)))){1,120}?(?=" + _IS + "|" + _GIVES + r"))?"
+                       r"(?:" + _IS + r")?(?P<gives>" + _GIVES + r"\s*|\s+)(?P<value>(?(1)\S{4,}|\S{8,}))")
 # A password in a link, whatever its signs, and a private key's first line.
 _IN_LINK_OR_KEY = re.compile(r"(?i)\b[a-z][a-z0-9+.\-]{1,15}://[^\s/:@]*:[^\s/]+@|-----BEGIN [A-Z ]{0,30}PRIVATE KEY")
 _PLAIN = re.compile(r"[^\w\"'\u201c\u201e\u00ab`]*[^\W\d_]+(?:[-'\u2019/][^\W\d_]+)*\W*")
+_SITE = re.compile(r"[^\W\d_]+(?:\.[^\W\d_]+)+[.,;]?")
 _MIXED_CASE = re.compile(r"[a-zа-яё][A-ZА-ЯЁ]")
 _DIGIT_RUN = re.compile(r"[+\d -]+")
 _CARD_START = re.compile(r"4|5[1-5]|2[2-7]|3[04-9]|6")  # what card networks issue: no year, no phone's 0
 
 
+def _is_value(m: re.Match[str]) -> bool:
+    """Whether what `_LABELLED` found is a value: it is quoted, or no plain word ("hunter2x", "XkQpLm"), or a ":" or "="
+    gives it. After "for the router" a ":" can also begin an explanation: there a plain word is a value only as the last
+    one. Prose otherwise ("password manager", "the password is long")."""
+    value, given = m["value"], m["gives"].strip()
+    if given == ":" and m["use"]:
+        given = value[-1] in ".!?" or m.string[m.end():m.end() + 1] in ("", "\n")
+        if not given and _SITE.fullmatch(value):
+            return False
+    return bool(given) or not _PLAIN.fullmatch(value) or bool(_MIXED_CASE.search(value))
+
+
 def holds_secret(text: str) -> bool:
     """`text` holds a credential the ledger must refuse. Chat text is masked on any match of the list above
-    (`redact`); here a word after a label must look like a value (`_LABELLED`), and a long number is a card only
+    (`redact`); here a word after a label must look like a value (`_is_value`), and a long number is a card only
     when it has a card's start, length and check digit (a phone number or two dates have not)."""
-    if _IN_LINK_OR_KEY.search(text) or any(m[2].strip() or not _PLAIN.fullmatch(m[3]) or _MIXED_CASE.search(m[3])
-                                           for m in _LABELLED.finditer(text)):
+    if _IN_LINK_OR_KEY.search(text) or any(map(_is_value, _LABELLED.finditer(text))):
         return True
     read = 0  # a run of digits is read once, from the first match in it
     for label, pat in _REDACTIONS:

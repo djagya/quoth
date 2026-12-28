@@ -7,6 +7,7 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
+import re
 import shutil
 import sqlite3
 import tempfile
@@ -16,6 +17,7 @@ import pytest
 
 from quoth import episodes as ep
 from quoth import history, relevance, scopes, sidecar
+from quoth.evals.fixture import STATE_SCHEMA
 from quoth.ledger import authored as ep_authored
 from quoth.db import open_db
 from quoth.embed.backends import get_embedder
@@ -432,13 +434,7 @@ OWNER_ROWS = [
 def state_db(tmp_path):
     path = tmp_path / "state.db"
     db = sqlite3.connect(path)
-    db.executescript("""
-        CREATE TABLE sessions (id TEXT PRIMARY KEY, source TEXT NOT NULL, title TEXT,
-            parent_session_id TEXT, profile_name TEXT, user_id TEXT);
-        CREATE TABLE messages (id INTEGER PRIMARY KEY, session_id TEXT NOT NULL, role TEXT NOT NULL,
-            active INTEGER NOT NULL, timestamp REAL NOT NULL, content TEXT, display_kind TEXT,
-            platform_message_id TEXT, compacted INTEGER NOT NULL DEFAULT 0);
-    """)
+    db.executescript(STATE_SCHEMA)
     db.executemany("INSERT INTO sessions(id, source) VALUES (?, ?)",
                    [("tg1", "telegram"), ("tg2", "telegram"), ("cron1", "cron")])
     db.executemany("INSERT INTO messages(id, session_id, role, active, compacted, timestamp, content)"
@@ -1093,7 +1089,11 @@ def test_a_value_dated_earlier_than_the_current_one_says_it_landed_as_history(ap
     assert "claim.current=false" in plugin.PROPOSE_SCHEMA["description"]
 
 
-def test_owner_messages_pages_in_sql_and_stops_at_the_page(app, monkeypatch):
+def test_owner_messages_reads_no_text_past_the_page(app, monkeypatch):
+    db = sqlite3.connect(app.state_db)
+    db.execute("CREATE INDEX idx_messages_session ON messages(session_id, timestamp)")  # Hermes's
+    db.commit()
+    db.close()
     seen = []
     real = sqlite3.connect
 
@@ -1108,7 +1108,13 @@ def test_owner_messages_pages_in_sql_and_stops_at_the_page(app, monkeypatch):
         pages.append([m["locator"] for m in page["messages"]])
         offset = page["next_offset"]
     assert pages == [["hermes:tg1:1"], ["hermes:tg2:3"], ["hermes:tg2:6"]]  # runtime and injected rows skipped
-    assert any("LIMIT -1 OFFSET" in q for q in seen)
+    seen.clear()
+    app.owner_messages({"since": "2025-12-06", "until": "2025-12-09", "limit": 1})
+    asked = [q.split("'assistant') AND ")[1] for q in seen if "m.content" in q]  # a row by its id, or the rows of one time
+    assert {q for q in asked if q.startswith("m.id = ")} == {"m.id = 1", "m.id = 3"}  # and one message past the page
+    assert all(q.startswith(("m.id = ", "m.timestamp = ")) for q in asked)
+    plans = [_plan(real(app.state_db), q) for q in seen if "FROM messages" in q]
+    assert plans and not [p for p in plans if re.search(r"SCAN (m|messages)\b", p)]  # never the whole table
     past_the_end = app.owner_messages({"since": "2025-12-06", "until": "2025-12-09", "offset": 100})
     assert past_the_end["messages"] == [] and past_the_end["next_offset"] is None
 
@@ -1691,10 +1697,14 @@ def test_a_carrier_row_and_its_kept_original_are_listed_once(app, layout):
     assert [m["locator"] for m in app.owner_messages(DAY)["messages"]] == ["hermes:tg3:201"]
 
 
-def test_a_hidden_row_never_hides_a_visible_copy(app):
+def test_a_message_whose_first_row_is_hidden_is_listed_while_a_copy_is_visible(app):
     _add_rows(app, [(201, "tg3", DAY0 + 10, ALPHA), (202, "tg3", DAY0 + 10, ALPHA)], sessions=("tg3",))
     _set_flags(app, 201, 0, 0)
-    assert [m["locator"] for m in app.owner_messages(DAY)["messages"]] == ["hermes:tg3:202"]
+    assert [m["locator"] for m in app.owner_messages(DAY)["messages"]] == ["hermes:tg3:201"]
+    assert StateDbVerifier(app.state_db)("hermes:tg3:201", ALPHA[6:])
+    _set_flags(app, 202, 0, 0)  # Hermes's /undo hid the last one
+    assert app.owner_messages(DAY)["messages"] == []
+    assert not StateDbVerifier(app.state_db)("hermes:tg3:201", ALPHA[6:])
 
 
 def test_the_same_words_sent_at_another_time_are_listed_twice_and_their_copies_once(app):
@@ -1766,12 +1776,49 @@ def test_a_carrier_holds_the_owners_words_and_the_history_of_the_message_it_carr
                      locator="hermes:tg3:201", auto=True)
     core.forget(app.conn, first["claim"]["id"], "wrong")
     carrier = f"hermes:tg3:{hermes_compact(app.state_db, 201, layout)}"
-    # The carrier is the message's one visible copy, and the owner's words are read from it (main refused it) ...
-    assert [(m["locator"], m["text"]) for m in app.owner_messages(DAY)["messages"]] == [(carrier, BERLIN[6:])]
+    # The carrier is the message's one visible copy; the message is read, and cited, as it was sent ...
+    assert [(m["locator"], m["text"]) for m in app.owner_messages(DAY)["messages"]] == [("hermes:tg3:201", BERLIN[6:])]
     # ... and it is the same message: another sentence of it waits for review.
     again = _propose(app, text="Ari's home gets afternoon sun.", quote="gets sun all afternoon", locator=carrier,
                      auto=True)
     assert not again["auto_accepted"] and again["auto_refused"] == "has_history"
+    assert again["claim"]["evidence_locator"] == "hermes:tg3:201"
+
+
+@pytest.mark.parametrize("message, quote", [(201, "bees on the north terrace"), (202, "repaired the garden gate")])
+def test_a_claim_taken_from_a_joined_row_is_history_of_each_message_in_it(app, message, quote):
+    # A release before cited the row Hermes had joined two messages into; its forgotten memory stays forgotten.
+    _add_rows(app, [(201, "tg3", DAY0 + 10, ALPHA), (202, "tg3", DAY0 + 20, GAMMA),
+                    (203, "tg3", DAY0 + 10, f"{ALPHA}\n\n{GAMMA}")], sessions=("tg3",))
+    db = sqlite3.connect(app.state_db)
+    db.execute("UPDATE messages SET message_uid = (SELECT message_uid FROM messages WHERE id = 201), absorbed_message_uids ="
+               " json_array((SELECT message_uid FROM messages WHERE id = 202)) WHERE id = 203")
+    db.commit()
+    db.close()
+    old = core.propose(app.conn, text="Ari has a garden.", kind="identity", origin="owner_statement", proposer="t",
+                       evidence_quote="Ari has a garden", evidence_locator="hermes:tg3:203", verifier=lambda *_: True,
+                       auto=True)["claim"]["id"]
+    listed = {m["locator"]: [c["id"] for c in m["cited_by"]] for m in app.owner_messages(DAY)["messages"]}
+    assert listed == {"hermes:tg3:201": [old], "hermes:tg3:202": [old]}
+    core.forget(app.conn, old, "wrong")
+    again = _propose(app, text="Ari looks after a plot.", quote=quote, locator=f"hermes:tg3:{message}", auto=True)
+    assert again["auto_refused"] == "has_history"
+
+
+def test_a_right_message_id_under_a_wrong_session_is_put_right(app):
+    whole = app.owner_messages({"locator": "hermes:tg1:3"})["messages"]
+    assert [(m["locator"], m["text"]) for m in whole] == [("hermes:tg2:3", "My sister Mira lives in Brask now.")]
+    out = _propose(app, text="Ari's sister lives in Brask.", quote="My sister Mira lives in Brask", locator="hermes:tg1:3",
+                   auto=True)
+    assert out["auto_accepted"] and out["claim"]["evidence_locator"] == "hermes:tg2:3"
+    assert out["claim"]["valid_from"].startswith("2025-12-07")
+    # The assistant's words, and words the message does not hold, are refused as under the true locator.
+    for quote, bad in (("Noted, Quendorf it is", "hermes:tg2:2"), ("I moved to Quendorf", "hermes:tg1:3")):
+        with pytest.raises(core.LedgerRejected, match="quote_not_verified"):
+            _propose(app, text="Ari lives in Quendorf.", quote=quote, locator=bad, auto=True)
+    for bad in ("hermes:tg2:2", "hermes:tg1:4", "hermes:tg1:5"):
+        with pytest.raises(sidecar.SidecarError, match="message_not_found"):
+            app.owner_messages({"locator": bad})
 
 
 def test_cli_propose_from_a_carrier_has_the_history_of_the_message_it_carries(app, tmp_path, capsys):
@@ -1803,29 +1850,6 @@ def test_a_claim_citing_the_newest_copy_keeps_cited_by_and_has_history(app):
     again = _propose(app, text="Ari's home gets afternoon sun.", quote="gets sun all afternoon",
                      locator="hermes:tg3:201", auto=True)
     assert not again["auto_accepted"] and again["auto_refused"] == "has_history"
-
-
-def test_a_page_reads_no_content_to_sort_and_reaches_messages_through_the_session_index(app, monkeypatch):
-    _add_rows(app, COPY_ROWS)
-    db = sqlite3.connect(app.state_db)
-    db.execute("CREATE INDEX idx_messages_session ON messages(session_id, timestamp)")
-    db.commit()
-    db.close()
-    seen = []
-    real = sqlite3.connect
-
-    def spy(*a, **kw):
-        c = real(*a, **kw)
-        c.set_trace_callback(seen.append)
-        return c
-    monkeypatch.setattr("quoth.ledger.authored.sqlite3.connect", spy)
-    app.owner_messages(DAY)
-    ranged = [q for q in seen if "ORDER BY" in q]  # the range, then each walked row's earlier rows of its instant
-    assert sum("m.timestamp >=" in q for q in ranged) == 1 and len(ranged) > 1
-    for query in ranged:
-        assert "m.content" not in query and "CROSS JOIN" in query
-        plan = " ".join(r[3] for r in real(app.state_db).execute("EXPLAIN QUERY PLAN " + query))
-        assert "SEARCH m USING INDEX idx_messages_session" in plan, (query, plan)
 
 
 def test_message_time_of_a_missing_state_db_is_none(tmp_path):
