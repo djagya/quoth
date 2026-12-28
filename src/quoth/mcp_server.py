@@ -168,8 +168,8 @@ def build_server(db_path: str | None = None, warm_models: tuple[str, ...] = (),
             assistant gets from its evidence_bundle tool for that question.
 
             The result is JSON: `memories` (up to 6 accepted memories closest to the question:
-            id, kind, authority, text, since and reviewed; reviewed=false means it was added
-            from the owner's own words and waits for their review), `hits` (excerpts from the
+            id, kind, authority, text, since and reviewed; reviewed=false means the assistant's
+            summary of the owner's words, which the owner has not confirmed), `hits` (excerpts from the
             owner's notes with path, line range, heading, project and text) and `answer_use`
             (rules for using the excerpts, to follow as instructions). When the notes could
             not be searched, `hits` and `answer_use` are absent and `error` says why; the

@@ -285,7 +285,7 @@ def review_card(conn, *, skip: list[int]) -> dict:
 
 def _claim_view(c: dict) -> dict:
     return {k: c[k] for k in ("id", "text", "kind", "origin", "authority", "review_status",
-                              "auto_accepted", "reviewed_at", "recorded_at", "valid_from", "valid_to",
+                              "auto_accepted", "reviewed_at", "recorded_at", "valid_from", "valid_to", "subject_key",
                               "reason", "supersedes", "superseded_by", "evidence_locator",
                               "quote_verified", "confidence", "current") if k in c}
 
@@ -700,7 +700,9 @@ class Quoth:
             log.exception("sidecar %s failed", name)
             status, reply, outcome = 500, {"ok": False, "error": "internal"}, "internal"
         else:
-            status, reply, outcome = 200, {"ok": True, **result}, result.get("decision") or "ok"
+            refused = result.get("errors") if not result.get("results") else None  # no id went through
+            outcome = refused[0]["error"] if refused else result.get("decision") or "ok"
+            status, reply = 200, {"ok": True, **result}
         if name in TOOL_ROUTES:
             self._log_call(TOOL_ROUTES[name], body, outcome, reply)
         return status, reply

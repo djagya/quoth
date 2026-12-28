@@ -15,7 +15,7 @@ install.
 - `system_prompt_block`: the compiled core memory plus short tool guidance;
 - `prefetch`: recall for each turn (accepted claims, vault evidence, the owner's earlier
   words), only in primary sessions on the platforms in `auto_recall_platforms`;
-- tools: `propose_claim`, `review_claims`, `evidence_bundle`, `episode_search`;
+- tools: `propose_claim`, `review_claims`, `evidence_bundle`, `episode_search`, `owner_messages`;
 - the `/quoth` chat command: read-only views of the core, the review queue, single claims
   and a recall dry run;
 - `/quoth review` (Hermes fork with `register_telegram_handler`): the review card, the

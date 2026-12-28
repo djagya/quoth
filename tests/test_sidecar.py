@@ -1250,9 +1250,12 @@ def test_each_memory_tool_call_writes_one_outcome_line(served, provider):
     lines += _log_lines(log, 1)
     _call(provider, "review_claims", action="summary")
     lines += _log_lines(log, 1)
+    refused = _call(provider, "review_claims", action="reject", ids=[99], approval_quote="ok, drop 2")
+    assert refused["errors"] and not refused["results"]  # answered 200, but nothing went through
+    lines += _log_lines(log, 1)
     assert [(r["tool"], r["action"], r["outcome"]) for r in lines] == [
         ("propose_claim", None, "add"), ("review_claims", "accept", "approval_quote_not_found"),
-        ("review_claims", "summary", "ok")]
+        ("review_claims", "summary", "ok"), ("review_claims", "reject", "not_found")]
     assert "sorrel" not in json.dumps(lines) and "tg1" not in json.dumps(lines)
 
 

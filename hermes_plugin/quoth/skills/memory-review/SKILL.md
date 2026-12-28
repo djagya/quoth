@@ -204,12 +204,13 @@ means item 12 of the round. Do not ask which is meant for a `#`.
 
 **Bringing a forgotten memory back** ("bring it back", "верни" after a forget).
 `undo` cannot revert a forget (`not_undoable`), so propose it again with
-`propose_claim`: its text and kind, `locator` = the forgotten memory's
-`evidence_locator` (in the forget result) and `quote` = their words there that
-state it (`owner_messages locator=…` shows the message; for a note pass
-`note_path`). It waits for review (`auto_refused: has_history`), and "bring it
-back" is not an approval: show the line, ask "ok?", and on that new reply
-`action=accept ids=[the new id]` with it as `approval_quote`.
+`propose_claim`: its `text`, `kind`, `valid_from` and `subject_key` as the forget
+result gives them (without the last two it gets a new date, and a later value no
+longer replaces it), `locator` = its `evidence_locator` and `quote` = their words
+there that state it (`owner_messages locator=…` shows the message; for a note
+pass `note_path`; a memory with no locator has neither). It waits for review, and
+"bring it back" is not an approval: show the line, ask "ok?", and on that new
+reply `action=accept ids=[the new id]` with it as `approval_quote`.
 
 ## 5. After the review
 

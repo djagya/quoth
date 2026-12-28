@@ -87,8 +87,8 @@ def summarize(records: list[dict]) -> dict:
             statuses[store][st] += 1
     # Probable misses: a search tool call in the same session after a turn, before the next turn.
     by_session: dict = defaultdict(list)
-    for r in records:
-        if r.get("session"):
+    for r in records:  # a search that failed gave no answer to miss and no notes to join
+        if r.get("session") and not (r.get("tool") in SEARCH_TOOLS and r.get("outcome", "ok") != "ok"):
             by_session[r["session"]].append(r)
     missed = Counter()
     for events in by_session.values():
@@ -165,8 +165,7 @@ def explicit_join(by_session: dict) -> dict:
             if rec.get("type") == "prefetch":
                 last = _turn_notes(rec)
                 continue
-            if rec.get("type") != "tool" or rec.get("tool") != "evidence_bundle" or last is None \
-                    or rec.get("outcome", "ok") != "ok":  # a failed call returned no notes to join
+            if rec.get("type") != "tool" or rec.get("tool") != "evidence_bundle" or last is None:
                 continue
             calls += 1
             seen = {n for n in (_note(x) for x in rec.get("results") or []) if n is not None}
