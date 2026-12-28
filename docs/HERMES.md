@@ -164,7 +164,7 @@ same subject at the same instant (compared by day) without `supersedes` (`same_s
 `subject_key` (a stable slot such as `home_city`), `supersedes` (claim id), `confidence`
 (0–1). Returns the reconcile `decision` (`add`, `noop_duplicate`, `replace_pending`,
 `supersede_proposed`), `auto_accepted`, the claim (with `valid_from`; `current` is false when it was added as history, dated earlier
-than the memory that holds now) and up
+than the memory that holds now, or when a `noop_duplicate` repeats a past value or an `expired` card that a newer one, still waiting, replaced) and up
 to 3 `closest` claims. Kinds: `identity`, `preference`,
 `consent`, `correction`, `environment`, `person`, `taste`, `project_state`, `episode`,
 `pointer`. A `text` or `quote` holding a credential is refused (`credential`). See [LEDGER.md](LEDGER.md).
