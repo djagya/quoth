@@ -605,13 +605,14 @@ def test_self_check_calls_each_served_tool_once_in_this_process(bge_db, tmp_path
     from quoth.control import memory
     monkeypatch.setattr(memory, "_UnixConnection", _ScriptedSidecar(_HEALTHY))
     model = Loaded()
+    before = set(threading.enumerate())
 
     assert mcp_server.self_check(db_path=str(bge_db), embedder=model) == {
         "in_process": True, "snapshot_id": sha(bge_db), "hits": 1, "tools": ["evidence_bundle"]}
     assert mcp_server.self_check(socket=SOCKET) == {"in_process": True, "tools": MEMORY_TOOLS}
     assert asked[0] == "core" and asked[1].startswith(mcp_server.PROBE_QUERY + " ") and len(asked) == 2
     assert model.calls == 1
-    assert not [t for t in threading.enumerate() if t.name == "quoth-snapshot-watch"]  # nothing left running
+    assert not [t for t in set(threading.enumerate()) - before if t.name == "quoth-snapshot-watch"]  # nothing left running
 
 
 def test_the_socket_self_check_embeds_on_every_run(served):  # noqa: F811  (the fixture)
