@@ -3,6 +3,19 @@
 Notable changes, newest first. Versions follow `version` in `pyproject.toml`; releases are
 the `v*` tags.
 
+## Unreleased
+
+### Fixed
+
+- **Hermes plugin: every open chat ends on the current core, with fewer prompt rebuilds.** A failed prompt refresh
+  followed by an undo no longer leaves a chat on the undone core. A sidecar outage no longer rebuilds every chat's
+  prompt: only chats built without the current core are refreshed, once, when the sidecar answers. The first core check
+  runs when Hermes loads the plugin, and a core change is one refresh however many copies of the plugin or Hermes
+  processes run. After the update, every chat rebuilds its prompt once.
+- **A gateway started before quoth's sidecar was ever run has the memory tools** (they answer `sidecar_unavailable`
+  until it is up); no restart is needed. The provider no longer reports itself unavailable while the socket's
+  folder is missing.
+
 ## 0.22.0 — an "ok" approves what was shown; dates are computed; five-view memory page; read-only MCP memory tools
 
 0.21.0 was not published. This release has everything under 0.21.0 below too; where the two differ, 0.22.0 holds.

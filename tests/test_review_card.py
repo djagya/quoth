@@ -282,7 +282,7 @@ def test_a_tap_that_drops_a_core_line_asks_hermes_for_one_refresh(app, wired, lo
     monkeypatch.setenv("HERMES_HOME", str(home))
     app.core_dir = tmp_path / "core"  # the sidecar publishes the core after a review, as it does when served
     calls = []
-    monkeypatch.setattr(plugin, "_request_prompt_refresh", lambda h: calls.append(h) or 0)
+    monkeypatch.setattr(plugin, "_request_prompt_refresh", lambda h, chat: calls.append(h) or 0)
     monkeypatch.setattr(plugin, "spawn_context_thread", lambda target, *, name: SimpleNamespace(start=target))
     _memory(app, "Lives in Quendorf.", "2026-03-01")
     _memory(app, "Plays the cello.", "2026-11-02", kind="taste")

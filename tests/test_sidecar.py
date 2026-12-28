@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import fcntl
 import hashlib
 import importlib.util
 import json
@@ -131,6 +132,8 @@ def _load_plugin(monkeypatch, plugin_dir: Path):
     spec.loader.exec_module(module)
     module.watch_core_loop = module._watch_core  # for the test of the loop itself
     monkeypatch.setattr(module, "_watch_core", lambda *args: None)  # the background check runs nothing here
+    module.run_hermes_refresh = module._request_prompt_refresh  # for the test of the command itself
+    monkeypatch.setattr(module, "_request_prompt_refresh", lambda home, chat=None: 0)  # no test starts a Hermes
     monkeypatch.setattr(module._client, "NOTES", [])  # the client module outlives the package in sys.modules
     return module
 
@@ -921,6 +924,8 @@ def test_module_docstring_states_the_trust_boundary():
 class _FakeClient:
     """A sidecar client stand-in: /v1/core answers or raises, /v1/prefetch returns `reply`."""
 
+    socket_path = "fake.sock"
+
     def __init__(self, unavailable, core="", reply=None):
         self.unavailable, self.core, self.reply = unavailable, core, reply or {}
         self.down = True
@@ -948,8 +953,8 @@ def _refreshes(monkeypatch, plugin, status=0):
     """Hermes's prompt refresh, stubbed: the requests made, each answered with exit `status`; threads run inline."""
     calls = []
 
-    def request(home):
-        calls.append(home)
+    def request(home, chat=None):
+        calls.append(chat or home)
         return status
 
     monkeypatch.setattr(plugin, "_request_prompt_refresh", request)
@@ -960,6 +965,57 @@ def _refreshes(monkeypatch, plugin, status=0):
 
 def _digest(text):
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _asked(home):
+    return json.loads((home / "quoth-core.sha256").read_text())
+
+
+class _Hermes:
+    """Hermes's side of a refresh, in memory. A chat replays its stored prompt every turn until a request newer
+    than that prompt; an agent is built per turn, and on an ordinary turn it calls system_prompt_block too and
+    drops the result (reconstruct_static_prefix, seen in hermes-agent b17a4b08bf)."""
+
+    def __init__(self, monkeypatch, home):
+        self.monkeypatch, self.home, self.now = monkeypatch, home, 1_000_000.0
+        self.status, self.during = 0, None  # a request's exit status; what happens while the next one runs
+        self.asked, self.wanted, self.chats = [], {}, {}
+        self.sidecar = _FakeClient(None, core="v1")
+        self.sidecar.down = False
+
+    def gateway(self):
+        """The plugin as one more copy: a gateway restart, a second load, another Hermes process."""
+        plugin = _load_plugin(self.monkeypatch, REPO / "hermes_plugin" / "quoth")
+        self.sidecar.unavailable = plugin.SidecarUnavailable
+        plugin._request_prompt_refresh = self._request
+        plugin.spawn_context_thread = lambda target, *, name: types.SimpleNamespace(start=target)
+        plugin.time = types.SimpleNamespace(time=lambda: self.now)
+        return plugin
+
+    def _request(self, home, chat=None):
+        assert home == str(self.home)
+        self.asked.append(chat)
+        during, self.during = self.during, None
+        if during:
+            during()
+        if self.status == 0:
+            self.wanted[chat] = len(self.asked)
+        return self.status
+
+    def look(self, *plugins):
+        for plugin in plugins:
+            plugin.check_core(self.sidecar, str(self.home))
+
+    def turn(self, plugin, chat):
+        """One turn of `chat`: the core its prompt holds, "" for none."""
+        p = plugin.QuothMemoryProvider()
+        p.initialize(chat, hermes_home=str(self.home), platform="telegram", agent_context="primary")
+        p._client = self.sidecar
+        wanted = max(self.wanted.get(None, 0), self.wanted.get(chat, 0))
+        built = p.system_prompt_block()
+        if chat not in self.chats or self.chats[chat][1] < wanted:
+            self.chats[chat] = (built[:-len(plugin.GUIDE)].strip(), wanted)
+        return self.chats[chat][0]
 
 
 def test_plugin_fetches_the_core_at_each_prompt_build(monkeypatch, tmp_path):
@@ -986,7 +1042,7 @@ def test_a_tool_reply_that_changed_the_core_asks_hermes_to_refresh_once(monkeypa
     for _ in range(5):
         p.handle_tool_call("review_claims", {"action": "forget", "id": 3})
     assert calls == [str(tmp_path)] * 2  # v1 once, then v2
-    assert (tmp_path / plugin.CORE_SEEN_FILE).read_text().strip() == _digest("v2")
+    assert _asked(tmp_path) == {"core": _digest("v2"), "done": True, "chats": {}, "asking": 0}
     p.handle_tool_call("evidence_bundle", {"query": "Alex"})  # searches never change the core
     assert len(calls) == 2
 
@@ -1006,27 +1062,29 @@ def test_an_outside_core_change_is_noticed_by_the_background_check_without_a_tur
     plugin.check_core(fake, str(tmp_path))
     assert len(calls) == 2
     looks = []
-    plugin.check_core = lambda client, home: looks.append(home)  # the loop looks, waits a minute, looks again
+    monkeypatch.setenv("QUOTH_SOCKET", "s.sock")
+    plugin.check_core = lambda client, home: looks.append((client.socket_path, home))
 
-    def wait(seconds):
+    def wait(seconds):  # the loop looks, waits a minute, looks again
         looks.append(seconds)
         if len(looks) > 3:
             raise KeyboardInterrupt  # ends the loop, which has no other end
 
     with pytest.raises(KeyboardInterrupt):
-        plugin.watch_core_loop(fake, "home", wait)
-    assert looks == ["home", plugin.CORE_CHECK_SECONDS, "home", plugin.CORE_CHECK_SECONDS]
+        plugin.watch_core_loop("home", wait)
+    assert looks == [("s.sock", "home"), plugin.CORE_CHECK_SECONDS] * 2
 
 
-def test_the_background_check_starts_once_per_process(monkeypatch, tmp_path):
+def test_loading_the_plugin_starts_the_background_check_once_per_hermes_home(monkeypatch, tmp_path):
+    """At load, before any chat: a core that changed while the gateway was down is asked for at once."""
     plugin = _load_plugin(monkeypatch, REPO / "hermes_plugin" / "quoth")
-    started = []
-    monkeypatch.setattr(plugin, "_watch_core", lambda client, home: started.append((client.socket_path, home)))
-    p = plugin.QuothMemoryProvider(socket_path=str(tmp_path / "quoth.sock"))
-    p.initialize("s1", hermes_home=str(tmp_path), platform="telegram", agent_context="primary")
-    p.initialize("s2", hermes_home=str(tmp_path), platform="telegram", agent_context="primary")
-    plugin._watcher.join(5)
-    assert started == [(str(tmp_path / "quoth.sock"), str(tmp_path))]
+    started = queue.Queue()
+    monkeypatch.setattr(plugin, "_watch_core", started.put)
+    ctx = types.SimpleNamespace(register_memory_provider=lambda provider: None)
+    for home in ("a", "a", "b"):  # Hermes registers the provider again for every agent it builds
+        monkeypatch.setattr(plugin, "_hermes_home", lambda home=home: home)
+        plugin.register(ctx)
+    assert sorted([started.get(timeout=5), started.get(timeout=5)]) == ["a", "b"] and started.empty()
 
 
 def test_a_hermes_without_the_refresh_command_is_asked_once_and_reported(monkeypatch, tmp_path, caplog):
@@ -1051,7 +1109,7 @@ def test_a_change_during_a_running_refresh_gets_one_follow_up_at_once(monkeypatc
     inner = plugin._request_prompt_refresh
     running = []
 
-    def request(home):
+    def request(home, chat):
         running.append(1)
         if len(running) == 1:
             plugin.note_core(home, _digest("v2"))  # a second change while the first request runs
@@ -1061,52 +1119,208 @@ def test_a_change_during_a_running_refresh_gets_one_follow_up_at_once(monkeypatc
     monkeypatch.setattr(plugin, "_request_prompt_refresh", request)
     plugin.note_core(str(tmp_path), _digest("v1"))  # no background check runs here
     assert len(calls) == 2  # v1, then v2 straight after it: one subprocess at a time
-    assert (tmp_path / plugin.CORE_SEEN_FILE).read_text().strip() == _digest("v2")
     plugin.note_core(str(tmp_path), _digest("v2"))
     assert len(calls) == 2  # recorded: nothing more to ask
 
 
-def test_a_refresh_finishing_after_a_core_less_prompt_does_not_record_the_core(monkeypatch, tmp_path):
-    plugin, p = _plugin_provider(monkeypatch, tmp_path)
-    seen = tmp_path / plugin.CORE_SEEN_FILE
-    p._client = _FakeClient(plugin.SidecarUnavailable)  # down, and never answered: no core to fall back on
-    _refreshes(monkeypatch, plugin)
-    monkeypatch.setattr(plugin, "_request_prompt_refresh", lambda home: p.system_prompt_block() and 0)  # built mid-refresh
-    plugin.note_core(str(tmp_path), _digest("v1"))
-    assert not seen.exists()  # that prompt has no core: the next look asks again
-    monkeypatch.setattr(plugin, "_request_prompt_refresh", lambda home: 0)
-    plugin.note_core(str(tmp_path), _digest("v1"))
-    assert seen.read_text().strip() == _digest("v1")
+def test_a_failed_refresh_then_an_undo_leaves_no_chat_on_the_undone_core(monkeypatch, tmp_path):
+    hermes = _Hermes(monkeypatch, tmp_path)
+    gateway = hermes.gateway()
+    hermes.look(gateway)
+    assert hermes.turn(gateway, "a") == "v1"
+    hermes.sidecar.core, hermes.status = "v2", 1
+    hermes.look(gateway)  # Hermes fails
+    assert hermes.turn(gateway, "b") == "v2"  # a new chat
+    hermes.sidecar.core, hermes.status = "v1", 0  # undone
+    hermes.look(gateway)
+    assert [hermes.turn(gateway, c) for c in "ab"] == ["v1", "v1"]
 
 
-def test_a_core_less_prompt_between_the_check_and_the_write_is_not_recorded_over(monkeypatch, tmp_path):
-    """The prompt thread can bump the counter and remove the file after the refresh checked the counter
-    but before it wrote: the write is then undone, so the next look asks again."""
-    plugin, _ = _plugin_provider(monkeypatch, tmp_path)
-    seen = tmp_path / plugin.CORE_SEEN_FILE
-    _refreshes(monkeypatch, plugin)
-    write = Path.write_text
+def test_a_chat_built_on_a_core_no_check_saw_gets_the_current_one(monkeypatch, tmp_path):
+    """A change and its undo on the CLI, both between two checks, with a chat built in the middle."""
+    hermes = _Hermes(monkeypatch, tmp_path)
+    gateway = hermes.gateway()
+    hermes.look(gateway)
+    hermes.sidecar.core = "v2"
+    assert hermes.turn(gateway, "a") == "v2"
+    hermes.sidecar.core = "v1"
+    hermes.look(gateway)
+    assert hermes.turn(gateway, "a") == "v1"
 
-    def write_then_prompt(self, *args, **kwargs):
-        out = write(self, *args, **kwargs)
-        if self == seen:
-            plugin._coreless += 1  # a core-less chat prompt, landing right after the check
-        return out
 
-    monkeypatch.setattr(Path, "write_text", write_then_prompt)
-    plugin.note_core(str(tmp_path), _digest("v1"))
-    assert not seen.exists()
+def test_a_change_and_its_undo_during_a_refresh_end_on_the_current_core(monkeypatch, tmp_path):
+    hermes = _Hermes(monkeypatch, tmp_path)
+    gateway = hermes.gateway()
+    hermes.look(gateway)
+
+    def undone_and_back():
+        hermes.sidecar.core = "v1"
+        assert hermes.turn(gateway, "a") == "v1"
+        hermes.sidecar.core = "v2"
+        hermes.look(gateway)
+
+    hermes.sidecar.core, hermes.during = "v2", undone_and_back
+    hermes.look(gateway)
+    assert hermes.asked == [None] * 3 and hermes.turn(gateway, "a") == "v2"
+
+
+def test_ordinary_turns_during_an_outage_refresh_no_chat(monkeypatch, tmp_path):
+    hermes = _Hermes(monkeypatch, tmp_path)
+    gateway = hermes.gateway()
+    hermes.look(gateway)
+    assert [hermes.turn(gateway, c) for c in "ab"] == ["v1", "v1"]
+    hermes.sidecar.down = True
+    hermes.turn(gateway, "a")
+    hermes.look(gateway)
+    hermes.sidecar.down = False
+    hermes.look(gateway)
+    hermes.turn(gateway, "a")
+    assert hermes.asked == [None]  # the first look's, before the outage
+
+
+def test_only_the_chats_built_without_a_core_get_it_once_when_the_sidecar_is_back(monkeypatch, tmp_path):
+    hermes = _Hermes(monkeypatch, tmp_path)
+    gateway = hermes.gateway()
+    hermes.look(gateway)
+    assert hermes.turn(gateway, "a") == "v1"
+    hermes.sidecar.down = True
+    gateway = hermes.gateway()  # restarted: no core to fall back on
+    assert [hermes.turn(gateway, c) for c in "bc"] == ["", ""]
+    gateway = hermes.gateway()  # and again: the record is not in memory only
+    hermes.look(gateway)
+    assert hermes.asked == [None]
+    hermes.sidecar.down = False
+    for _ in range(2):
+        hermes.look(gateway)
+        assert [hermes.turn(gateway, c) for c in "abc"] == ["v1", "v1", "v1"]
+    assert hermes.asked == [None, "b", "c"]
+
+
+def test_a_chat_built_without_a_core_while_a_refresh_runs_gets_it_too(monkeypatch, tmp_path):
+    hermes = _Hermes(monkeypatch, tmp_path)
+    gateway, restarted = hermes.gateway(), hermes.gateway()
+
+    def outage():  # the second process has no core to fall back on
+        hermes.sidecar.down = True
+        hermes.chats["a"] = (hermes.turn(restarted, "a"), 1)  # built after Hermes took the request
+        hermes.sidecar.down = False
+
+    hermes.during = outage
+    hermes.look(gateway)
+    assert hermes.turn(gateway, "a") == ""
+    hermes.look(gateway)
+    assert hermes.turn(gateway, "a") == "v1" and hermes.asked == [None, "a"]
+
+
+def test_a_chat_built_without_a_core_is_not_taken_for_current_after_a_later_outage_turn(monkeypatch, tmp_path):
+    """Its second turn runs in a process that knows the last core, which its stored prompt does not hold."""
+    hermes = _Hermes(monkeypatch, tmp_path)
+    old, new = hermes.gateway(), hermes.gateway()
+    hermes.look(old)
+    hermes.sidecar.down = True
+    assert [hermes.turn(new, "a"), hermes.turn(old, "a")] == ["", ""]
+    hermes.sidecar.down = False
+    hermes.look(old)
+    assert hermes.turn(old, "a") == "v1"
+
+
+def test_a_failed_refresh_of_one_chat_is_retried_and_a_deleted_chat_is_not(monkeypatch, tmp_path):
+    hermes = _Hermes(monkeypatch, tmp_path)
+    gateway = hermes.gateway()
+    hermes.look(gateway)
+    gateway._last_core.clear()
+    hermes.sidecar.down = True
+    hermes.turn(gateway, "a")
+    hermes.sidecar.down, hermes.status = False, 1
+    hermes.look(gateway)
+    hermes.status = 0
+    hermes.look(gateway)
+    hermes.look(gateway)
+    assert hermes.asked == [None, "a", "a"] and hermes.turn(gateway, "a") == "v1"
+    for out, status in ((b"No session matches 'a'.\n", 0), (b"Could not open your session history database.", 1)):
+        monkeypatch.setattr(gateway, "subprocess", types.SimpleNamespace(
+            SubprocessError=OSError, run=lambda *a, out=out, **kw: types.SimpleNamespace(returncode=1, stdout=out)))
+        assert gateway.run_hermes_refresh(str(tmp_path), "a") == status
+
+
+def test_one_core_change_is_one_refresh_when_hermes_loads_the_plugin_twice(monkeypatch, tmp_path):
+    hermes = _Hermes(monkeypatch, tmp_path)
+    copies = hermes.gateway(), hermes.gateway()
+    hermes.look(*copies)
+    assert hermes.asked == [None]
+    hermes.sidecar.core = "v2"
+    hermes.during = lambda: hermes.look(*copies)  # both look again while the request runs
+    hermes.look(*copies)
+    assert hermes.asked == [None, None]
+    hermes.sidecar.core, hermes.status = "v3", 1  # a failure is not taken for the other copy's success
+    hermes.look(copies[0])
+    hermes.status = 0
+    hermes.look(*copies)
+    assert hermes.asked == [None] * 4
+
+
+def test_a_refresh_cut_off_by_a_restart_is_asked_again(monkeypatch, tmp_path):
+    hermes = _Hermes(monkeypatch, tmp_path)
+    gateway = hermes.gateway()
+    hermes.look(gateway)
+    assert hermes.turn(gateway, "a") == "v1"
+    hermes.sidecar.core = "v2"
+    monkeypatch.setattr(gateway, "_refresh", lambda home, ask: None)  # the process dies before it asks
+    hermes.look(gateway)
+    gateway = hermes.gateway()
+    hermes.look(gateway)
+    assert hermes.asked == [None]  # it may still run: the old gateway's request has a time limit
+    hermes.now += gateway.ASK_SECONDS
+    hermes.look(gateway)
+    assert hermes.asked == [None, None] and hermes.turn(gateway, "a") == "v2"
+
+
+def test_the_refresh_record_is_locked_while_it_changes_and_free_while_hermes_runs(monkeypatch, tmp_path):
+    """Two threads or processes cannot both read, then both write: the second would undo the first."""
+    hermes = _Hermes(monkeypatch, tmp_path)
+    gateway = hermes.gateway()
+
+    def lock():
+        with open(tmp_path / gateway.CORE_SEEN_FILE) as other:
+            fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    hermes.during = lock
+    hermes.look(gateway)
+    assert hermes.asked == [None]
+    with gateway._asked(str(tmp_path)), pytest.raises(BlockingIOError):
+        lock()
+
+
+@pytest.mark.parametrize("text", ["", "{", "12", "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\n"])
+def test_an_unreadable_refresh_record_asks_once_more(monkeypatch, tmp_path, text):
+    hermes = _Hermes(monkeypatch, tmp_path)  # new, cut off, not a record, an older plugin's
+    (tmp_path / "quoth-core.sha256").write_text(text)
+    gateway = hermes.gateway()
+    hermes.look(gateway, gateway)
+    assert hermes.asked == [None]
+
+
+def test_a_hermes_home_that_cannot_be_written_asks_nothing(monkeypatch, tmp_path, caplog):
+    """Without a record every look would ask again, and each request costs every chat its prompt cache."""
+    hermes = _Hermes(monkeypatch, tmp_path / "gone")
+    gateway = hermes.gateway()
+    hermes.look(gateway)
+    hermes.sidecar.down = True
+    assert hermes.turn(gateway, "a") == "v1" and hermes.asked == []
+    assert "cannot record the core" in caplog.text
 
 
 def test_the_refresh_names_its_profile(monkeypatch, tmp_path):
     plugin, _ = _plugin_provider(monkeypatch, tmp_path)
     commands = []
     monkeypatch.setattr(plugin.subprocess, "run",
-                        lambda command, **kw: commands.append(command) or types.SimpleNamespace(returncode=0))
+                        lambda command, **kw: commands.append(command) or types.SimpleNamespace(returncode=0, stdout=b"{}"))
     for home in (tmp_path, tmp_path / "profiles" / "coder"):
-        plugin._request_prompt_refresh(str(home))
+        plugin.run_hermes_refresh(str(home), None)
     assert [c[c.index("--profile") + 1] for c in commands] == ["default", "coder"]
     assert all(c[-3:] == ["sessions", "refresh-prompts", "--json"] for c in commands)
+    plugin.run_hermes_refresh(str(tmp_path), "s1")
+    assert commands[-1][-4:] == ["sessions", "refresh-prompts", "--json", "--session=s1"]
 
 
 def test_a_failed_fetch_keeps_the_last_core_and_an_empty_one_replaces_it(monkeypatch, tmp_path):
@@ -1124,47 +1338,41 @@ def test_a_failed_fetch_keeps_the_last_core_and_an_empty_one_replaces_it(monkeyp
     assert p.system_prompt_block() == plugin.GUIDE
 
 
-def test_a_rebuild_while_the_sidecar_is_down_asks_again_once_it_answers(monkeypatch, tmp_path):
+def test_a_rebuild_on_the_last_core_while_the_sidecar_is_down_asks_again_once_it_answers(monkeypatch, tmp_path):
     """A forget published v2 and Hermes took the refresh; the chat rebuilt while the sidecar was down
     and kept v1 (with the forgotten line). The next look with the sidecar back must ask once more."""
-    plugin, p = _plugin_provider(monkeypatch, tmp_path)
-    p._home, p._context = str(tmp_path), "primary"
-    seen = tmp_path / plugin.CORE_SEEN_FILE
-    fake = p._client = _FakeClient(plugin.SidecarUnavailable, core="v1 lines")
-    fake.down = False
-    p.system_prompt_block()
-    calls = _refreshes(monkeypatch, plugin)
-    plugin.note_core(str(tmp_path), _digest("v2"))
-    assert len(calls) == 1 and seen.read_text().strip() == _digest("v2")
-    fake.down = True
-    assert p.system_prompt_block().startswith("v1 lines")  # the last core, kept
-    assert not seen.exists()  # so the next look asks again
-    plugin.note_core(str(tmp_path), _digest("v2"))
-    assert len(calls) == 2
+    hermes = _Hermes(monkeypatch, tmp_path)
+    gateway = hermes.gateway()
+    hermes.look(gateway)
+    hermes.turn(gateway, "a")
+    gateway.note_core(str(tmp_path), _digest("v2"))  # the forget's reply
+    hermes.sidecar.down = True
+    assert hermes.turn(gateway, "a") == "v1"  # the last core, kept
+    hermes.sidecar.down, hermes.sidecar.core = False, "v2"
+    hermes.look(gateway)
+    assert hermes.asked == [None, None, "a"] and hermes.turn(gateway, "a") == "v2"
 
 
-def test_a_failed_refresh_is_not_recorded_and_is_retried_by_the_next_look(monkeypatch, tmp_path):
+def test_a_failed_refresh_is_retried_by_the_next_look(monkeypatch, tmp_path):
     plugin, _ = _plugin_provider(monkeypatch, tmp_path)
-    seen = tmp_path / plugin.CORE_SEEN_FILE
     for status in (1, None):  # Hermes failed; the process did not run
         calls = _refreshes(monkeypatch, plugin, status=status)
         plugin.note_core(str(tmp_path), _digest("v1"))
-        assert len(calls) == 1 and not seen.exists()
+        assert len(calls) == 1
     calls = _refreshes(monkeypatch, plugin)
     plugin.note_core(str(tmp_path), _digest("v1"))
-    assert len(calls) == 1 and seen.exists()
+    plugin.note_core(str(tmp_path), _digest("v1"))
+    assert len(calls) == 1
     assert plugin._client.NOTES == []  # a failure is not "unsupported"
 
 
-def test_only_a_chats_own_core_less_prompt_forgets_the_last_request(monkeypatch, tmp_path):
+def test_only_a_chats_own_core_less_prompt_is_recorded(monkeypatch, tmp_path):
     plugin, p = _plugin_provider(monkeypatch, tmp_path)
-    seen = tmp_path / plugin.CORE_SEEN_FILE
     p._client = _FakeClient(plugin.SidecarUnavailable)  # down
-    seen.write_text("x\n")
     p._context = "cron"
-    assert p.system_prompt_block() == plugin.GUIDE and seen.exists()  # a cron prompt is never kept
+    assert p.system_prompt_block() == plugin.GUIDE and not (tmp_path / plugin.CORE_SEEN_FILE).exists()
     p._context = "primary"
-    assert p.system_prompt_block() == plugin.GUIDE and not seen.exists()
+    assert p.system_prompt_block() == plugin.GUIDE and _asked(tmp_path)["chats"] == {"s1": ""}
 
 
 def test_the_sidecar_reports_the_version_of_the_plugin_that_calls_it(served, provider):
@@ -1241,10 +1449,22 @@ def test_the_sidecar_reports_a_plugin_that_cannot_refresh_prompts(served, provid
     assert app.health()["plugin_refresh"] == "unsupported" and app.health()["plugin_version"] == quoth.__version__
 
 
-def test_plugin_is_available_once_configured_before_the_sidecar_listens(monkeypatch, tmp_path):
-    plugin = _load_plugin(monkeypatch, REPO / "hermes_plugin" / "quoth")
-    assert plugin.QuothMemoryProvider(socket_path=str(tmp_path / "quoth.sock")).is_available()
-    assert not plugin.QuothMemoryProvider(socket_path=str(tmp_path / "none" / "quoth.sock")).is_available()
+def test_a_chat_started_before_quoth_ever_ran_has_the_tools_and_gets_the_core_later(monkeypatch, tmp_path):
+    """Hermes asks is_available once per agent, and keeps the agent for the chat's next turns."""
+    monkeypatch.setenv("QUOTH_SOCKET", str(tmp_path / "none" / "quoth.sock"))  # no sidecar, no folder
+    hermes = _Hermes(monkeypatch, tmp_path)
+    gateway = hermes.gateway()
+    p = gateway.QuothMemoryProvider()
+    assert p.is_available() and len(p.get_tool_schemas()) == 5
+    p.initialize("a", hermes_home=str(tmp_path), platform="telegram", agent_context="primary")
+    assert _call(p, "evidence_bundle", query="Alex") == {"ok": False, "error": "sidecar_unavailable"}
+    hermes.sidecar.down = True
+    assert hermes.turn(gateway, "a") == ""
+    hermes.sidecar.down = False
+    hermes.look(gateway)
+    assert hermes.turn(gateway, "a") == "v1"
+    p._client = hermes.sidecar
+    assert _call(p, "evidence_bundle", query="Alex")["ok"]
 
 
 def test_review_claims_offers_only_the_actions_of_its_context(monkeypatch):
