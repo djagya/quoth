@@ -15,10 +15,11 @@ from quoth import recall_defaults as D
 from quoth import relevance, sidecar
 from quoth.claim_index import ClaimIndex
 from quoth.ledger import core
+from quoth.ledger.compile import HEADER as CORE_HEADER
 from quoth.relevance import Gate
 from quoth.serving_cache import QueryEmbedder
 
-from test_sidecar import state_db  # noqa: F401  (fixture)
+from test_sidecar import REPO, _load_plugin, state_db  # noqa: F401  (fixture)
 
 
 # ------------------------------------------------------------------ one query vector per turn
@@ -518,3 +519,11 @@ def test_the_assistant_lane_floor_has_a_sidecar_flag(monkeypatch):
     with pytest.raises(SystemExit):
         sidecar.main(["--ledger", ":memory:", "--state-db", ""])
     assert seen["episode_min_score"] == D.ASSISTANT_MIN_SCORE and seen["gate"] == relevance.default_gate()
+
+
+def test_recall_guide_and_core_say_the_same_of_an_unreviewed_memory(monkeypatch):
+    plugin = _load_plugin(monkeypatch, REPO / "hermes_plugin" / "quoth")
+    said = "your summary of the owner's words (the quote was checked, the wording was not)"
+    for text in (sidecar.CLAIMS_HEADER, sidecar.CLAIMS_HEADER_PAST, CORE_HEADER, plugin.GUIDE):
+        flat = " ".join(text.split())
+        assert said in flat and "your inference, reviewed by the owner" in flat

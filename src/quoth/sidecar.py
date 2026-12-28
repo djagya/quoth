@@ -1815,10 +1815,9 @@ def links_fragment(hit: dict) -> str:
 
 
 # Whose words a line is: unmarked = the owner reviewed it; [unreviewed] = the assistant's summary
-# of the owner's words (the quote was checked, the wording was not); [inferred] = the assistant's
-# inference, reviewed.
-_CLAIMS_KEY = ("Accepted memory (current; unmarked = reviewed by the owner; [unreviewed] = your summary of"
-               " the owner's words, not reviewed yet; [inferred] = your reviewed inference")
+# of the owner's words; [inferred] = the assistant's inference, reviewed.
+_CLAIMS_KEY = ("Accepted memory (current; unmarked = reviewed by the owner; [unreviewed] = "
+               f"{core_compile.UNREVIEWED_MEANS}; [inferred] = your inference, reviewed by the owner")
 CLAIMS_HEADER = _CLAIMS_KEY + "):"
 CLAIMS_HEADER_PAST = _CLAIMS_KEY + ("; an indented \"previously\" line is a past value that a newer claim"
                                     " replaced, not a current fact; its dates are when it held):")
