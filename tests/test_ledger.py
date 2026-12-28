@@ -355,6 +355,9 @@ _SENT_ROWS = {
     "a picture without a word joined to it": [
         ("A", "user", "a", 20, f"[Ari] {_A}", 0, None), ("A", "user", "a", 20, f"[Ari] {_A}", 1, '["p"]'),
         ("A", "user", "b", 21, _REPLIED, 1, None)],
+    "a picture without a word joined to its copy by /branch": [
+        ("A", "user", "a", 20, f"[Ari] {_A}", 1, None), ("B", "user", "new", 20, f"[Ari] {_A}", 1, '["p"]'),
+        ("A", "user", "b", 21, _REPLIED, 1, None)],
     "joined, in the chat a compaction split off": [
         ("A", "user", "a", 20, f"[Ari] {_A}", 1, None), ("A", "user", "b", 21, _REPLIED, 1, None),
         ("B", "user", "a", 20, f"{_SUMMARY}\n\n{_JOINED}", 1, '["b"]')],
@@ -483,6 +486,11 @@ _FIRST_STORED_JOINED = {
     "both reinserted as one (/retry)": ([("A", "user", "a", 20, _JOINED, 1, '["b"]')], {}),
     "that with a file, copied by /branch, then /retry in the first chat again": (
         [("B", "user", "new", 20, _WITH_A_FILE, 1, None), ("A", "user", "a", 20, _WITH_A_FILE, 1, '["b"]')], {}),
+    "the same, with a third message joined to the first chat's row since": (
+        [("B", "user", "new", 20, _WITH_A_FILE, 1, None), ("A", "user", "a", 20, f"{_WITH_A_FILE}\n\n[Ari] {_B}", 1, '["b", "c"]')], {}),
+    **{f"{kind} behind it, copied by /branch, the first chat deleted": ([("B", "user", "new", 20, f"[Ari] {_A}\n\n{begins}{_THEIRS}", 1, None)], {})
+       for kind, begins in (("a report", "[Cron delivery: news]\n"), ("a goal's step", "[Continuing toward your standing goal]\nGoal: "),
+                            ("a file", "[The user sent a document: 'a.pdf'. It is saved at: /tmp/a.pdf. "))},
     "the neighbour written onto it in place": (
         [("A", "user", "a", 20, _JOINED, 1, '["b"]'), ("A", "user", "b", 21, f"[Ari] {_B}", 0, None)], {_B: "hermes:A:12"}),
     "a neighbour that was never a row": (

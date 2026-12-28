@@ -1507,14 +1507,18 @@ def test_undo_reaches_the_ok_past_what_hermes_sent_by_itself(state_db, between, 
     assert (decided in previous_authored(state_db, say(state_db, "undo"))) == undoes
 
 
+def goes_on_after_a_restart(state_db, locator, words):
+    note = say(state_db, "[System note: The previous turn was interrupted by a gateway restart.]\n\nThe interrupted request was:\n"
+                         f"<interrupted_request>\n{words}\n</interrupted_request>")
+    with sqlite3.connect(state_db) as db:
+        db.execute("UPDATE messages SET platform_message_id = '5', timestamp = (SELECT timestamp FROM messages WHERE id = ?)"
+                   " WHERE id IN (?, ?)", (locator.rsplit(":", 1)[1], locator.rsplit(":", 1)[1], note.rsplit(":", 1)[1]))
+
+
 def test_undo_reaches_the_ok_whose_turn_a_restart_cut(state_db):
     """Hermes goes on with a note, under the id and the time of the owner's message: it is that message again."""
     decided = say(state_db, "ok, drop 1")
-    note = say(state_db, "[System note: The previous turn was interrupted by a gateway restart.]\n\nThe interrupted request was:\n"
-                         "<interrupted_request>\nok, drop 1\n</interrupted_request>")
-    with sqlite3.connect(state_db) as db:
-        db.execute("UPDATE messages SET platform_message_id = '5', timestamp = 1760000000 WHERE id IN (?, ?)",
-                   (decided.rsplit(":", 1)[1], note.rsplit(":", 1)[1]))
+    goes_on_after_a_restart(state_db, decided, "ok, drop 1")
     assert _turn_message(state_db, "tg1") == (decided, "ok, drop 1")
     assistant_replies(state_db)
     assert previous_authored(state_db, say(state_db, "undo")) == [decided]
@@ -1577,9 +1581,13 @@ def test_undo_passes_over_a_message_the_owner_took_back_unless_it_decided(provid
     db.execute("UPDATE messages SET active = 0 WHERE id >= ?", (hidden,))  # Hermes's /undo hides the exchange
     db.commit()
     db.close()
-    say(state_db, "undo")
+    asked = say(state_db, "undo")
     out = _call(provider, "review_claims", action="undo", approval_quote="undo")
     assert [r["id"] for r in out["results"]] == [ids[taken_back == "ok, drop 2"]]
+    # One "undo" undoes once: not when it is called again, nor when Hermes goes on after a restart under the message's id.
+    assert _call(provider, "review_claims", action="undo", approval_quote="undo")["error"] == "nothing_to_undo"
+    goes_on_after_a_restart(state_db, asked, "undo")
+    assert _call(provider, "review_claims", action="undo", approval_quote="undo")["error"] == "nothing_to_undo"
 
 
 def test_a_photo_with_a_caption_holds_when_the_todo_list_joins_it(state_db):

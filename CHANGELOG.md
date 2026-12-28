@@ -80,7 +80,7 @@ Index rebuild needed: no, from 0.17.0 to 0.20.5 and from 0.22.0. Yes from 0.15.0
   Should it take more than 15 minutes, `quoth health` shows both chat indexes as stale until then.
 - **`undo` never reaches past something you sent.** Between your "ok" and your "undo" it passes over only what Hermes marked as
   sent by itself. A photo, a file, a command, a scheduled report or any other unmarked text stops it with `nothing_to_undo`:
-  before, it could undo what an older message had decided.
+  before, it could undo what an older message had decided. One "undo" undoes one message's decisions, however often it is called.
 - **A message is found by its id.** `owner_messages` with a right message id under a wrong session returns the message with its
   true `locator`, and `propose_claim` stores the true one. Before, it answered `message_not_found`.
 - **The assistant is told what is worth a memory.** The plugin's guide asks for what will still matter in some months, and

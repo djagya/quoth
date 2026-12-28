@@ -69,10 +69,12 @@ _COMMAND = r"\[/(?:init|learn|plan)\b|Set up the '[^\n]+' automation for me \(au
 # text ("[TODO]: …") aside.
 _HERMES_RE = re.compile(r"\[(?=[A-Za-z/][^\]])(?![^\]\n]*\]\(|(?!kanban\b|browser-control\b)[\w-]+\]\s*[^\s\[])|"
                         + _COMMAND + "|".join(map(re.escape, HERMES_PROMPTS)))
-# A line inside a text that starts a neighbour of the message, joined to it by a Hermes that did not yet note it. The owner
-# may write a bracket at the start of a line or paste a report: only what such a Hermes did join.
+# A line inside a text that starts a neighbour of the message with words that are not the owner's, joined to it without a note
+# (an older Hermes; a copy a /branch made). The owner may write a bracket at the start of a line or paste a report: only what
+# Hermes did join.
 _JOINED_RE = re.compile(r"(?m)^(?:" + SENDER_TAG + r" )?(?:" + re.escape(_REPLY) + r"[^\n\"]*: \"|"
-                        r"\[(?:ASYNC DELEGATION|IMPORTANT: Background process|IMPORTANT: The user has invoked|System: )|"
+                        r"\[(?:ASYNC DELEGATION|IMPORTANT: Background process|IMPORTANT: The user has invoked|System: |Cron delivery: |"
+                        r"Continuing toward your standing goal|Content of |The user sent (?!a voice|an audio))|"
                         + _COMMAND + "|".join(map(re.escape, (_ORIGIN, *HERMES_PROMPTS[1:]))) + ")")
 _VOICE_RE = re.compile(r'\[The user sent (?:a voice|an audio) message~ Here\'s what they said: "')
 # A line of Hermes's about a file that came with the message.
@@ -251,15 +253,6 @@ def _typed(raw: str) -> str:
     return "" if _HERMES_RE.match(raw) else raw
 
 
-def not_injected_sql(db: sqlite3.Connection, alias: str = "m") -> str:
-    """SQL clause excluding injected display kinds, when this state.db records them."""
-    columns = {r[1] for r in db.execute("PRAGMA table_info(messages)")}
-    if "display_kind" not in columns:
-        return ""
-    kinds = ", ".join(f"'{k}'" for k in INJECTED_DISPLAY_KINDS)
-    return f" AND COALESCE({alias}.display_kind, '') NOT IN ({kinds})"
-
-
 def _authored(content: str | None, source: str) -> str | None:
     """The owner-authored payload of a user message's `content` from a session of `source`: the owner's own text,
     the turn a compaction carrier holds, as listed and quoted."""
@@ -387,14 +380,10 @@ class _Sent:
         same = [r for r in (sent, *self._sent_at(sent.at)) if self.message(r).id == sent.id]
         return [self.row(i) for i in sorted({r.id for r in same} | {i for r in same for i, _, chats in self._holding(r.session, r.uid) if chats})]
 
-    def _joins(self, sent: _Row) -> bool:
-        """Whether the row `sent` holds another message too: it says so, or it is a copy (/branch) of one that does."""
-        return bool(sent.joined) or any(r.joined and r.uid != sent.uid and r.content == sent.content for r in self._sent_at(sent.at))
-
     def owners(self, sent: _Row) -> str | None:
         """The owner's words in the message `sent`, or None when it is not theirs. A row a compaction merged a summary onto can
         hold the assistant's reply: should the row that was sent be gone, nobody's."""
-        words = _authored(sent.content, sent.source) if sent.role == "user" and not (sent.injected or self._joins(sent)) else None
+        words = _authored(sent.content, sent.source) if sent.role == "user" and not (sent.injected or sent.joined) else None
         return None if (words is None or _MERGED_DELIMITER in sent.content or _JOINED_RE.search(words)
                         or self._noticed(sent)) else words
 
