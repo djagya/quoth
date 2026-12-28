@@ -9,20 +9,22 @@ an older release's code (`PYTHONPATH=<its src> python tests/test_index_contract.
 from __future__ import annotations
 
 import ast
-from dataclasses import replace
 import hashlib
 import json
 import os
-from pathlib import Path
 import re
 import sys
 import tempfile
+from dataclasses import replace
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
-from quoth import ingest, refresh as R, scopes, vault as vault_rules
+from quoth import ingest, scopes
+from quoth import refresh as R
+from quoth import vault as vault_rules
 from quoth.chunker import passage_text
 from quoth.db import connect_read_only, open_db
 from quoth.embed import backends
@@ -135,7 +137,7 @@ def stored(db: Path) -> dict:
                                        " AND type IN ('table', 'virtual') AND name NOT LIKE 'sqlite_%'"
                                        " ORDER BY name").fetchall():
             rows = conn.execute(f"SELECT {'rowid AS id, ' if kind == 'virtual' else ''}* FROM {name}").fetchall()
-            out[name] = [{k: row[k] for k in row.keys() if k not in VOLATILE} for row in rows]
+            out[name] = [{k: v for k, v in dict(row).items() if k not in VOLATILE} for row in rows]
         out["sql"] = sorted(" ".join(re.sub(r"--[^\n]*", "", row[0]).split()) for row in conn.execute(
             "SELECT m.sql FROM sqlite_master m JOIN pragma_table_list t ON t.name = m.tbl_name"
             " AND t.schema = 'main' AND t.type != 'shadow' WHERE m.sql IS NOT NULL"))
