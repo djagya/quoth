@@ -80,7 +80,7 @@ def test_interrupted_nightly_reuses_exact_target_and_committed_batch(tmp_path):
     assert 'Synthetic evidence' not in json.dumps(saved)
 
 
-@pytest.mark.parametrize('field', ['code_digests', 'index_code_digests', 'source_sha256',
+@pytest.mark.parametrize('field', ['index_contract', 'embedding_contract', 'scope_rules_sha256', 'source_sha256',
                                    'model_manifest_sha256', 'target', 'extra'])
 def test_incompatible_checkpoint_ignored_for_fresh_token(tmp_path, field):
     src, vault, pointer = setup(tmp_path)
@@ -88,10 +88,7 @@ def test_incompatible_checkpoint_ignored_for_fresh_token(tmp_path, field):
     interrupted(src, vault, target)
     path = target.with_suffix('.checkpoint.json')
     data = json.loads(path.read_text())
-    if field in ('code_digests', 'index_code_digests'):
-        data[field]['chunker.py'] = 'mismatched-code'
-    else:
-        data[field] = 'mismatched-contract'
+    data[field] = 'mismatched-contract'
     path.write_text(json.dumps(data))
     checkpoint_before = path.read_bytes()
     receipt = invoke(tmp_path, pointer, vault)

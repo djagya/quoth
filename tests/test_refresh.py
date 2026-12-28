@@ -11,16 +11,7 @@ import pytest
 from quoth.db import connect_read_only, open_db
 from quoth.embed.store import embed_chunks
 from quoth.ingest import ingest_vault
-from quoth.refresh import (
-    code_digests,
-    db_inventory,
-    index_code_digests,
-    inventory,
-    refresh,
-    sha,
-    validate,
-    validate_code_compatibility,
-)
+from quoth.refresh import contract, db_inventory, inventory, refresh, sha, validate
 
 
 class FakeEmbedder:
@@ -53,8 +44,7 @@ def source(tmp_path):
     conn.execute("PRAGMA journal_mode=DELETE")
     conn.close()
     manifest = {"db": str(src), "db_sha256": sha(src), "db_bytes": src.stat().st_size,
-                "status": "frozen_current_vault_candidate", "code_digests": code_digests(),
-                "index_code_digests": index_code_digests(),
+                "status": "frozen_current_vault_candidate", **contract(),
                 "vault_root": str(vault), "model": "BAAI/bge-m3", "integrity": "ok",
                 "schema": "validate_evidence_db", "counts": counts,
                 "source_inventory_sha256": inventory_digest}
@@ -164,22 +154,6 @@ def test_invalid_source_and_target_collision(tmp_path):
     with pytest.raises(ValueError, match="incompatible"):
         refresh(src, tmp_path / "other.db", vault, embedder=FakeEmbedder())
     assert not (tmp_path / "other.db").exists()
-
-
-def test_scope_contract_migration_is_explicit_and_narrow():
-    current = code_digests()
-    source = dict(current)
-    source["scopes.toml"] = "old-scope-contract"
-    manifest = {"code_digests": source}
-    with pytest.raises(ValueError, match="code compatibility"):
-        validate_code_compatibility(manifest, current)
-    validate_code_compatibility(manifest, current, allow_scope_contract_change=True)
-
-    source["chunker.py"] = "unrelated-change"
-    with pytest.raises(ValueError, match="code compatibility"):
-        validate_code_compatibility(
-            {"code_digests": source}, current, allow_scope_contract_change=True
-        )
 
 
 def test_snapshot_builds_a_first_frozen_snapshot_that_refresh_accepts(tmp_path):

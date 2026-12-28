@@ -7,7 +7,7 @@ import pytest
 
 from quoth.cli import main
 from quoth.freshness import Rejected, digest, model_contract, status, successor
-from quoth.refresh import code_digests, index_code_digests, inventory, sha
+from quoth.refresh import inventory, sha
 from test_refresh import FakeEmbedder, source
 
 
@@ -15,7 +15,7 @@ def accepted(tmp_path):
     src, vault = source(tmp_path)
     path = src.with_suffix(".manifest.json")
     data = json.loads(path.read_text())
-    data.update(code_digests=code_digests(), model_manifest_sha256=model_contract(),
+    data.update(model_manifest_sha256=model_contract(),
                 source_inventory_sha256=digest(inventory(vault)))
     path.write_text(json.dumps(data))
     return src, vault
@@ -55,7 +55,7 @@ def test_stale_build_idempotent_handoff(tmp_path):
 
 
 @pytest.mark.parametrize("field,value,reason", [
-    ("code_digests", {}, "code_scope_contract"),
+    ("index_contract", None, "index_contract"),
     ("model_manifest_sha256", "wrong", "model_contract"),
     ("vault_root", "/wrong", "vault_contract"),
 ])
@@ -169,54 +169,3 @@ def test_inventory_traversal_boundary(tmp_path, monkeypatch):
 
     monkeypatch.setattr("quoth.refresh.os.walk", denied)
     assert status(src, vault) == {"state": "invalid", "reasons": ["unreadable_or_invalid_snapshot_vault"]}
-
-
-def test_serving_change_admitted_and_successor_records_split(tmp_path):
-    src, vault = accepted(tmp_path)
-    path = src.with_suffix(".manifest.json")
-    data = json.loads(path.read_text())
-    data["code_digests"]["search.py"] = "prior-serving-version"
-    path.write_text(json.dumps(data))
-    assert status(src, vault)["state"] == "fresh"
-    (vault / "a.md").write_text("# Changed\nNew evidence.")
-    target = tmp_path / "candidate.db"
-    packet = successor(src, target, vault, embedder=FakeEmbedder())
-    assert packet["verification"]["state"] == "fresh"
-    manifest = json.loads(target.with_suffix(".manifest.json").read_text())
-    assert manifest["index_code_digests"] == index_code_digests()
-    assert manifest["serving_code_digests"] == {"search.py": code_digests()["search.py"]}
-
-
-@pytest.mark.parametrize("name", [k for k in code_digests() if k != "search.py"])
-def test_each_legacy_index_change_refused(tmp_path, name):
-    src, vault = accepted(tmp_path)
-    path = src.with_suffix(".manifest.json")
-    data = json.loads(path.read_text())
-    data["code_digests"][name] = "changed"
-    path.write_text(json.dumps(data))
-    assert status(src, vault)["state"] == "incompatible"
-    assert successor(src, tmp_path / "no.db", vault)["action"] == "none"
-
-
-@pytest.mark.parametrize("name", list(index_code_digests()))
-def test_each_split_index_change_refused(tmp_path, name):
-    src, vault = accepted(tmp_path)
-    path = src.with_suffix(".manifest.json")
-    data = json.loads(path.read_text())
-    data["index_code_digests"] = index_code_digests()
-    data["index_code_digests"][name] = "changed"
-    path.write_text(json.dumps(data))
-    assert status(src, vault)["state"] == "incompatible"
-
-
-@pytest.mark.parametrize("mutation", ["missing", "unknown"])
-def test_contract_keys_fail_closed(tmp_path, mutation):
-    src, vault = accepted(tmp_path)
-    path = src.with_suffix(".manifest.json")
-    data = json.loads(path.read_text())
-    if mutation == "missing":
-        del data["code_digests"]["search.py"]
-    else:
-        data["code_digests"]["unknown.py"] = "unknown"
-    path.write_text(json.dumps(data))
-    assert status(src, vault)["state"] == "incompatible"

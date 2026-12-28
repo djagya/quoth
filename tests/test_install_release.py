@@ -1,6 +1,8 @@
-"""deploy/install-release.sh --activate: the fixed quoth-current path, atomic repoint, rollback."""
+"""deploy/install-release.sh: the fixed quoth-current path, atomic repoint, rollback, the index check."""
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -8,24 +10,39 @@ import sys
 
 import pytest
 
+import quoth
+
 SCRIPT = Path(__file__).resolve().parents[1] / "deploy" / "install-release.sh"
 
 
-def fake_version(prefix: Path, version: str) -> Path:
+def fake_version(prefix: Path, version: str, freshness: tuple[int, str] = (0, "fresh")) -> Path:
+    """An installed version whose `quoth freshness` exits and reports as given."""
     venv = prefix / f"quoth-{version}"
     (venv / "bin").mkdir(parents=True)
     python = venv / "bin" / "python"
     python.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
     python.chmod(0o755)
     cli = venv / "bin" / "quoth"
-    cli.write_text("#!/bin/sh\nexit 0\n")
+    cli.write_text(f'#!/bin/sh\n[ "$1" = freshness ] || exit 0\necho "$@" >>"{prefix}/checks"\n'
+                   f'echo \'{{"state": "{freshness[1]}"}}\'\nexit {freshness[0]}\n')
     cli.chmod(0o755)
     return venv
 
 
 def activate(prefix: Path, version: str) -> subprocess.CompletedProcess:
     return subprocess.run(["sh", str(SCRIPT), "--activate", version, "--prefix", str(prefix)],
-                          capture_output=True, text=True, timeout=60, check=False)
+                          capture_output=True, text=True, timeout=60, check=False,
+                          env={**os.environ, "QUOTH_HOME": str(prefix / "state")})
+
+
+def live_index(prefix: Path) -> Path:
+    """The serving pointer of an install, to a snapshot whose manifest names its vault."""
+    staging = prefix / "state" / "staging"
+    staging.mkdir(parents=True)
+    (staging / "nightly-1.db").write_bytes(b"x")
+    (staging / "nightly-1.manifest.json").write_text(json.dumps({"vault_root": "/an invented/vault"}))
+    (staging / "serving.db").symlink_to("nightly-1.db")
+    return staging / "serving.db"
 
 
 def test_activate_and_roll_back(tmp_path):
@@ -77,3 +94,76 @@ def test_prefix_is_required(tmp_path):
     out = subprocess.run(["sh", str(SCRIPT), "--activate", "1.0.0"], capture_output=True, text=True,
                          timeout=60, check=False, env=env)
     assert out.returncode == 2 and "--prefix" in out.stderr
+
+
+# ---------------------------------------------------------------- the index check before the switch
+
+@pytest.mark.parametrize("code,state", [(0, "fresh"), (3, "stale")])
+def test_activation_checks_the_live_index_with_the_version_being_activated(tmp_path, code, state):
+    index = live_index(tmp_path)
+    fake_version(tmp_path, "1.1.0", (code, state))
+    out = activate(tmp_path, "1.1.0")
+    assert out.returncode == 0 and "no rebuild" in out.stdout
+    assert (tmp_path / "checks").read_text() == f"freshness --source {index} --vault /an invented/vault\n"
+    assert os.readlink(tmp_path / "quoth-current") == "quoth-1.1.0"
+
+
+@pytest.mark.parametrize("code,state,said", [(4, "incompatible", "Rebuilding across an index change"),
+                                             (5, "invalid", "could not check"), (1, "", "could not check")])
+def test_activation_stops_when_the_index_does_not_fit(tmp_path, code, state, said):
+    fake_version(tmp_path, "1.0.0")
+    assert activate(tmp_path, "1.0.0").returncode == 0
+    live_index(tmp_path)
+    fake_version(tmp_path, "1.1.0", (code, state))
+    out = activate(tmp_path, "1.1.0")
+    assert out.returncode == 1 and said in out.stderr and f'"state": "{state}"' in out.stderr
+    assert os.readlink(tmp_path / "quoth-current") == "quoth-1.0.0"
+
+
+def test_a_pointer_to_nothing_stops_the_activation(tmp_path):
+    live_index(tmp_path).resolve().unlink()
+    fake_version(tmp_path, "1.0.0")
+    out = activate(tmp_path, "1.0.0")
+    assert out.returncode == 1 and "no readable snapshot" in out.stderr
+    assert not (tmp_path / "quoth-current").is_symlink()
+
+
+def test_a_first_install_without_an_index_says_so_and_activates(tmp_path):
+    fake_version(tmp_path, "1.0.0")
+    out = activate(tmp_path, "1.0.0")
+    said = [line for line in out.stdout.splitlines() if "index not checked" in line]
+    assert out.returncode == 0 and len(said) == 1 and str(tmp_path / "state" / "staging") in said[0]
+
+
+@pytest.mark.parametrize("flags,code", [([], 1), (["--no-activate"], 0)])
+def test_an_install_checks_the_index_before_it_switches(tmp_path, flags, code):
+    """The whole script, with a `uv` that puts a fake version where the venv would be."""
+    version, prefix, assets = quoth.__version__, tmp_path / "venvs", tmp_path / "assets"
+    live_index(prefix)
+    venv = fake_version(prefix, version, (4, "incompatible"))
+    python = venv / "bin" / "python"  # the dense extra is not installed here
+    python.write_text(python.read_text().replace("exec", 'case "$*" in *onnxruntime*) exit 0;; esac\nexec'))
+    venv.rename(tmp_path / "ready")
+    assets.mkdir()
+    names = [f"quoth-{version}-py3-none-any.whl", f"quoth-{version}-requirements.txt"]
+    for name in names:
+        (assets / name).write_text(name)
+    (tmp_path / "sums").write_text("".join(
+        f"{hashlib.sha256(name.encode()).hexdigest()}  {name}\n" for name in names))
+    (tmp_path / "bin").mkdir()
+    uv = tmp_path / "bin" / "uv"
+    uv.write_text(f'#!/bin/sh\n[ "$1" = venv ] || exit 0\nfor last; do :; done\nmv "{tmp_path}/ready" "$last"\n')
+    uv.chmod(0o755)
+    out = subprocess.run(["sh", str(SCRIPT), "--assets", str(assets), "--sums", str(tmp_path / "sums"),
+                          "--prefix", str(prefix), *flags], capture_output=True, text=True, timeout=60, check=False,
+                         env={**os.environ, "QUOTH_HOME": str(prefix / "state"),
+                              "PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}"})
+    (prefix / f"quoth-{version}").chmod(0o755)  # so pytest can delete it
+    (prefix / f"quoth-{version}" / "bin").chmod(0o755)
+    assert out.returncode == code, out.stderr
+    assert f"installed quoth {version}" in out.stdout
+    assert not (prefix / "quoth-current").is_symlink()
+    if flags:
+        assert "index not checked" in out.stdout and not (prefix / "checks").exists()
+    else:
+        assert "needs the index" in out.stderr and "--activate " + version in out.stderr
