@@ -324,9 +324,12 @@ class _Sent:
         uid, joined, ident = (f"m.{c}" if c in columns else "NULL"
                               for c in ("message_uid", "absorbed_message_uids", "platform_message_id"))
         tools = "coalesce(trim(m.tool_calls), '') NOT IN ('', '[]', 'null')" if "tool_calls" in columns else "0"
+        # What was typed on a turn with a picture: behind it, in `content`, Hermes writes what it recalled (agent/message_metadata.py).
+        content = ("CASE WHEN json_valid(m.display_metadata) THEN coalesce(json_extract(m.display_metadata, '$.typed_ask'), m.content)"
+                   " ELSE m.content END") if "display_metadata" in columns else "m.content"
         rows = "FROM messages m LEFT JOIN sessions s ON s.id = m.session_id WHERE m.role IN ('user', 'assistant') AND"
         self._sql = (f"SELECT m.id, m.session_id, m.role, m.timestamp, {uid}, {joined}, m.active = 1 OR m.compacted = 1,"
-                     f" m.content, s.source, NOT (1{not_injected_sql(db)}), {tools}, {ident} {rows} ")
+                     f" {content}, s.source, NOT (1{not_injected_sql(db)}), {tools}, {ident} {rows} ")
         self._family_rows = " m.session_id IN (SELECT value FROM json_each(?)) ORDER BY m.id"
         self._ids_sql = f"SELECT m.id, {uid}, {joined}, m.session_id IN {_CHATS_SQL} {rows}{self._family_rows}"
         self._families: dict[str, tuple[str, dict[str, list[tuple[int, bool, bool]]]]] = {}  # by session

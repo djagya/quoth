@@ -27,6 +27,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import hashlib
+import json
 import logging
 from pathlib import Path
 import re
@@ -366,15 +367,15 @@ class Episodes:
                         words = sent.owners(row)
                         shown = words and any(r.visible or (r.session, r.id) in held for r in sent.copies(row))
                         text, hits = _kept(words if shown else None)
-                    if text:
-                        keep[row.id] = row, text, hits, _text_sha(text)
-                    else:
-                        stats["skipped"] += 1
+                    keep[row.id] = row, text, hits, text and _text_sha(text)
+                    stats["skipped"] += not text
                 if done:
                     last = max(last, newest)
                 with self.lock:
                     stored = self.conn.execute("SELECT id, session_id, message_id, text_sha FROM episode_messages"
-                                               " WHERE message_id > ? AND message_id <= ?", (before, last)).fetchall()
+                                               " WHERE message_id > ? AND message_id <= ? OR message_id IN"
+                                               " (SELECT value FROM json_each(?))", (before, last, json.dumps(list(keep)))).fetchall()
+                # What Hermes has rewritten since (a second prompt put into the row) goes too, once a copy brings the message again.
                 # A stored text whose row Hermes has deleted since (also to write it anew: /retry) cannot be checked: it stays.
                 gone = [(r["id"],) for r in stored if r["text_sha"] != keep.get(r["message_id"], [None])[-1]
                         and (row := sent.row(r["message_id"])) and row.session == r["session_id"]]
@@ -383,6 +384,8 @@ class Episodes:
                 try:
                     self.conn.executemany("DELETE FROM episode_messages WHERE id = ?", gone)
                     for row, text, hits, sha in keep.values():
+                        if not text:
+                            continue
                         if self.conn.execute("SELECT 1 FROM episode_messages WHERE text_sha = ? LIMIT 1", (sha,)).fetchone():
                             stats["duplicates"] += 1  # a compaction copy of a stored message, or the same words again
                             self.conn.execute("UPDATE episode_messages SET session_id = ?, message_id = ?, ts = ?"

@@ -533,6 +533,29 @@ def test_a_message_from_a_chat_handed_over_is_read_from_the_copy_that_reaches_th
     d.close()
 
 
+@pytest.mark.parametrize("now, kept", [
+    ("I sold the red bike yesterday.\nAnd the kayak too.", ["I sold the red bike yesterday.\nAnd the kayak too."]),
+    ("[Message withheld: a policy hook blocked it.]", []),
+], ids=["a second prompt put into the row", "withheld"])
+def test_a_message_hermes_rewrote_is_read_again_from_its_copy(tmp_path, state_db, now, kept):
+    """Its row was read with the first words; a compaction then copies what the row holds now."""
+    def store(message, content, visible):
+        _add(state_db, [(message, "tg1", "user", visible, not visible, 1_760_700_000.0, content)])
+        with sqlite3.connect(state_db) as db:
+            db.execute("UPDATE messages SET message_uid = 'red bike' WHERE id = ?", (message,))
+    store(70, "I sold the red bike yesterday.", 1)
+    d = ep.Episodes(tmp_path / "owner.db", model="hash-ngram", role="owner")
+    d.ingest(state_db)
+    with sqlite3.connect(state_db) as db:
+        db.execute("UPDATE messages SET content = ?, active = 0, compacted = 1 WHERE id = 70", (now,))
+    store(71, now, 1)
+    _add(state_db, [(72, "tg1", "user", 1, 0, 1_760_800_000.0, "The next day's message.")])
+    d.ingest(state_db)
+    assert [r[0] for r in d.conn.execute("SELECT text FROM episode_messages WHERE message_id >= 70 ORDER BY message_id")] == [
+        *kept, "The next day's message."]
+    d.close()
+
+
 def test_lane_db_refuses_the_other_role(tmp_path, state_db):
     a = ep.Episodes(tmp_path / "a.db", model="hash-ngram")
     a.ingest(state_db)

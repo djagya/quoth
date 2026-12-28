@@ -71,7 +71,8 @@ Index rebuild needed: no, from 0.17.0 to 0.20.5 and from 0.22.0. Yes from 0.15.0
   notice that `/branch` copied without its mark. They are no longer listed, quoted or searched for: a message that begins with
   a bracket is Hermes's, whatever form it adds next (a link and `[TODO]: …` aside). Its lines about a file (`[Replied-to audio … saved at …]`,
   `[screenshot]`) and about where a message came from, the transcript of a voice note replied to, and the page or file an
-  `@url:` or `@file:` brought in are cut from the owner's text. The words after a reply to a scheduled report (Hermes from
+  `@url:` or `@file:` brought in are cut from the owner's text. So is what Hermes recalled for a message with a picture, which it
+  writes behind the words. The words after a reply to a scheduled report (Hermes from
   November 2026) are the owner's, the report is not. A message with a line such as `[Your Name]` in it stays the owner's.
 - **`episode_search` over the owner's chats follows the same rules.** Its index holds each message as it was sent, once. After
   this upgrade, and any later one that changes the rules, the sidecar reads the chats again in the background (some ten

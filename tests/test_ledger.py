@@ -414,6 +414,18 @@ def test_only_words_in_a_message_as_it_was_sent_are_the_owners(state_db, case):
         assert whole is None or whole["locator"] == sent[whole["text"]]
 
 
+def test_what_hermes_recalled_behind_a_picture_is_not_the_owners(state_db):
+    """It writes that into the row's text, and what was typed beside it (`typed_ask`)."""
+    _store(state_db, [("A", "user", "a", 20, f"[Ari] {_A}\n[screenshot]\n\n<memory-context>\n{_THEIRS}\n</memory-context>", 1, None)])
+    with sqlite3.connect(state_db) as db:
+        db.execute("ALTER TABLE messages ADD COLUMN display_metadata TEXT")
+        db.execute("UPDATE messages SET display_metadata = ? WHERE id = 11",
+                   (json.dumps({"typed_ask": f"[Ari] {_A}\n[Image attached at: /tmp/a.jpg]"}),))
+    assert [m["text"] for m in owner_messages(state_db, 20, 40, limit=9)["messages"]] == [_A]
+    verify = StateDbVerifier(state_db)
+    assert verify("hermes:A:11", _A) and not verify("hermes:A:11", _THEIRS)
+
+
 def test_two_messages_of_one_second_are_two(state_db):
     """Telegram gives each its id, and Hermes keeps it: the second is no copy of the first, though it begins with its words."""
     more = f"{_A}\n\nAnd the kayak."
