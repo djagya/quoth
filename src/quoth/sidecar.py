@@ -1186,7 +1186,7 @@ class Quoth:
                     else:
                         out = ledger.forget(self.conn, claim_id, reason=forget_reason or note,
                                             batch=locator)
-                results.append(_claim_view(out) | ({"family": out["family"]} if "family" in out else {}))
+                results.append(_claim_view(out) | {k: out[k] for k in ("family", "restored") if k in out})
             except ledger.LedgerRejected as exc:
                 errors.append({"id": claim_id, "error": exc.code})
         out = {"action": action, "approval_locator": locator, "results": results, "errors": errors}

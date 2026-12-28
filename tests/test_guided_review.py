@@ -611,6 +611,36 @@ def test_a_forgotten_memory_comes_back_by_proposing_it_again_and_an_ok(provider,
     assert "bring it back" in skill and "not_undoable" in skill and "`valid_from` and `subject_key`" in skill
 
 
+@pytest.mark.parametrize("subject", ["home_city", None])
+@pytest.mark.parametrize("reworded", [False, True])
+def test_a_correction_brought_back_replaces_the_wrong_value_again(provider, served, state_db, reworded, subject):
+    """A correction dated before the value it corrects, forgotten and brought back with the forget's `restored`."""
+    app, _ = served
+    with app.lock:
+        wrong, right = (core.propose(app.conn, text=f"Alex lives in {city}.", kind="identity", valid_from=day,
+                                     origin="assistant_proposal", proposer="assistant", subject_key=subject,
+                                     **more)["claim"]["id"]
+                        for city, day, more in (("Aldorf", "2025-03-01", {}), ("Quendorf", "2024-01-01", {"supersedes": 1})))
+        assert wrong == 1
+        core.accept(app.conn, wrong)
+        core.accept(app.conn, right)
+        if reworded:
+            right = core.edit(app.conn, right, text="Alex lives in Quendorf, by the lake.")["id"]
+        assert [c["id"] for c in core.accepted_current(app.conn)] == [right]
+    say(state_db, f"forget #{right}")
+    gone = _call(provider, "review_claims", action="forget", id=right, approval_quote=f"forget #{right}")["results"][0]
+    assert gone["restored"] == [wrong]
+    assistant_replies(state_db, "Forgotten.")
+    say(state_db, "bring it back")
+    new = _call(provider, "propose_claim", reason="r", supersedes=gone["restored"][0],
+                **{k: gone[k] for k in ("text", "kind", "valid_from", "subject_key") if gone[k]})["claim"]["id"]
+    assistant_replies(state_db, f"{gone['text']} ok?")
+    say(state_db, "ok")
+    assert not _call(provider, "review_claims", action="accept", ids=[new], approval_quote="ok")["errors"]
+    with app.lock:
+        assert [c["id"] for c in core.accepted_current(app.conn)] == [new]
+
+
 def test_undo_reverts_only_the_message_right_before_it(provider, served, state_db):
     app, _ = served
     with app.lock:

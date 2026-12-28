@@ -17,13 +17,13 @@ the `v*` tags.
 - Recall's header, the plugin's guide and the core header say the same of an `[unreviewed]` memory: your summary of
   the owner's words (the quote was checked, the wording was not).
 - The prefetch log has one `tool` line for every tool call of the assistant, with its `outcome` (`ok`, a decision or
-  an error code; a review call that changed nothing logs why): failed searches and `owner_messages` calls left none
-  before. The miss rate and the join of `eval online` leave failed searches out; its call counts now include every
+  an error code; a review call that changed nothing logs why): most failed searches and all `owner_messages` calls
+  left none before. The miss rate and the join of `eval online` leave failed searches out; its call counts now include every
   tool call.
 - After a restart the claim index refills 4 claims at a time (was 32), so a turn waits for less of it.
 - The `memory-review` skill says how to bring a forgotten memory back (`undo` cannot): propose it again, with
   its date and subject, and accept it on the owner's next reply. The results of `review_claims` and `propose_claim`
-  now carry `subject_key`.
+  now carry `subject_key`, and a forget names in `restored` the memory that is current again.
 
 ### Fixed
 

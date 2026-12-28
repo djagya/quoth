@@ -205,9 +205,9 @@ means item 12 of the round. Do not ask which is meant for a `#`.
 **Bringing a forgotten memory back** ("bring it back", "верни" after a forget).
 `undo` cannot revert a forget (`not_undoable`), so propose it again with
 `propose_claim`: its `text`, `kind`, `valid_from` and `subject_key` as the forget
-result gives them (without the last two it gets a new date, and a later value no
-longer replaces it), `supersedes` = the id the result names there, if that
-memory is current again, `locator` = its `evidence_locator` and `quote` = their words
+result gives them (without the last two it may get another date, and a later value no
+longer replaces it), `supersedes` = the id in the result's `restored`, if any (the memory
+it had replaced, current again since), `locator` = its `evidence_locator` and `quote` = their words
 there that state it (`owner_messages locator=…` shows the message; for a note
 pass `note_path`; a memory with no locator has neither). It waits for review, and
 "bring it back" is not an approval: show the line, ask "ok?", and on that new
