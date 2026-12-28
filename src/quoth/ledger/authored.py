@@ -33,8 +33,10 @@ HERMES_PROMPTS = (
     "Continue from the compressed conversation context above.",
     "The interrupted request was:\n<interrupted_request>",
 )
-# Hermes display kinds of rows the gateway injects into a chat as role='user'.
-INJECTED_DISPLAY_KINDS = ("internal_notification", "hidden", "async_delegation_complete", "process_complete")
+# Hermes display kinds of rows the gateway injects into a chat as role='user': what it wrote by itself (its MACHINERY_DISPLAY_KINDS,
+# gateway/response_filters.py), and "hidden", which a message of the owner's can get too.
+BY_ITSELF_KINDS = ("internal_notification", "async_delegation_complete", "process_complete")
+INJECTED_DISPLAY_KINDS = ("hidden", *BY_ITSELF_KINDS)
 STRIPPABLE_RUNTIME_NOTE_PREFIXES = ("[System note:", "[Note: ")
 _LANGUAGE_SERVER = "[System note: the language server reported"  # what follows this one is Hermes's too
 
@@ -49,10 +51,6 @@ _NAME = r"(?:[^\[\]\n]|\[[^\[\]\n]{0,240}\]){1,240}"
 SENDER_TAG = (r"\[(?!(?:Goal set|Delivered from|The user|SYSTEM|CONTEXT|OUT-OF-BAND|kanban|browser-control)\b"
               r"|(?:Discussion|IMPORTANT|Note|System(?: note)?):|/|\d{4}-\d|\d\d?:\d|\[[^\[\]\n]*\]\])" + _NAME + r"\]")
 _LEADING_TAG_RE = re.compile(r"^(?:" + SENDER_TAG + r"(?: +|$)|\[" + _NAME + r"\|\d+\]\n)")
-# What Hermes writes into a chat by itself without a mark: a paragraph for the model, and a scheduled report. With more behind it
-# (a second paragraph, a sender's tag) the owner's next message was joined to it.
-_BY_ITSELF_RE = re.compile(r"(?s)(?:\[System: |" + "|".join(map(re.escape, HERMES_PROMPTS)) + r")(?!.*\n\n)"
-                           r"|\[Cron delivery: (?!.*\n\n" + SENDER_TAG + " )")
 # With this Hermes goes on after a restart, under the id and the time of the message whose turn was cut.
 _RESTARTED = "[System note: The previous turn was interrupted by "
 # How Hermes starts a reply (gateway/inbound_reply_context.py): `[Replying to: "…"]`, or with what it replies to named
@@ -309,13 +307,22 @@ class _Row(NamedTuple):
     visible: int
     content: str
     source: str
-    injected: int
+    kind: str | None  # Hermes's mark on a row that is not a message of the chat (`INJECTED_DISPLAY_KINDS`)
     tools: int  # it calls tools
     ident: str | None  # the chat platform's id of the message; a /branch copy has none
 
     @property
     def locator(self) -> str:
         return f"hermes:{self.session}:{self.id}"
+
+    @property
+    def injected(self) -> bool:
+        return self.kind in INJECTED_DISPLAY_KINDS
+
+    @property
+    def by_itself(self) -> bool:
+        """Whether Hermes says it wrote this by itself. What it did not mark, or joined another message to, may be the owner's."""
+        return self.kind in BY_ITSELF_KINDS and not self.joined
 
 
 class _Sent:
@@ -333,12 +340,12 @@ class _Sent:
         db.execute("BEGIN")  # one state of the database throughout
         self.db = db
         columns = {r[1] for r in db.execute("PRAGMA table_info(messages)")}
-        uid, joined, ident = (f"m.{c}" if c in columns else "NULL"
-                              for c in ("message_uid", "absorbed_message_uids", "platform_message_id"))
+        uid, joined, ident, kind = (f"m.{c}" if c in columns else "NULL"
+                                    for c in ("message_uid", "absorbed_message_uids", "platform_message_id", "display_kind"))
         tools = "coalesce(trim(m.tool_calls), '') NOT IN ('', '[]', 'null')" if "tool_calls" in columns else "0"
         rows = "FROM messages m LEFT JOIN sessions s ON s.id = m.session_id WHERE m.role IN ('user', 'assistant') AND"
         self._sql = (f"SELECT m.id, m.session_id, m.role, m.timestamp, {uid}, {joined}, m.active = 1 OR m.compacted = 1,"
-                     f" m.content, s.source, NOT (1{not_injected_sql(db)}), {tools}, {ident} {rows} ")
+                     f" m.content, s.source, {kind}, {tools}, {ident} {rows} ")
         self._family_rows = " m.session_id IN (SELECT value FROM json_each(?)) ORDER BY m.id"
         self._ids_sql = f"SELECT m.id, {uid}, {joined}, m.session_id IN {_CHATS_SQL} {rows}{self._family_rows}"
         self._families: dict[str, tuple[str, dict[str, list[tuple[int, bool, bool]]]]] = {}  # by session
@@ -402,12 +409,6 @@ class _Sent:
         words = _authored(sent.content, sent.source) if sent.role == "user" and not (sent.injected or self._joins(sent)) else None
         return None if (words is None or _MERGED_DELIMITER in sent.content or _JOINED_RE.search(words)
                         or self._noticed(sent)) else words
-
-    def hermes(self, sent: _Row) -> bool:
-        """Whether Hermes wrote the message `sent` by itself, as far as is known. What came through the chat app (it has an id
-        there), a joined row and any form not listed may be the owner's, whether or not their words can be told in it."""
-        return not self._joins(sent) and bool(sent.injected or not sent.ident and (
-            _BY_ITSELF_RE.match(sent.content) or self._noticed(sent)))
 
     def _noticed(self, sent: _Row) -> bool:
         """Whether `sent` is a notice of Hermes's (or the assistant's text) that lost its mark: a /branch copies it without,
@@ -823,7 +824,7 @@ def previous_authored(state_db: str | Path, locator: str) -> list[str]:
         with _open(state_db) as db:
             sent = _Sent(db)
             for row, shown in sent.chat(match["session"], "user"):
-                if row.id < int(match["message"]) and not sent.hermes(row):
+                if row.id < int(match["message"]) and not row.by_itself:
                     if sent.owners(row):
                         found.append(row.locator)
                     if shown:

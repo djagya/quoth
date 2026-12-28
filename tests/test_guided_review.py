@@ -1459,19 +1459,17 @@ def test_an_ok_taken_back_after_compactions_is_not_shown(state_db, compactions):
     ("[Note: buy tea] and rice", {}, False),
     ("Cronjob Response: news\n\nWhat do you make of this?", {"platform_message_id": "7"}, False),  # pasted
     ("[Something new of Hermes's: 3 items]", {}, False),  # not known
-    ("[System: your previous response never produced a visible answer.]", {}, True),
-    ("[System: your previous response never produced a visible answer.]\n\nwhat is this?", {}, False),  # joined, then /retry
-    ("[System: your previous response never produced a visible answer.]\n\n[Ari] what is this?", {"absorbed_message_uids": '["k"]'}, False),
-    ("Cronjob Response: news", {}, True),
-    ("[Cron delivery: news]\nTwo items.\n\nRain [1], then wind.", {}, True),
-    ("[Cron delivery: news]\nTwo items.\n\n[Ari] what is this?", {}, False),
+    ("[System: your previous response never produced a visible answer.]", {}, False),  # what Hermes wrote and did not mark
+    ("[Cron delivery: news]\nTwo items.\n\nwhat is this?", {}, False),  # joined, then /retry
+    ("[Continuing toward your standing goal]\nGoal: tidy notes\n\nTake the next step.", {}, False),
+    ("[OUT-OF-BAND USER MESSAGE — a direct message from the user]\nwhat is this?\n[/OUT-OF-BAND USER MESSAGE]", {"display_kind": "hidden"}, False),
+    ("A subagent has finished.\n\nTwo items.", {"display_kind": "async_delegation_complete"}, True),
     ("[Ari] [kanban] wake: task 12 is due", {"display_kind": "internal_notification"}, True),
     ("[IMPORTANT: Background process p1 completed]", {"platform_message_id": "7", "display_kind": "process_complete"}, True),
     ("[IMPORTANT: Background process p1 completed]\n\n[Ari] what is this?",
      {"display_kind": "process_complete", "absorbed_message_uids": '["k"]'}, False),
 ], ids=["early-end", "label", "file and words", "file", "voice", "voice not read", "photo", "picture", "command", "skill", "too large", "while it worked",
-        "note", "pasted report", "unknown", "notice", "notice and words", "joined to a notice", "report", "delivery", "delivery and words", "board",
-        "process", "joined to a marked one"])
+        "note", "pasted report", "unknown", "notice", "report and words", "goal", "while a muted turn worked", "subagent", "board", "process", "joined to a marked one"])
 def test_undo_reaches_the_ok_past_what_hermes_sent_by_itself(state_db, between, stored, undoes):
     """Only past that: what the owner sent, or may have sent, stops it."""
     decided = say(state_db, "ok, drop 1")

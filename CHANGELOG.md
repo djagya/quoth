@@ -70,9 +70,9 @@ Index rebuild needed: no, from 0.17.0 to 0.20.5 and from 0.22.0. Yes from 0.15.0
   `[screenshot]`) and about where a message came from, the transcript of a voice note replied to, and the page or file an
   `@url:` or `@file:` brought in are cut from the owner's text. The words after a reply to a scheduled report (Hermes from
   November 2026) are the owner's, the report is not. A message with a line such as `[Your Name]` in it stays the owner's.
-- **`undo` never reaches past something you sent.** Between your "ok" and your "undo" it passes over only what Hermes sent by
-  itself. A photo, a file, a command or a text of an unknown form stops it with `nothing_to_undo`: before, it could undo
-  what an older message had decided.
+- **`undo` never reaches past something you sent.** Between your "ok" and your "undo" it passes over only what Hermes marked as
+  sent by itself. A photo, a file, a command, a scheduled report or any other unmarked text stops it with `nothing_to_undo`:
+  before, it could undo what an older message had decided.
 - **A message is found by its id.** `owner_messages` with a right message id under a wrong session returns the message with its
   true `locator`, and `propose_claim` stores the true one. Before, it answered `message_not_found`.
 - **More credentials stay out.** "The password for the router is …", a JWT and a token in a link (`?token=…`) are refused
