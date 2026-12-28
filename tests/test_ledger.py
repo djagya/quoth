@@ -427,9 +427,12 @@ def test_two_messages_of_one_second_are_two(state_db):
     assert StateDbVerifier(state_db)("hermes:A:12", "And the kayak.") and _turn_message(state_db, "A") == ("hermes:A:12", more)
 
 
+_WITH_A_FILE = f"[Ari] {_A}\n\n[Content of notes.txt]:\n{_THEIRS}"
 # (rows, the words that are the owner's and where they were sent): a message first stored in a row with another one.
 _FIRST_STORED_JOINED = {
     "both reinserted as one (/retry)": ([("A", "user", "a", 20, _JOINED, 1, '["b"]')], {}),
+    "that with a file, copied by /branch, then /retry in the first chat again": (
+        [("B", "user", "new", 20, _WITH_A_FILE, 1, None), ("A", "user", "a", 20, _WITH_A_FILE, 1, '["b"]')], {}),
     "the neighbour written onto it in place": (
         [("A", "user", "a", 20, _JOINED, 1, '["b"]'), ("A", "user", "b", 21, f"[Ari] {_B}", 0, None)], {_B: "hermes:A:12"}),
     "a neighbour that was never a row": (

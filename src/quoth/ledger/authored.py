@@ -392,10 +392,10 @@ class _Sent:
 
     def owners(self, sent: _Row) -> str | None:
         """The owner's words in the message `sent`, or None when it is not theirs. A row a compaction merged a summary onto can
-        hold the assistant's reply: should the row that was sent be gone, nobody's."""
+        hold the assistant's reply: should the row that was sent be gone, nobody's. So is a copy (/branch) of a joined row."""
         words = _authored(sent.content, sent.source) if sent.role == "user" and not (sent.injected or sent.joined) else None
         return None if (words is None or _MERGED_DELIMITER in sent.content or _JOINED_RE.search(words)
-                        or self._noticed(sent)) else words
+                        or any(r.joined and r.content == sent.content for r in self._sent_at(sent.at)) or self._noticed(sent)) else words
 
     def hermes(self, sent: _Row) -> bool:
         """Whether Hermes wrote the message `sent` by itself, as far as is known. What came through the chat app (it has an id
