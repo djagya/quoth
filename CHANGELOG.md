@@ -91,7 +91,7 @@ Index rebuild needed: no, from 0.17.0 to 0.20.5 and from 0.22.0. Yes from 0.15.0
 - **`owner_messages` says what a reply answers.** A Telegram reply has `replying_to`, the text Hermes quoted above it (past
   1,000 characters its two ends), so "yes, she is" can be understood. It is never evidence: a quote from it does not verify.
 - **More credentials stay out.** "The password for the router is …", a JWT, a token in a link (`?token=…`), a Telegram
-  bot's token, GitHub's `github_pat_…` and what stands after "client secret" are refused
+  bot's token, GitHub's `github_pat_…` and the value of a "client secret" are refused
   (`credential`). Chat text masks whatever is refused, a private key and any password in a link included; what stands after
   "password:" or "the password is" to the end of the line, also when the label is in bold type, in quotes (JSON), in the
   table cell in front of it or a variable's name (`DB_PASSWORD=…`), when a bracket ("Password (router): …") or a code block

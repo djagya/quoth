@@ -10,7 +10,6 @@ from functools import partial
 # NOTE: separators are a single literal char (: = - or whitespace run); a
 # character class like [:=] also swallows the value's first char.
 _SEP = r"([ \t]*[=:][ \t]*|[ \t]+)"
-_KEY = r"(?:(?:api|secret|access|auth|private)[-_ ]?(?:key|token|password|pwd|secret)|client[-_ ]?secret)"
 # What a pattern hides is its group `value`, or all it finds.
 _REDACTIONS: list[tuple[str, re.Pattern[str]]] = [
     # Bearer + optional whitespace + token; with whitespace an 8+ char token
@@ -19,9 +18,11 @@ _REDACTIONS: list[tuple[str, re.Pattern[str]]] = [
     ("bearer", re.compile(
         r"(?i)\b(bearer)(?P<value>\s+[A-Za-z0-9\-._~+/]{8,}={0,2}|[A-Za-z0-9\-._~+/]{20,}={0,2})")),
     ("api_key_label", re.compile(
-        r"(?i)(" + _KEY + ")" + _SEP + r"([A-Za-z0-9\-._~+/]{8,}={0,2})")),
-    ("sk_token", re.compile(r"\b(sk-[A-Za-z0-9\-_]{10,}|(?:gh[pousr]|github_pat)_\w{20,}|xox[baprs]-[A-Za-z0-9\-]{10,})"
-                            r"|(?<!\d)\d{8,12}:[\w-]{35}(?![\w-])")),  # a Telegram bot's, also in a link ("/bot123…:AA…")
+        r"(?i)((?:api|secret|access|auth|private)[-_ ]?(?:key|token|password|pwd|secret))"
+        + _SEP + r"([A-Za-z0-9\-._~+/]{8,}={0,2})")),
+    ("sk_token", re.compile(r"\b(sk-[A-Za-z0-9\-_]{10,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9]{20,}\w*"
+                            r"|xox[baprs]-[A-Za-z0-9\-]{10,})"
+                            r"|(?<!\d)\d{8,11}:[\w-]{35}(?![\w-])")),  # a Telegram bot's, also in a link ("/bot123…:…/getMe")
     ("password_pair", re.compile(
         r"(?i)\b(password|passwd|pwd|пароль)\b" + _SEP + r"(?P<value>\S{4,})")),
     # A password in a link may have any sign, '@' too: the match goes back to the
@@ -82,7 +83,7 @@ def _labelled(sign: str, bare: str = r"\s+", far: str = "", near: str = "", inne
     gives = r"\s*(?:" + sign + r"|:(?!(?<=\d:)\d))"  # no ":" of a time
     return re.compile(
         r"(?i)(?=(?:(?<!\b1)(password|(?:pass|kenn)wor(?P<de>t)|passwd|pwd|passphrase|парол(?:[ьияею]|ем))"
-        r"|" + _KEY + r")(?:['\u2019]?s)?(?![^\W_])"
+        r"|(?:api|secret|access|auth|private)[-_ ]?(?:key|token|password|pwd|secret)|client[-_ ]?secret)(?:['\u2019]?s)?(?![^\W_])"
         r"(?:" + far + r"(?P<use>\s+(?:for|to|of|on|at|fürs?|vom|von|zum|zur|der|des|im|am|bei|beim|от|для|к|на)\s"
         r"(?>" + inner + r"[^\n.,;!?:=]|,[^\n.,;!?:=]{1,60},"
         r"|\.(?:(?=\S)|(?=\s)(?-i:(?<=\.[A-ZА-ЯЁ]\.)|(?<=\b[A-ZА-ЯЁ]\w\.)))){1,120}?)?"
