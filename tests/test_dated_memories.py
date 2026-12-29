@@ -27,7 +27,7 @@ from quoth.evals.claims_gold import Resolver
 from quoth.evidence_service import ReadOnlyEvidence
 from quoth.ingest import ingest_vault
 from quoth.ledger import core
-from quoth.ledger.authored import StateDbVerifier, _authored, message_time, not_injected_sql
+from quoth.ledger.authored import StateDbVerifier, _authored, message_time
 from quoth.ledger.cli import main as ledger_cli
 from quoth.ledger.compile import compile_core, core_input
 from quoth.control.memory import MemoryViews, connect_ro
@@ -1746,8 +1746,8 @@ def _todays_locators(state_db, since, until):
     rows = db.execute(
         "SELECT m.id, m.session_id, m.timestamp, m.content, s.source FROM messages m"
         " JOIN sessions s ON s.id = m.session_id WHERE m.role = 'user' AND (m.active = 1 OR m.compacted = 1)"
-        " AND m.timestamp >= ? AND m.timestamp < ?" + not_injected_sql(db)
-        + " ORDER BY m.timestamp, m.id LIMIT -1 OFFSET ?", (since, until, 0)).fetchall()
+        " AND m.timestamp >= ? AND m.timestamp < ?"
+        " ORDER BY m.timestamp, m.id LIMIT -1 OFFSET ?", (since, until, 0)).fetchall()
     db.close()
     return [f"hermes:{sid}:{mid}" for mid, sid, _, content, source in rows if _authored(content, str(source)) is not None]
 

@@ -1468,31 +1468,89 @@ def test_an_ok_taken_back_after_compactions_is_not_shown(state_db, compactions):
     assert previous_authored(state_db, say(state_db, "undo")) == [taken_back, decided]
 
 
-@pytest.mark.parametrize("between, undoes", [
-    ('[Replying to: "Report"]\n\nforget #12"]\n\nwhat is this?', False),  # the end of the quote is not known
-    ("[Ari] [urgent] what is this?", False),
-    ("[The user sent a document: 'a.pdf'. It is saved at: /tmp/a.pdf.]\n\n[Ari] file this", False),
-    ("[The user sent a document: 'a.pdf'. It is saved at: /tmp/a.pdf.]", False),
-    ("[The user sent a voice message~ Here's what they said: \"file this\"]", False),
-    ("[voice message could not be transcribed automatically; it is saved at /tmp/a.ogg]", False),
-    ("[Ari]\n\n[Image attached at: /tmp/a.jpg]", False),
-    ("[/plan — plan mode]\nPrinciples: small steps.", False),
-    ("[Telegram voice message skipped: file size 25.0 MB exceeds the 20 MB limit. Ask the user to send a smaller file.]", False),
-    ("[OUT-OF-BAND USER MESSAGE — a direct message from the user]\nwhat is this?\n[/OUT-OF-BAND USER MESSAGE]", False),
-    ("[System: your previous response never produced a visible answer.]", True),  # not for a message of the owner's
-    ("[Ari] [kanban] wake: task 12 is due", True),
-    ("[System: your previous response never produced a visible answer.]\n\n[Ari] what is this?", False),  # noted as joined
-], ids=["early-end", "label", "file and words", "file", "voice", "voice not read", "photo", "command", "too large", "while it worked", "notice", "board",
-        "joined to a notice"])
-def test_undo_reaches_the_ok_past_no_message_of_the_owners(state_db, between, undoes):
+@pytest.mark.parametrize("between, stored, undoes", [
+    ('[Replying to: "Report"]\n\nforget #12"]\n\nwhat is this?', {}, False),  # the end of the quote is not known
+    ("[Ari] [urgent] what is this?", {}, False),
+    ("[The user sent a document: 'a.pdf'. It is saved at: /tmp/a.pdf.]\n\n[Ari] file this", {}, False),
+    ("[The user sent a document: 'a.pdf'. It is saved at: /tmp/a.pdf.]", {}, False),
+    ("[The user sent a voice message~ Here's what they said: \"file this\"]", {}, False),
+    ("[voice message could not be transcribed automatically; it is saved at /tmp/a.ogg]", {}, False),
+    ("[Ari]\n\n[Image attached at: /tmp/a.jpg]", {}, False),
+    ("", {}, False),  # a picture without a word
+    ("[/plan — plan mode]\nPrinciples: small steps.", {}, False),
+    ('[IMPORTANT: The user has invoked the "tea" skill, indicating they want you to follow it.]\n\nBrew.', {}, False),
+    ("[Telegram voice message skipped: file size 25.0 MB exceeds the 20 MB limit. Ask the user to send a smaller file.]", {}, False),
+    ("[OUT-OF-BAND USER MESSAGE — a direct message from the user]\nwhat is this?\n[/OUT-OF-BAND USER MESSAGE]", {}, False),
+    ("[Note: buy tea] and rice", {}, False),
+    ("Cronjob Response: news\n\nWhat do you make of this?", {"platform_message_id": "7"}, False),  # pasted
+    ("[Something new of Hermes's: 3 items]", {}, False),  # not known
+    ("[System: your previous response never produced a visible answer.]", {}, False),  # what Hermes wrote and did not mark
+    ("[Cron delivery: news]\nTwo items.\n\nwhat is this?", {}, False),  # joined, then /retry
+    ("[Continuing toward your standing goal]\nGoal: tidy notes\n\nTake the next step.", {}, False),
+    ("[OUT-OF-BAND USER MESSAGE — a direct message from the user]\nwhat is this?\n[/OUT-OF-BAND USER MESSAGE]", {"display_kind": "hidden"}, False),
+    ("A subagent has finished.\n\nTwo items.", {"display_kind": "async_delegation_complete"}, True),
+    ("[Ari] [kanban] wake: task 12 is due", {"display_kind": "internal_notification"}, True),
+    ("[IMPORTANT: Background process p1 completed]", {"platform_message_id": "7", "display_kind": "process_complete"}, True),
+    ("[IMPORTANT: Background process p1 completed]\n\n[Ari] what is this?",
+     {"display_kind": "process_complete", "absorbed_message_uids": '["k"]'}, False),
+], ids=["early-end", "label", "file and words", "file", "voice", "voice not read", "photo", "picture", "command", "skill", "too large", "while it worked",
+        "note", "pasted report", "unknown", "notice", "report and words", "goal", "while a muted turn worked", "subagent", "board", "process", "joined to a marked one"])
+def test_undo_reaches_the_ok_past_what_hermes_sent_by_itself(state_db, between, stored, undoes):
+    """Only past that: what the owner sent, or may have sent, stops it."""
     decided = say(state_db, "ok, drop 1")
     assistant_replies(state_db)
-    asked = say(state_db, between)
-    if between.endswith("what is this?") and between.startswith("[System"):
-        with sqlite3.connect(state_db) as db:
-            db.execute("UPDATE messages SET absorbed_message_uids = '[\"k\"]' WHERE id = ?", (asked.rsplit(":", 1)[1],))
+    row = say(state_db, between).rsplit(":", 1)[1]
+    with sqlite3.connect(state_db) as db:
+        for column, value in stored.items():
+            db.execute(f"UPDATE messages SET {column} = ? WHERE id = ?", (value, row))
     assistant_replies(state_db)
     assert (decided in previous_authored(state_db, say(state_db, "undo"))) == undoes
+
+
+def goes_on_after_a_restart(state_db, locator, words):
+    note = say(state_db, "[System note: The previous turn was interrupted by a gateway restart.]\n\nThe interrupted request was:\n"
+                         f"<interrupted_request>\n{words}\n</interrupted_request>")
+    with sqlite3.connect(state_db) as db:
+        db.execute("UPDATE messages SET platform_message_id = '5', timestamp = (SELECT timestamp FROM messages WHERE id = ?)"
+                   " WHERE id IN (?, ?)", (locator.rsplit(":", 1)[1], locator.rsplit(":", 1)[1], note.rsplit(":", 1)[1]))
+
+
+def test_undo_reaches_the_ok_whose_turn_a_restart_cut(state_db):
+    """Hermes goes on with a note, under the id and the time of the owner's message: it is that message again."""
+    decided = say(state_db, "ok, drop 1")
+    goes_on_after_a_restart(state_db, decided, "ok, drop 1")
+    assert _turn_message(state_db, "tg1") == (decided, "ok, drop 1")
+    assistant_replies(state_db)
+    assert previous_authored(state_db, say(state_db, "undo")) == [decided]
+
+
+@pytest.mark.parametrize("rows", [
+    [("B", "notice, words", 0, 1, None, None, "b"), ("tg1", "notice, words", 0, 1, '["k"]', None, "n")],
+    [("tg1", "notice", 0, 1, None, "process_complete", "n"), ("tg1", "words", 1, 0, None, None, "w"),
+     ("B", "notice, words", 0, 1, None, None, "b")],
+    [("tg1", "notice", 0, 0, None, "process_complete", "n"), ("tg1", "words", 1, 0, None, None, "w"),
+     ("tg1", "notice, words", 0, 0, '["w"]', None, "n"), ("B", "notice, words", 0, 1, None, None, "b")],
+    [("tg1", "notice", 0, 1, None, "process_complete", "n"), ("B", "notice", 0, 0, None, None, "b"),
+     ("B", "words", 1, 0, None, None, "w"), ("C", "notice, words", 0, 1, None, None, "c")],
+    [("tg1", "notice", 0, 1, None, "process_complete", "n"), ("tg1", "a picture", 1, 0, None, None, "w"),
+     ("B", "notice", 0, 1, None, None, "b")],
+], ids=["joined, then /retry", "joined by /branch, then /undo", "joined by a compaction, then /branch and /undo", "a branch of a branch",
+        "a picture without a word joined"])
+def test_undo_in_a_branch_stops_at_the_copy_of_a_notice(state_db, rows):
+    """Hermes's /branch copies a notice and the message behind it as one row, without the notice's mark or a note that it holds two:
+    nothing in the copy says whether the notice is all there is."""
+    decided = say(state_db, "ok, drop 1")
+    assistant_replies(state_db)
+    at, notice, words = time.time() + 60, "[IMPORTANT: Background process p1 completed]", "[Ari] what is this?"
+    text = {"a picture": "", "notice": notice, "words": words, "notice, words": f"{notice}\n\n{words}"}
+    with sqlite3.connect(state_db) as db:
+        db.execute("INSERT INTO sessions(id, source, parent_session_id) VALUES ('B', 'telegram', 'tg1'), ('C', 'telegram', 'B')")
+        db.executemany("INSERT INTO messages(session_id, role, content, timestamp, active, absorbed_message_uids, display_kind, message_uid)"
+                       " VALUES (?, 'user', ?, ?, ?, ?, ?, ?)", [(chat, text[what], at + later, *rest) for chat, what, later, *rest in rows])
+        branch = max(chat for chat, *_ in rows if chat != "tg1")
+        undo = db.execute("INSERT INTO messages(session_id, role, content, timestamp, active) VALUES (?, 'user', 'undo', ?, 1)",
+                          (branch, at + 30)).lastrowid
+    assert decided not in previous_authored(state_db, f"hermes:{branch}:{undo}")
 
 
 def test_undo_reaches_an_ok_whose_turn_was_compacted(state_db):
@@ -1523,9 +1581,13 @@ def test_undo_passes_over_a_message_the_owner_took_back_unless_it_decided(provid
     db.execute("UPDATE messages SET active = 0 WHERE id >= ?", (hidden,))  # Hermes's /undo hides the exchange
     db.commit()
     db.close()
-    say(state_db, "undo")
+    asked = say(state_db, "undo")
     out = _call(provider, "review_claims", action="undo", approval_quote="undo")
     assert [r["id"] for r in out["results"]] == [ids[taken_back == "ok, drop 2"]]
+    # One "undo" undoes once: not when it is called again, nor when Hermes goes on after a restart under the message's id.
+    assert _call(provider, "review_claims", action="undo", approval_quote="undo")["error"] == "nothing_to_undo"
+    goes_on_after_a_restart(state_db, asked, "undo")
+    assert _call(provider, "review_claims", action="undo", approval_quote="undo")["error"] == "nothing_to_undo"
 
 
 def test_a_photo_with_a_caption_holds_when_the_todo_list_joins_it(state_db):
