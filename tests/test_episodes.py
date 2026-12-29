@@ -116,6 +116,32 @@ def test_the_assistants_lane_is_read_again_when_the_rules_change(eps, state_db):
     assert eps.ingest(state_db)["scanned"] == 0
 
 
+@pytest.mark.parametrize("role", ["assistant", "owner"])
+@pytest.mark.parametrize("page", [1, 2000])
+def test_a_password_is_masked_in_a_text_whose_row_hermes_has_deleted(tmp_path, state_db, monkeypatch, role, page):
+    """Also when Hermes wrote the message anew (/retry): the lane holds it once."""
+    monkeypatch.setattr(ep, "SCAN_PAGE", page)
+    said, masked = "The router:\n**Password:** hunter2x\nKeep it.", "The router:\n**Password:** [REDACTED:password_pair]\nKeep it."
+    d = ep.Episodes(tmp_path / "lane.db", model="hash-ngram", role=role)
+    d.ingest(state_db)
+    kept = d.conn.execute("SELECT * FROM episode_messages").fetchall()
+    _add(state_db, [(80, "tg1", ep.MESSAGE_ROLE[role], 1, 0, 1_760_200_000.0, said)])
+    d.conn.executescript(f"""
+        INSERT INTO episode_messages(id, session_id, message_id, ts, text, text_sha) VALUES
+            (900, 'tg1', 70, 5.0, '{said}', 'x'), (901, 'tg1', 71, 6.0, 'The shed: password=hunter2x', 'y'),
+            (902, 'tg1', 95, 7.0, 'The gate, the last row: password=hunter2x', 'z');
+        INSERT INTO episode_chunks(message_ref, seq, text) VALUES (900, 0, 'hunter2x'), (901, 0, 'hunter2x'), (902, 0, 'hunter2x');
+        DELETE FROM episode_state WHERE key LIKE 'rules:%'""")
+    for _ in range(2):
+        d.ingest(state_db)
+        assert [tuple(r) for r in d.conn.execute("SELECT session_id, message_id, ts, text FROM episode_messages WHERE message_id >= 70 ORDER BY message_id")] == [
+            ("tg1", 70, 5.0, masked), ("tg1", 71, 6.0, "The shed: password=[REDACTED:password_pair]"),
+            ("tg1", 95, 7.0, "The gate, the last row: password=[REDACTED:password_pair]")]
+    assert d.conn.execute("SELECT count(*) FROM episode_chunks WHERE text LIKE '%hunter2x%'").fetchone()[0] == 0
+    assert d.conn.execute("SELECT * FROM episode_messages WHERE message_id < 70").fetchall() == kept
+    d.close()
+
+
 def test_the_owners_lane_leaves_out_what_a_compaction_wrote(tmp_path, state_db):
     """It can hold the assistant's reply; the owner's message in it was read where it was sent."""
     reply, end = "Shall I note that you are allergic to penicillin?", "[END OF PRIOR CONTEXT — COMPACTION SUMMARY BELOW]"

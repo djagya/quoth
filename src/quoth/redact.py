@@ -84,7 +84,7 @@ _LABELLED = re.compile(r"(?i)(?:(?<![^\W_])(passwor[dt]|passwd|pwd|passphrase|п
 # What may stand around a label and in front of its value: a code fence, "(router)" before the ":" or the "is", the signs of bold
 # type, a table or a quoted passage, the end of a quote. A quote that opens stays: it tells a value (`_is_value`).
 _DRESS = re.compile(r"```[a-z]*(?=\r?\n)|(?<=\s)[(\[][^()\[\]\n]{1,60}[)\]](?=[\W_]{0,9}(?:[:=]|" + _IS + r"))"
-                    r"|(?<![^\s:=])[*_~|>\\]{1,9}|[*_~|>\\\"'`\u201d\u00bb]{1,9}(?![^\s:=])")
+                    r"|(?<![^\s:=])[*_~|>\\]{1,9}|[*_~|>\\\"'`\u2019\u201c\u201d\u00bb]{1,9}(?![^\s:=])")
 _PLAIN = re.compile(r"[^\w\"'\u201c\u201e\u00ab`]*[^\W\d_]+(?:[-'\u2019/][^\W\d_]+)*\W*")
 _SITE = re.compile(r"[^\W\d_]+(?:\.[^\W\d_]+)+[.,;]?")
 _MIXED_CASE = re.compile(r"[a-zа-яё][A-ZА-ЯЁ]")
@@ -101,9 +101,11 @@ def _is_value(m: re.Match[str]) -> bool:
     """Whether what `_LABELLED` found is a value: it is quoted, or no plain word ("hunter2x", "XkQpLm"), or a ":" or "="
     gives it. After "for the router" a ":" can also begin an explanation: there a plain word is a value only as the last
     one. Prose otherwise ("password manager", "the password is long")."""
-    value, given = m["value"], m["gives"].strip()
+    value, given, after = m["value"], m["gives"].strip(), m.string[m.end("value"):m.end("value") + 1]
+    if after.strip():  # cut: no word is that long
+        return True
     if given == ":" and m["use"]:
-        given = value[-1] in ".!?" or m.string[m.end("value"):m.end("value") + 1] != " "
+        given = value[-1] in ".!?" or after != " "
         if not given and _SITE.fullmatch(value):
             return False
     return bool(given) or not _PLAIN.fullmatch(value) or bool(_MIXED_CASE.search(value))

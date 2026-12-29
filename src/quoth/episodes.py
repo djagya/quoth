@@ -363,35 +363,43 @@ class Episodes:
                         shown = words and any(r.visible or (r.session, r.id) in held for r in sent.copies(row))
                         text, hits = _kept(words if shown else None)
                     if text or not row.joined:  # joined to another message, the row no longer tells what was sent
-                        keep[row.id] = row, text, hits, text and _text_sha(text)
+                        keep[row.id] = row.session, row.id, float(row.at or 0.0), text, hits, text and _text_sha(text)
                     stats["skipped"] += not text
                 if done:
                     last = max(last, newest)
                 with self.lock:
-                    stored = self.conn.execute("SELECT id, session_id, message_id, text_sha FROM episode_messages"
-                                               " WHERE message_id > ? AND message_id <= ? OR message_id IN"
-                                               " (SELECT value FROM json_each(?))", (before, last, json.dumps(list(keep)))).fetchall()
+                    stored = self.conn.execute("SELECT * FROM episode_messages WHERE message_id > ? AND (message_id <= ? OR ?)"
+                                               " OR message_id IN (SELECT value FROM json_each(?))",
+                                               (before, last, done, json.dumps(list(keep)))).fetchall()
                 # What Hermes has rewritten since (a second prompt put into the row) goes too, once a copy brings the message again.
-                # A stored text whose row Hermes has deleted since (also to write it anew: /retry) cannot be checked: it stays.
-                gone = [(r["id"],) for r in stored if r["text_sha"] != keep.get(r["message_id"], [None])[-1]
-                        and (row := sent.row(r["message_id"])) and row.session == r["session_id"]]
+                # A stored text whose row Hermes has deleted since (also to write it anew: /retry) stays, redacted once more.
+                gone, fresh = [], list(keep.values())
+                for old in stored:
+                    if old["text_sha"] == keep.get(old["message_id"], [None])[-1]:
+                        continue
+                    if not (row := sent.row(old["message_id"])) or row.session != old["session_id"]:
+                        text, hits = redact(old["text"])
+                        if text == old["text"]:
+                            continue
+                        fresh.append((old["session_id"], old["message_id"], old["ts"], text, hits, _text_sha(text)))
+                    gone.append((old["id"],))
             with self.lock:
                 self.conn.execute("BEGIN IMMEDIATE")
                 try:
                     self.conn.executemany("DELETE FROM episode_messages WHERE id = ?", gone)
-                    for row, text, hits, sha in keep.values():
+                    for session, message, at, text, hits, sha in fresh:
                         if not text:
                             continue
                         if self.conn.execute("SELECT 1 FROM episode_messages WHERE text_sha = ? LIMIT 1", (sha,)).fetchone():
                             stats["duplicates"] += 1  # a compaction copy of a stored message, or the same words again
                             self.conn.execute("UPDATE episode_messages SET session_id = ?, message_id = ?, ts = ?"
                                               " WHERE text_sha = ? AND message_id > ?",
-                                              (row.session, row.id, float(row.at or 0.0), sha, row.id))
+                                              (session, message, at, sha, message))
                             continue
                         ref = self.conn.execute(
                             "INSERT INTO episode_messages(session_id, message_id, ts, text,"
                             " redactions, text_sha) VALUES (?, ?, ?, ?, ?, ?)",
-                            (row.session, row.id, float(row.at or 0.0), text, hits, sha)).lastrowid
+                            (session, message, at, text, hits, sha)).lastrowid
                         for seq, piece in enumerate(chunk_text(text)):
                             self.conn.execute("INSERT INTO episode_chunks(message_ref, seq, text)"
                                               " VALUES (?, ?, ?)", (ref, seq, piece))

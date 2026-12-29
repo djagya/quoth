@@ -59,6 +59,8 @@ def test_redact_password_pair():
     ("Passphrase password hunter2x", "Passphrase password [REDACTED:password_pair]"),
     ("The passphrase is \"correct horse\"", "The passphrase is [REDACTED:password_pair]"),
     ("Passwort: hunter2x", "Passwort: [REDACTED:password_pair]"),
+    ("„Passwort“: hunter2x", "„Passwort“: [REDACTED:password_pair]"),
+    ("The password is " + "a" * 999 + "1", "The password is [REDACTED:password_pair]"),
     ("**Password:** ||`hunter2x`||", "**Password:** ||[REDACTED:password_pair]"),
     # What one rule hides takes no label and no part of a value from another.
     ("curl -d 'user=admin&password=Xk7q9p#pL2mvT' http://192.0.2.1/login", "curl -d 'user=admin[REDACTED:password_pair]"),
