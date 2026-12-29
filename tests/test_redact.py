@@ -72,6 +72,8 @@ def test_redact_password_pair():
     ("**App password for the mail:** abcd efgh\xa0ijkl mnop", "**App password for the mail:** [REDACTED:password_pair]"),
     ("Password :\n- hunter2x", "Password :\n- [REDACTED:password_pair]"),
     ("WiFi password: 482 177 305 119", "WiFi password: [REDACTED:password_pair]"),
+    ("**Client secret:** `hunter2xyz`", "**Client secret:** [REDACTED:api_key_label]"),
+    ("OAUTH_CLIENT_SECRET=hunter2xyz", "OAUTH_[REDACTED:api_key_label]"),
     ("**Secret key:** `jbsw y3dp ehpk 3pxp`", "**Secret key:** [REDACTED:api_key_label]"),
     ("> **Password:**\n> - hunter2x", "> **Password:**\n> - [REDACTED:password_pair]"),
     ("**Das Kennwort ist:** hunter2x", "**Das Kennwort ist:** [REDACTED:password_pair]"),
@@ -129,6 +131,17 @@ def test_redact_provider_tokens():
     out, _ = redact("sk-proj-abcdefghijklmnop1234567890 and ghp_AbCdEf0123456789AbCdEf0123456789AB")
     assert "sk-proj-" not in out.replace("sk-proj-[REDACTED", "")  # label prefix kept is fine
     assert "ghp_" not in out or out.count("ghp_") == 0
+
+
+@pytest.mark.parametrize("token", ["github_pat_" + "Ab3_x" * 8, "123456789:" + "Ab3_-" * 7])
+def test_a_token_is_known_by_its_shape(token):
+    for text in (f"{token} is the new one", f"`{token}`", f"curl https://api.example.com/bot{token}/getMe" if ":" in token else token):
+        assert redact(text) == (text.replace(token, "[REDACTED:sk_token]"), 1) and holds_secret(text)
+
+
+def test_a_chat_session_is_no_token():
+    text = "agent:main:telegram:dm:123456789:01234567-89ab-cdef-0123-456789abcdef"
+    assert redact(text) == (text, 0) and not holds_secret(text)
 
 
 def test_redact_iban_and_card():
