@@ -74,17 +74,19 @@ def _hidden(sign: str, m: re.Match[str]) -> str:
 # What stands after a label ("password", "passwords", "password's"), which what it is for ("for the router", "for St. Anna",
 # "for the wifi, upstairs,") and an "is", a "was" or a dash may part from it. The match is empty, so that each label is
 # looked at, also one that stands in another or where its value would.
-def _labelled(sign: str, bare: str = r"\s+", far: str = "", near: str = "", inner: str = "", skip: str = "") -> re.Pattern[str]:
+def _labelled(sign: str, bare: str = r"\s+", far: str = "", near: str = "", inner: str = "", skip: str = "",
+              groups: str = "") -> re.Pattern[str]:
     is_ = (r"\s+(?:is|are|was|это|был|[-\u2013\u2014]|(?(de)(?-i:ist|war|lautet)|(?!)))"  # not "for the war room"
            r"(?=" + near + r"[\s:=])")
     gives = r"\s*(?:" + sign + r"|:(?!(?<=\d:)\d))"  # no ":" of a time
     return re.compile(
         r"(?i)(?=(?:(?<!\b1)(password|(?:pass|kenn)wor(?P<de>t)|passwd|pwd|passphrase|парол(?:[ьияею]|ем))"
         r"|(?:api|secret|access|auth|private)[-_ ]?(?:key|token|password|pwd|secret))(?:['\u2019]?s)?(?![^\W_])"
-        r"(?:" + far + r"(?P<use>\s+(?:for|to|of|on|at|fürs?|vom|von|zum|zur|der|des|im|bei|от|для|к|на)\s"
-        r"(?>" + inner + r"[^\n.,;!?:=]|,[^\n.,;!?:=]{1,60},|\.(?:(?=\S)|(?=\s)(?-i:(?<=\.[A-ZА-ЯЁ]\.)|(?<=\b[A-ZА-ЯЁ]\w\.)))){1,120}?)?"
+        r"(?:" + far + r"(?P<use>\s+(?:for|to|of|on|at|fürs?|vom|von|zum|zur|der|des|im|am|bei|beim|от|для|к|на)\s"
+        r"(?>" + inner + r"[^\n.,;!?:=]|,[^\n.,;!?:=]{1,60},"
+        r"|\.(?:(?=\S)|(?=\s)(?-i:(?<=\.[A-ZА-ЯЁ]\.)|(?<=\b[A-ZА-ЯЁ]\w\.)))){1,120}?)?"
         r"(?=" + is_ + "|" + gives + r")|" + near + r")(?:" + is_ + near + r")?"
-        r"(?:(?P<gives>" + gives + r"\s*+" + skip + r")|" + bare + r")(?P<value>(?(1)\S{4,999}|\S{8,999})))")
+        r"(?:(?P<gives>" + gives + r"\s*+" + skip + r")|" + bare + r")(?P<value>(?(1)\S{4,999}|\S{8,999})" + groups + "))")
 
 
 # A text is read twice: as it stands, and with what a chat message dresses a label up in. In front of an "is", or of what
@@ -100,7 +102,8 @@ _READINGS = (_labelled("="), _labelled(
     r"[=|]|(?<=>)(?=[^\s<]{1,99}</)|" + _FENCE, near=_BOLD, inner=_BRACKET + "|",
     far=r"(?:[ \t]*(?:" + _BRACKET + r"|(?<=_)\w{1,60}|[^\w\s:=|.,;!?\u2013\u2014-]|_)){0,30}+",
     skip=r"(?:" + _FENCE + r"|(?![-\u2022]\s)" + _ANY + r"[\s|]\s*+){0,9}+",
-    bare=r"(?:[ \t]*+:[ \t]*+" + _ANY + "|" + _BOLD + r")\s+(?:(?<=\n)[ \t]*(?:[>\u2022-]\s+){1,3})?"))
+    bare=r"(?:[ \t]*+:[ \t]*+" + _ANY + "|" + _BOLD + r")\s+(?:(?<=\n)[ \t]*(?:[>\u2022-]\s+){1,3})?",
+    groups=r"|[^\w\s]{0,3}(?:\d{1,3}(?=(?: \d{1,3}){2,}\b)|\w{4}(?=(?: \w{4}){3,}\b))"))  # "482 177 305", "jbsw y3dp ehpk 3pxp"
 _PLAIN = re.compile(r"[^\w\"'\u201c\u201e\u00ab`]*[^\W\d_]+(?:[-'\u2019/][^\W\d_]+)*\W*")
 _MORE = re.compile(r" [^\S\n]*\S")  # behind a word: its line goes on
 _SITE = re.compile(r"[^\W\d_]+(?:\.[^\W\d_]+)+[.,;]?")
