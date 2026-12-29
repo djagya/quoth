@@ -1,5 +1,6 @@
 """Credential redaction of chat text (used by the episode lanes)."""
 
+import itertools
 import re
 import sys
 
@@ -37,11 +38,86 @@ def test_redact_password_pair():
     ("Your wifi password is **4821 7730 1192 5064**.", "Your wifi password is [REDACTED:password_pair]"),
     ("Your wifi password is `4821 7730 1192 5064`", "Your wifi password is [REDACTED:password_pair]"),
     ("Your API key is 48217730 1192 5064", "Your API key is [REDACTED:api_key_label]"),
+    # Bold type, JSON, a code fence, a table, a variable, a bracket, another label in between.
+    ("**Password:** hunter2x", "**Password:** [REDACTED:password_pair]"),
+    ("**Password**: sunflower", "**Password**: [REDACTED:password_pair]"),
+    ("**Password** hunter2x", "**Password** [REDACTED:password_pair]"),
+    ("**Password (router):** hunter2x", "**Password [REDACTED:password_pair] [REDACTED:password_pair]"),
+    ("__Password__ (router): hunter2x", "__Password__ (router): [REDACTED:password_pair]"),
+    ("**Access password (guest):** hunter2", "**Access password [REDACTED:password_pair] [REDACTED:password_pair]"),
+    ("Password (router) is hunter2x", "Password [REDACTED:password_pair] is [REDACTED:password_pair]"),
+    ("Password (router):\nhunter2x", "Password [REDACTED:password_pair]\n[REDACTED:password_pair]"),
+    ("**Password:**\n```\nhunter2x\n```", "**Password:**\n```\n[REDACTED:password_pair]\n```"),
+    ("1. Password:\n\n   ```text\n   hunter2x\n   ```", "1. Password:\n\n   [REDACTED:password_pair]\n   [REDACTED:password_pair]\n   ```"),
+    ("| Password | hunter2x |", "| Password | [REDACTED:password_pair]"),
+    ("POSTGRES_PASSWORD=hunter2x\nPOSTGRES_USER=ari", "POSTGRES_PASSWORD=[REDACTED:password_pair]\nPOSTGRES_USER=ari"),
+    ('{\\"password\\": \\"hunter2x\\"}', '{\\"password\\": [REDACTED:password_pair]'),
+    ("- **Password for the router:** `hunter2x`", "- **Password for the router:** [REDACTED:password_pair]"),
+    ('{"user": "ari", "password": "hunter2x"}', '{"user": "ari", "password": [REDACTED:password_pair]'),
+    ("The password is:\n\n```\nhunter2x\n```\nKeep it.", "The password is:\n\n```\n[REDACTED:password_pair]\n```\nKeep it."),
+    ("Password (router): hunter2x", "Password [REDACTED:password_pair] [REDACTED:password_pair]"),
+    ("The new password: password hunter2x", "The new password: [REDACTED:password_pair]"),
+    ("Passphrase password hunter2x", "Passphrase password [REDACTED:password_pair]"),
+    ("The passphrase is \"correct horse\"", "The passphrase is [REDACTED:password_pair]"),
+    ("Passwort: hunter2x", "Passwort: [REDACTED:password_pair]"),
+    ("Das Passwort für den Router lautet hunter2x", "Das Passwort für den Router lautet [REDACTED:password_pair]"),
+    ("The password for the war room is hunter2x", "The password for the war room is [REDACTED:password_pair]"),
+    ("Password for the IST office: hunter2x", "Password for the IST office: [REDACTED:password_pair]"),
+    ("Adminpasswort: hunter2x", "Adminpasswort: [REDACTED:password_pair]"),
+    ("dbPassword=hunter2x", "dbPassword=[REDACTED:password_pair]"),
+    ("DB2PASSWORD=hunter2x", "DB2PASSWORD=[REDACTED:password_pair]"),
+    ("Passwort der Fritzbox: hunter2x", "Passwort der Fritzbox: [REDACTED:password_pair]"),
+    ("**Password for the wifi:** sunflower  \nnext", "**Password for the wifi:** [REDACTED:password_pair]\nnext"),
+    ("**Password for the wifi:** sunflower 🌻", "**Password for the wifi:** [REDACTED:password_pair]"),
+    ("**App password for the mail:** abcd efgh\xa0ijkl mnop", "**App password for the mail:** [REDACTED:password_pair]"),
+    ("Password :\n- hunter2x", "Password :\n- [REDACTED:password_pair]"),
+    ("WiFi password: 482 177 305 119", "WiFi password: [REDACTED:password_pair]"),
+    ("**Secret key:** `jbsw y3dp ehpk 3pxp`", "**Secret key:** [REDACTED:api_key_label]"),
+    ("> **Password:**\n> - hunter2x", "> **Password:**\n> - [REDACTED:password_pair]"),
+    ("**Das Kennwort ist:** hunter2x", "**Das Kennwort ist:** [REDACTED:password_pair]"),
+    ("вход с паролем hunter2x", "вход с паролем [REDACTED:password_pair]"),
+    ("„Passwort“: hunter2x", "„Passwort“: [REDACTED:password_pair]"),
+    ("»Passwort«: hunter2x", "»Passwort«: [REDACTED:password_pair]"),
+    ("The password is " + "a" * 999 + "1", "The password is [REDACTED:password_pair]"),
+    ("**Password:** ||`hunter2x`||", "**Password:** ||[REDACTED:password_pair]"),
+    ("|Password|hunter2x|", "|Password|[REDACTED:password_pair]"),
+    ("| **Password** | sunflower |", "| **Password** | [REDACTED:password_pair]"),
+    ("| Password for the wifi | `hunter2x` |", "| Password for the wifi | [REDACTED:password_pair]"),
+    ("| Password for the wifi: | sunflower |", "| Password for the wifi: | [REDACTED:password_pair]"),
+    ("**Password** *(guest network)*: hunter2x", "**Password** *(guest network)*: [REDACTED:password_pair]"),
+    ("**Password:**\n```JSON \nhunter2x\n```", "**Password:**\n```JSON \n[REDACTED:password_pair]\n```"),
+    ("**Password:**\n> hunter2x", "**Password:**\n> [REDACTED:password_pair]"),
+    ("Passwort für den Router: hunter2x", "Passwort für den Router: [REDACTED:password_pair]"),
+    ("Password (router) for guests: hunter2x", "Password [REDACTED:password_pair] for guests: [REDACTED:password_pair]"),
+    ("**The password is** hunter2x", "**The password [REDACTED:password_pair] [REDACTED:password_pair]"),
+    ("**Password (router) is:** hunter2x", "**Password [REDACTED:password_pair] is:** [REDACTED:password_pair]"),
+    ("The password for the server (192.0.2.1:22) is hunter2x", "The password for the server (192.0.2.1:22) is [REDACTED:password_pair]"),
+    ("Passwort vom Router:\n- hunter2x", "Passwort vom Router:\n- [REDACTED:password_pair]"),
+    ("DB_PASSWORD_PROD=hunter2x", "DB_PASSWORD_PROD=[REDACTED:password_pair]"),
+    ("The new password\n\n```\nhunter2x\n```", "The new password\n\n```\n[REDACTED:password_pair]\n```"),
+    ("**Password (router)**\n```\nsunflower\n```", "**Password [REDACTED:password_pair]\n```\n[REDACTED:password_pair]\n```"),
     # What one rule hides takes no label and no part of a value from another.
     ("curl -d 'user=admin&password=Xk7q9p#pL2mvT' http://192.0.2.1/login", "curl -d 'user=admin[REDACTED:password_pair]"),
     ("AT61 1904 3002 3457 3201 PASSWORD: hunter2x", "[REDACTED:iban]: [REDACTED:password_pair]")])
 def test_what_the_ledger_refuses_after_a_label_is_masked(text, masked):
     assert redact(text) == (masked, masked.count("[REDACTED:")) and holds_secret(text)
+
+
+@pytest.mark.parametrize("worn", [
+    "{}", "**{}**", "__{}__", "~~{}~~", '"{}"', "\u00ab{}\u00bb", "`{}`", "**`{}`**", "({})", "[{}]", "||{}||", "<b>{}</b>", '\\"{}\\"',
+    "{} \U0001f511"])
+def test_a_value_is_found_behind_a_label_whatever_dresses_it_up(worn):
+    """Every dress with every kind of sign that gives a value, inside it and behind it, and all that may stand in front of the
+    value. An item of a list is one only when it is no plain word."""
+    shown = []
+    for label, sign, value in itertools.product(
+            ("Password", "Password (router)", "Password (router) (new)", "DB_PASSWORD", "API key", "Password for the router (192.0.2.1:80, upstairs)"),
+            (":", "=", " |", " :=", " =>", ""), ("sunflower", "**sunflower**", "`Sun88flower`")):
+        for between in ("\n```\n", "\n\n   ```text\n   ", "\n~~~\n", *((" ", "\n", "\n\n> ", " ** ") if sign else ()),
+                        *(("\n- ",) if sign == ":" and "8" in value and "|" not in worn else ())):
+            shown += [text for text in (worn.format(label) + sign + between + value, worn.format(label + sign) + between + value)
+                      if value.strip("*`") in redact(text)[0] or not holds_secret(text)]
+    assert not shown
 
 
 def test_a_password_for_a_card_is_masked_beside_its_number():
@@ -67,6 +143,15 @@ def test_redact_leaves_plain_text_alone():
     out, hits = redact(text)
     assert out == text
     assert hits == 0
+
+
+@pytest.mark.parametrize("text", [
+    "```\necho $DB_PASSWORD\n```\n\nThen restart the gateway.",  # a code fence that closes
+    "Passwords:\n- never reuse them.", "Two passwords: one for work, one for home.",
+    "The password is only ever used once here.", "The API key from June 2024 will expire.", "The owner moved from LastPass passwords -> 1Password.",
+    "Follows this advice on passwords for the family: longer = better."])
+def test_what_stands_behind_a_label_stays_when_it_is_no_value(text):
+    assert redact(text) == (text, 0) and not holds_secret(text)
 
 
 def test_redact_bearer_concatenated_no_whitespace():
