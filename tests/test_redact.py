@@ -50,7 +50,7 @@ def test_redact_password_pair():
     ("1. Password:\n\n   ```text\n   hunter2x\n   ```", "1. Password:\n\n   [REDACTED:password_pair]\n   [REDACTED:password_pair]\n   ```"),
     ("| Password | hunter2x |", "| Password | [REDACTED:password_pair]"),
     ("POSTGRES_PASSWORD=hunter2x\nPOSTGRES_USER=ari", "POSTGRES_PASSWORD=[REDACTED:password_pair]\nPOSTGRES_USER=ari"),
-    ('{\\"password\\": \\"hunter2x\\"}', '{\\"password\\": \\[REDACTED:password_pair]'),
+    ('{\\"password\\": \\"hunter2x\\"}', '{\\"password\\": [REDACTED:password_pair]'),
     ("- **Password for the router:** `hunter2x`", "- **Password for the router:** [REDACTED:password_pair]"),
     ('{"user": "ari", "password": "hunter2x"}', '{"user": "ari", "password": [REDACTED:password_pair]'),
     ("The password is:\n\n```\nhunter2x\n```\nKeep it.", "The password is:\n\n```\n[REDACTED:password_pair]\n```\nKeep it."),
@@ -62,20 +62,38 @@ def test_redact_password_pair():
     ("„Passwort“: hunter2x", "„Passwort“: [REDACTED:password_pair]"),
     ("»Passwort«: hunter2x", "»Passwort«: [REDACTED:password_pair]"),
     ("The password is " + "a" * 999 + "1", "The password is [REDACTED:password_pair]"),
-    ("**Password:** ||`hunter2x`||", "**Password:** [REDACTED:password_pair]"),
+    ("**Password:** ||`hunter2x`||", "**Password:** ||[REDACTED:password_pair]"),
     ("|Password|hunter2x|", "|Password|[REDACTED:password_pair]"),
     ("| **Password** | sunflower |", "| **Password** | [REDACTED:password_pair]"),
     ("| Password for the wifi | `hunter2x` |", "| Password for the wifi | [REDACTED:password_pair]"),
-    ("| Password for the wifi: | sunflower |", "| Password for the wifi: [REDACTED:password_pair]"),
+    ("| Password for the wifi: | sunflower |", "| Password for the wifi: | [REDACTED:password_pair]"),
     ("**Password** *(guest network)*: hunter2x", "**Password** *(guest network)*: [REDACTED:password_pair]"),
     ("**Password:**\n```JSON \nhunter2x\n```", "**Password:**\n```JSON \n[REDACTED:password_pair]\n```"),
     ("**Password:**\n> hunter2x", "**Password:**\n> [REDACTED:password_pair]"),
     ("Passwort für den Router: hunter2x", "Passwort für den Router: [REDACTED:password_pair]"),
+    ("Password (router) for guests: hunter2x", "Password [REDACTED:password_pair] for guests: [REDACTED:password_pair]"),
+    ("Passwort vom Router:\n- hunter2x", "Passwort vom Router:\n- [REDACTED:password_pair]"),
+    ("DB_PASSWORD_PROD=hunter2x", "DB_PASSWORD_PROD=[REDACTED:password_pair]"),
+    ("The new password\n\n```\nhunter2x\n```", "The new password\n\n```\n[REDACTED:password_pair]\n```"),
+    ("**Password (router)**\n```\nsunflower\n```", "**Password [REDACTED:password_pair]\n```\n[REDACTED:password_pair]\n```"),
     # What one rule hides takes no label and no part of a value from another.
     ("curl -d 'user=admin&password=Xk7q9p#pL2mvT' http://192.0.2.1/login", "curl -d 'user=admin[REDACTED:password_pair]"),
     ("AT61 1904 3002 3457 3201 PASSWORD: hunter2x", "[REDACTED:iban]: [REDACTED:password_pair]")])
 def test_what_the_ledger_refuses_after_a_label_is_masked(text, masked):
     assert redact(text) == (masked, masked.count("[REDACTED:")) and holds_secret(text)
+
+
+@pytest.mark.parametrize("worn", [
+    "{}", "**{}**", "__{}__", "~~{}~~", '"{}"', "\u00ab{}\u00bb", "`{}`", "**`{}`**", "({})", "[{}]", "||{}||", "<b>{}</b>", '\\"{}\\"',
+    "{} \U0001f511"])
+def test_a_value_is_found_behind_a_label_whatever_dresses_it_up(worn):
+    """Every dress with every kind of sign that gives a value and all that may stand in front of the value."""
+    shown = [text for label in ("Password", "Password (router)", "Password (router) (new)", "DB_PASSWORD", "API key")
+             for sign in (":", "=", " |", " :=", " =>", "")
+             for between in ("\n```\n", "\n\n   ```text\n   ", "\n~~~\n") + ((" ", "\n", "\n\n> ", " ** ") if sign else ())
+             for value in ("sunflower", "**sunflower**", "`sunflower`")
+             if "sunflower" in redact(text := worn.format(label) + sign + between + value)[0] or not holds_secret(text)]
+    assert not shown
 
 
 def test_a_password_for_a_card_is_masked_beside_its_number():
@@ -101,6 +119,14 @@ def test_redact_leaves_plain_text_alone():
     out, hits = redact(text)
     assert out == text
     assert hits == 0
+
+
+@pytest.mark.parametrize("text", [
+    "```\necho $DB_PASSWORD\n```\n\nThen restart the gateway.",  # a code fence that closes
+    "Passwords:\n- never reuse them.", "The owner moved from LastPass passwords -> 1Password.",
+    "Follows this advice on passwords for the family: longer = better."])
+def test_what_stands_behind_a_label_stays_when_it_is_no_value(text):
+    assert redact(text) == (text, 0) and not holds_secret(text)
 
 
 def test_redact_bearer_concatenated_no_whitespace():

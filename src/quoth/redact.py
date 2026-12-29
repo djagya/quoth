@@ -45,13 +45,13 @@ _REDACTIONS: list[tuple[str, re.Pattern[str]]] = [
 # What is hidden is overwritten character by character, so what is left keeps its place: with a sign for each placeholder's
 # name, the last code points of Unicode, which are private and which no pattern but `link_token` names. Where rules hide the
 # same, the first of these names it (the highest sign).
-_NAMES = ["password_pair", "api_key_label"] + [name for name, _ in _REDACTIONS]  # the first two: found by `_LABELLED`
+_NAMES = ["password_pair", "api_key_label"] + [name for name, _ in _REDACTIONS]  # the first two: found by `_READINGS`
 _SIGNS = [chr(0x10ffff - i) for i in range(len(_NAMES))]
 
 
 def redact(text: str) -> tuple[str, int]:
     """Replace credential-looking fragments. Returns (text, hit_count). Every rule the ledger refuses by (the list above and
-    `_LABELLED`) reads the text as it came, and the list also what its rules before have left: what any of them finds is hidden.
+    `_READINGS`) reads the text as it came, and the list also what its rules before have left: what any of them finds is hidden.
     What stands after a label is hidden to the end of its line: where a password ends ("4F2A 9B1C 77DE", a phrase) no sign tells."""
     labelled = list(text)
     for m in _values(text):
@@ -72,44 +72,50 @@ def _hidden(sign: str, m: re.Match[str]) -> str:
 
 
 # What stands after a label ("password", "passwords", "password's"), which what it is for ("for the router", "for St. Anna",
-# "for the wifi, upstairs,") and an "is", a "was" or a dash may part from it. The match takes the label alone, so that each one is
-# looked at, also one that stands where another's value would.
-_IS = r"\s+(?:is|are|was|это|был|[-\u2013\u2014])(?=[\s:=])"
-_GIVES = r"\s*(?:=|:(?!(?<=\d:)\d))"  # no ":" of a time
-_LABELLED = re.compile(r"(?i)(?:(?<![^\W_])(passwor[dt]|passwd|pwd|passphrase|парол[ьи])|(?:api|secret|access|auth|private)[-_ ]?"
-                       r"(?:key|token|password|pwd|secret))(?:['\u2019]?s)?\b"
-                       r"(?=(?P<use>\s+(?:for|to|of|on|at|für|от|для|к|на)\s(?:[^\n.,;!?:=]|,[^\n.,;!?:=]{1,60},"
-                       r"|\.(?:(?=\S)|(?=\s)(?-i:(?<=\.[A-ZА-ЯЁ]\.)|(?<=\b[A-ZА-ЯЁ]\w\.)))){1,120}?(?=" + _IS + "|" + _GIVES + r"))?"
-                       r"(?:" + _IS + r")?(?P<gives>" + _GIVES + r"\s*|\s+)"
-                       r"(?P<value>(?:=+[ \t]*)?(?(1)\S{4,999}|\S{8,999})))")
-# What may stand around a label and in front of its value: a code fence, "(router)" before what gives the value, the ">" of a
-# quoted passage, the signs of bold type, the end of a quote. A quote that opens stays: it tells a value (`_is_value`).
-_DRESS = re.compile(r"```[^\s`]*[ \t]*(?=\r?\n(?![ \t]*```))|(?<=\n)[ \t]{0,9}>[ >]{0,9}"
-                    r"|(?<=[\s*_~|])[(\[][^()\[\]\n]{1,60}[)\]](?=[\W_]{0,9}(?:[:=|]|" + _IS + r"))"
-                    r"|(?<![^\s:=|])[*_~\\]{1,9}|[*_~\\\"'`\u2018\u2019\u201c\u201d\u00ab\u00bb]{1,9}(?![^\s:=|])")
+# "for the wifi, upstairs,") and an "is", a "was" or a dash may part from it. The match is empty, so that each label is
+# looked at, also one that stands in another or where its value would.
+def _labelled(sign: str, far: str = "", near: str = "", skip: str = "", bare: str = r"\s+") -> re.Pattern[str]:
+    is_ = r"\s+(?:is|are|was|это|был|[-\u2013\u2014])(?=[\s:=])"
+    gives = r"\s*(?:" + sign + r"|:(?!(?<=\d:)\d))"  # no ":" of a time
+    return re.compile(
+        r"(?i)(?=(?:(?<![^\W_])(passwor[dt]|passwd|pwd|passphrase|парол[ьи])|(?:api|secret|access|auth|private)[-_ ]?"
+        r"(?:key|token|password|pwd|secret))(?:['\u2019]?s)?(?![^\W_])"
+        r"(?:" + far + r"(?P<use>\s+(?:for|to|of|on|at|fürs?|vom|zum|от|для|к|на)\s(?:[^\n.,;!?:=]|,[^\n.,;!?:=]{1,60},"
+        r"|\.(?:(?=\S)|(?=\s)(?-i:(?<=\.[A-ZА-ЯЁ]\.)|(?<=\b[A-ZА-ЯЁ]\w\.)))){1,120}?)?"
+        r"(?=" + is_ + "|" + gives + r")|" + near + r")"
+        r"(?:" + is_ + r")?(?:(?P<gives>" + gives + r"\s*+" + skip + r")|" + bare + r")(?P<value>(?(1)\S{4,999}|\S{8,999})))")
+
+
+# A text is read twice: as it stands, and with what a chat message dresses a label up in. In front of an "is", or of what gives
+# the value (here also a table's "|" and a code fence), that is any sign, a bracket or tag, and the rest of a variable's name;
+# in front of a bare value the signs of bold type and quotes. Behind what gives the value, words of signs alone and a code
+# fence's first line are passed over. An item of a list on the next line counts as a bare value ("Passwords:\n- never …").
+_FENCE = r"(?:> )?(?:```|~~~)[^\n`]{0,60}\n(?!\s*(?:\n|```|~~~))"  # one that opens: no blank line behind it
+_READINGS = (_labelled("="), _labelled(
+    "[=|]|" + _FENCE, near=r"[*_~\\`\"'\u2018\u2019\u201c\u201d\u00ab\u00bb]*+",
+    far=r"(?:[ \t]*(?:[(\[<][^()\[\]<>\n]{1,60}[)\]>]|(?<=_)\w{1,60}|[^\w\s:=|.,;!?\u2013\u2014-]|_)){0,30}+",
+    skip=r"(?:" + _FENCE + r"|(?![-\u2022]\s)(?:[^\w\s.,;!?|]|_)*+[\s|]\s*+){0,9}+",
+    bare=r":?\s+(?:(?<=\n)[ \t]*[>\u2022-]\s+)?"))
 _PLAIN = re.compile(r"[^\w\"'\u201c\u201e\u00ab`]*[^\W\d_]+(?:[-'\u2019/][^\W\d_]+)*\W*")
-_MORE = re.compile(r" +[^\s=]")
 _SITE = re.compile(r"[^\W\d_]+(?:\.[^\W\d_]+)+[.,;]?")
 _MIXED_CASE = re.compile(r"[a-zа-яё][A-ZА-ЯЁ]")
 _CARD_START = re.compile(r"4|5[1-5]|2[2-7]|3[04-9]|6")  # what card networks issue: no year, no phone's 0
 
 
 def _values(text: str) -> Iterator[re.Match[str]]:
-    """What stands behind the labels in `text`: as it came, and once more with blanks for what dresses them up (`_DRESS`) and
-    a "=" for the "|" between a table's cells."""
-    for view in (text, _DRESS.sub(lambda m: " " * len(m[0]), text).replace("|", "=")):
-        yield from filter(_is_value, _LABELLED.finditer(view))
+    """What stands behind the labels in `text`."""
+    return (m for reading in _READINGS for m in reading.finditer(text) if _is_value(m))
 
 
 def _is_value(m: re.Match[str]) -> bool:
-    """Whether what `_LABELLED` found is a value: it is quoted, or no plain word ("hunter2x", "XkQpLm"), or a ":" or "="
+    """Whether what `_READINGS` found is a value: it is quoted, or no plain word ("hunter2x", "XkQpLm"), or a ":" or "="
     gives it. After "for the router" a ":" can also begin an explanation: there a plain word is a value only as the last
     one. Prose otherwise ("password manager", "the password is long")."""
-    value, given, after = m["value"], m["gives"].strip(), m.string[m.end("value"):m.end("value") + 1]
+    value, given, after = m["value"], m["gives"], m.string[m.end("value"):m.end("value") + 1]
     if after.strip():  # cut: no word is that long
         return True
-    if given == ":" and m["use"] and value[0] != "=":
-        given = value[-1] in ".!?" or not _MORE.match(m.string, m.end("value"))
+    if m["use"] and given and not set("=|`~") & set(given):
+        given = value[-1] in ".!?" or after != " "
         if not given and _SITE.fullmatch(value):
             return False
     return bool(given) or not _PLAIN.fullmatch(value) or bool(_MIXED_CASE.search(value))
