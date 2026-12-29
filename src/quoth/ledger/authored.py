@@ -33,8 +33,10 @@ HERMES_PROMPTS = (
     "Continue from the compressed conversation context above.",
     "The interrupted request was:\n<interrupted_request>",
 )
-# Hermes display kinds of rows the gateway injects into a chat as role='user'.
-INJECTED_DISPLAY_KINDS = ("internal_notification", "hidden", "async_delegation_complete")
+# Hermes display kinds of rows the gateway injects into a chat as role='user': what it wrote by itself (its MACHINERY_DISPLAY_KINDS,
+# gateway/response_filters.py), and "hidden", which a message of the owner's can get too.
+BY_ITSELF_KINDS = ("internal_notification", "async_delegation_complete", "process_complete")
+INJECTED_DISPLAY_KINDS = ("hidden", *BY_ITSELF_KINDS)
 STRIPPABLE_RUNTIME_NOTE_PREFIXES = ("[System note:", "[Note: ")
 _LANGUAGE_SERVER = "[System note: the language server reported"  # what follows this one is Hermes's too
 
@@ -49,6 +51,8 @@ _NAME = r"(?:[^\[\]\n]|\[[^\[\]\n]{0,240}\]){1,240}"
 SENDER_TAG = (r"\[(?!(?:Goal set|Delivered from|The user|SYSTEM|CONTEXT|OUT-OF-BAND|kanban|browser-control)\b"
               r"|(?:Discussion|IMPORTANT|Note|System(?: note)?):|/|\d{4}-\d|\d\d?:\d|\[[^\[\]\n]*\]\])" + _NAME + r"\]")
 _LEADING_TAG_RE = re.compile(r"^(?:" + SENDER_TAG + r"(?: +|$)|\[" + _NAME + r"\|\d+\]\n)")
+# With this Hermes goes on after a restart, under the id and the time of the message whose turn was cut.
+_RESTARTED = "[System note: The previous turn was interrupted by "
 # How Hermes starts a reply (gateway/inbound_reply_context.py): `[Replying to: "…"]`, or with what it replies to named
 # ("your previous message", a scheduled report). Before the text it can also put where a message sent while it was at work
 # came from, as JSON (gateway/run_busy.py), when it was sent (gateway/message_timestamps.py), and the skills that changed.
@@ -76,9 +80,6 @@ _FILE_NOTE_RE = re.compile(
     r"(?m)^(?:" + SENDER_TAG + r"\s+)?\[(?:Replied-to \w+|User sent [\w ]+:"
     r"|Telegram [^\]\n]+ skipped:|The user attempted to send|voice message could not be transcribed)[^\]\n]*\]"
     r"(?: \[Any transcript quoted above[^\]\n]*\])?\s*$")
-# How a row begins that Hermes writes for something the owner sent (a reply, a file, a command, a message while it works).
-_FOR_OWNER_RE = re.compile(re.escape(_REPLY) + r"|\[The user |\[OUT-OF-BAND USER MESSAGE|" + _COMMAND
-                           + _FILE_NOTE_RE.pattern.removeprefix("(?m)"), re.MULTILINE)
 # What Hermes adds behind a message: lines that are brackets whole, and what the owner's "@file:" or "@url:" named.
 _NOTE_RE = re.compile(r"(?:\[[^\]]*\] ?)+")
 _ATTACHED_RE = re.compile(r"(?s)\n\n--- (?:Context Warnings|Attached Context) ---\n.*")
@@ -250,15 +251,6 @@ def _typed(raw: str) -> str:
     return "" if _HERMES_RE.match(raw) else raw
 
 
-def not_injected_sql(db: sqlite3.Connection, alias: str = "m") -> str:
-    """SQL clause excluding injected display kinds, when this state.db records them."""
-    columns = {r[1] for r in db.execute("PRAGMA table_info(messages)")}
-    if "display_kind" not in columns:
-        return ""
-    kinds = ", ".join(f"'{k}'" for k in INJECTED_DISPLAY_KINDS)
-    return f" AND COALESCE({alias}.display_kind, '') NOT IN ({kinds})"
-
-
 def _authored(content: str | None, source: str) -> str | None:
     """The owner-authored payload of a user message's `content` from a session of `source`: the owner's own text,
     the turn a compaction carrier holds, as listed and quoted."""
@@ -291,13 +283,23 @@ class _Row(NamedTuple):
     visible: int
     content: str
     source: str
-    injected: int
+    kind: str | None  # Hermes's mark on a row that is not a message of the chat (`INJECTED_DISPLAY_KINDS`)
     tools: int  # it calls tools
     ident: str | None  # the chat platform's id of the message; a /branch copy has none
+    branched: int  # a /branch copied it, without its id, mark and list of joined messages: it is older than its chat
 
     @property
     def locator(self) -> str:
         return f"hermes:{self.session}:{self.id}"
+
+    @property
+    def injected(self) -> bool:
+        return self.kind in INJECTED_DISPLAY_KINDS
+
+    @property
+    def by_itself(self) -> bool:
+        """Whether Hermes says it wrote this by itself. What it did not mark, or joined another message to, may be the owner's."""
+        return self.kind in BY_ITSELF_KINDS and not self.joined
 
 
 class _Sent:
@@ -307,20 +309,24 @@ class _Sent:
     joins a neighbour to it, or folds the assistant's reply into a user row. A row that is the first to hold a message
     and joins another to it (Hermes's /retry, a message sent while the chat was busy) is nobody's words: which are whose
     is not known. So is one with the start of a reply or a notice inside (`_JOINED_RE`): an older Hermes joined without a note.
+    So is a /branch copy with an empty line in it, which Hermes puts between two, unless a message no /branch copied holds the
+    same words.
     Hermes's /branch, and a Hermes from before `message_uid`, copy rows without the uid: a row with an earlier one's time
-    that begins with its words is that row's message, unless the chat platform gave the two an id each. The database can be many
-    GB: only the rows a question needs are read, and of the sessions they are in the ids."""
+    that begins with its words is that row's message, unless the chat platform gave the two an id each or the row is a notice
+    of Hermes's, which is known by its uid only. The database can be many GB: only the rows a question needs are read, and of
+    the sessions they are in the ids."""
 
     def __init__(self, db: sqlite3.Connection):
         db.execute("BEGIN")  # one state of the database throughout
         self.db = db
         columns = {r[1] for r in db.execute("PRAGMA table_info(messages)")}
-        uid, joined, ident = (f"m.{c}" if c in columns else "NULL"
-                              for c in ("message_uid", "absorbed_message_uids", "platform_message_id"))
+        uid, joined, ident, kind = (f"m.{c}" if c in columns else "NULL"
+                                    for c in ("message_uid", "absorbed_message_uids", "platform_message_id", "display_kind"))
         tools = "coalesce(trim(m.tool_calls), '') NOT IN ('', '[]', 'null')" if "tool_calls" in columns else "0"
         rows = "FROM messages m LEFT JOIN sessions s ON s.id = m.session_id WHERE m.role IN ('user', 'assistant') AND"
         self._sql = (f"SELECT m.id, m.session_id, m.role, m.timestamp, {uid}, {joined}, m.active = 1 OR m.compacted = 1,"
-                     f" m.content, s.source, NOT (1{not_injected_sql(db)}), {tools}, {ident} {rows} ")
+                     f" m.content, s.source, {kind}, {tools}, {ident},"
+                     f" {ident} IS NULL AND m.timestamp < s.started_at AND instr(s.model_config, '\"_branched_from\"') > 0 {rows} ")
         self._family_rows = " m.session_id IN (SELECT value FROM json_each(?)) ORDER BY m.id"
         self._ids_sql = f"SELECT m.id, {uid}, {joined}, m.session_id IN {_CHATS_SQL} {rows}{self._family_rows}"
         self._families: dict[str, tuple[str, dict[str, list[tuple[int, bool, bool]]]]] = {}  # by session
@@ -365,9 +371,10 @@ class _Sent:
             return row
         if row.id not in self._messages:
             first = self._first(row.session, row.uid) or row
-            twin = next((r for r in self._sent_at(first.at) if r.id < first.id and _begins(first, r)
-                         and not (r.ident and first.ident and r.ident != first.ident)), None)
-            self._messages[row.id] = self.message(twin) if twin else first
+            twin = next((r for r in self._sent_at(first.at) if r.id < first.id and _repeats(first, r)), None)
+            sent = self.message(twin) if twin else first
+            # A notice of Hermes's is known by its uid only: a copy without it can hold a message of the owner's too.
+            self._messages[row.id] = first if sent.kind in BY_ITSELF_KINDS else sent
         return self._messages[row.id]
 
     def copies(self, sent: _Row) -> list[_Row]:
@@ -379,23 +386,20 @@ class _Sent:
         """The owner's words in the message `sent`, or None when it is not theirs. A row a compaction merged a summary onto can
         hold the assistant's reply: should the row that was sent be gone, nobody's."""
         words = _authored(sent.content, sent.source) if sent.role == "user" and not (sent.injected or sent.joined) else None
-        return None if (words is None or _MERGED_DELIMITER in sent.content or _JOINED_RE.search(words)
-                        or self._noticed(sent)) else words
-
-    def hermes(self, sent: _Row) -> bool:
-        """Whether Hermes wrote the message `sent` by itself. Not so a joined row, nor what it writes for something the owner
-        sent (a reply, a file, a picture, a voice note, a command), whether or not their words can be told in it."""
-        turn = _strip_leading_runtime_notes(_live_turn(sent.content))
-        turn = _LEADING_TAG_RE.sub("", turn) or turn
-        return bool(sent.injected) or self._noticed(sent) or not (sent.joined or re.search(_PICTURE, sent.content, re.M)) and (
-            not turn or bool(_HERMES_RE.match(turn) and not _FOR_OWNER_RE.match(turn)))
+        if words is None or _MERGED_DELIMITER in sent.content or _JOINED_RE.search(words) or self._noticed(sent):
+            return None
+        if not (sent.branched and "\n\n" in sent.content):
+            return words
+        firsts = (self._first(r.session, r.uid) or r for r in self._sent_at(sent.at))
+        return words if any(not r.branched and self.owners(r) == words for r in firsts) else None
 
     def _noticed(self, sent: _Row) -> bool:
         """Whether `sent` is a notice of Hermes's (or the assistant's text) that lost its mark: a /branch copies it without,
-        and the row that has it can be a later one (/retry) or a terminal's (a chat it handed to Telegram)."""
+        and the row that has it can be a later one (/retry), a terminal's (a chat it handed to Telegram) or in a chat no longer linked.
+        Of a row that holds two messages the mark does not say which: a compaction puts the owner's last one in front of a notice."""
         family = self._family(sent.session)[0]
-        for row in self.rows(f"m.timestamp = ? AND{self._family_rows}", sent.at, family):
-            if _begins(sent, row) and any(r.injected or r.role == "assistant" for r in (
+        for row in (*self._sent_at(sent.at), *self.rows(f"m.timestamp = ? AND{self._family_rows}", sent.at, family)):
+            if _begins(sent, row) and any(r.injected and not r.joined or r.role == "assistant" for r in (
                     row, *(self.row(i) for i, own, _ in self._holding(row.session, row.uid) if own))):
                 return True
         return False
@@ -431,6 +435,13 @@ class _Sent:
 
 def _uids(joined: str | None) -> list[str]:
     return json.loads(joined or "[]") or []
+
+
+def _repeats(row: _Row, earlier: _Row) -> bool:
+    """Whether `row`, of the time of `earlier`, is that message again. Two ids of the chat platform are two messages."""
+    if row.ident and earlier.ident and (row.ident != earlier.ident or row.content.startswith(_RESTARTED)):
+        return row.ident == earlier.ident
+    return _begins(row, earlier)
 
 
 def _begins(row: _Row, earlier: _Row) -> bool:
@@ -510,7 +521,7 @@ MAX_REPLIED_CHARS = 1000  # of the text it replies to, half from each end: what 
 def _listed(sent: _Sent, message: _Row, words: str) -> dict:
     """The owner's `message` whole, credentials redacted: `text` is `words`; `replying_to` what they answer, as Hermes
     quoted it above them: anyone's words, to know what the owner's point to, never evidence."""
-    replied = _authored_payload(_live_turn(_transport_text(message.content)))[1]
+    replied = _authored_payload(_live_turn(message.content))[1]
     return {"locator": message.locator, "timestamp": _utc(message.at), "text": redact(words)[0],
             "copies": [r.locator for r in sent.copies(message)]} | ({"replying_to": redact(replied)[0]} if replied else {})
 
@@ -808,7 +819,7 @@ def previous_authored(state_db: str | Path, locator: str) -> list[str]:
         with _open(state_db) as db:
             sent = _Sent(db)
             for row, shown in sent.chat(match["session"], "user"):
-                if row.id < int(match["message"]) and not sent.hermes(row):
+                if row.id < int(match["message"]) and not row.by_itself:
                     if sent.owners(row):
                         found.append(row.locator)
                     if shown:

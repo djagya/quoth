@@ -275,24 +275,27 @@ stale (fail closed).
 join a neighbour to it, or write the assistant's reply as a user row. So whose words a row holds is read in one place
 (`authored._Sent`), for approvals, quotes and `owner_messages` alike: from the first row with its `message_uid`, as the message
 was sent. A copy without that uid (Hermes's `/branch`, a compaction before late September 2026) is known by its time and the
-words it begins with (two messages with an id each from the chat platform are two). A quote that is only in a neighbour, in replied-to text or in the assistant's reply is not the owner's.
+words it begins with (two messages with an id each from the chat platform are two; Hermes's note on a turn a restart cut, under its message's id, is that message). A quote that is only in a neighbour, in replied-to text or in the assistant's reply is not the owner's.
 Nor is anything in a message whose first row already holds another one, or a second reply's header (whose words are whose is
-not known there: Hermes's `/retry` stores such rows anew) or a notice of Hermes's, or in a reply that holds `"]` and an empty line
+not known there: Hermes's `/retry` stores such rows anew) or a notice of Hermes's, or in a `/branch` copy with an empty line in it
+(Hermes joins two messages with one, and the copy does not say so; a reply has one too) when no message that a `/branch` did not copy holds the same words, or in a reply that holds `"]` and an empty line
 twice, wherever they stand, or ends with `"]`: the end of the quoted text is not known then. (A reply by voice is one, in the wrapper Hermes used until
-the summer of 2026.) Ask the owner to say it again.
+the summer of 2026.) Ask the owner to say it again. A joined message sent again with `/retry` is a new one, all of it the owner's: nothing in it tells.
 Hermes also writes user rows of its own and marks most of them (`display_kind`). A copy that lost the mark (`/branch`) is
 known by the marked row of its time; those Hermes never marks, by their first character: once the sender's tag and Hermes's
 wrappers are cut, a message that begins with a bracket and a Latin letter or a slash is Hermes's, a link and a
-label of one word (`[TODO]: text`) aside. The few it writes without a bracket are listed by name (`HERMES_PROMPTS`, `_COMMAND`). After a Hermes upgrade, check three lists in `ledger/authored.py` against its
-source: that one, the marks `SENDER_TAG` leaves out, and the notes Hermes puts before the owner's text
-(`STRIPPABLE_RUNTIME_NOTE_PREFIXES`, `_PREFACE_RE`): a message behind a new one is not listed. A bracket the owner begins a message with
+label of one word (`[TODO]: text`) aside. The few it writes without a bracket are listed by name (`HERMES_PROMPTS`, `_COMMAND`). After a Hermes upgrade, check four lists in `ledger/authored.py` against its
+source: that one, its marks (`INJECTED_DISPLAY_KINDS`), the marks `SENDER_TAG` leaves out, and the notes Hermes puts before the owner's text
+(`STRIPPABLE_RUNTIME_NOTE_PREFIXES`, `_PREFACE_RE`): a message behind a new one is not listed. Check too that it still joins two messages with an empty line. A bracket the owner begins a message with
 is taken for a sender's tag (`[word] text`: the text is listed) or for Hermes's (not listed), a time (`[10:30]`) and a `[[page]]`
 aside, and a last line of theirs that is a bracket whole is cut; other brackets are theirs.
 A memory cites the row its message was sent in, whichever row or session the proposal named (message ids are unique), and
 the message can be quoted while any of its rows is visible. Every row of a message counts as one source (`has_history`, `same_source`,
 `cited_by`), hidden and joined rows included. Nothing is stored for this, so a claim citing any copy keeps its links. A decision is recorded under the approving message's first row, and its cap counts there. `undo` reaches the
-message sent right before it in the chat, also across a Hermes `/branch` or `/new`, by its first copy: never an older one, should
-the words of that one not be known (a joined row, a file without a caption). A message taken back with Hermes's `/undo` is passed over unless it decided something. The todo list Hermes appends to a message at a
+message sent right before it in the chat, also across a Hermes `/branch` or `/new`, by its first copy. It passes over what Hermes marked as written
+by itself (`BY_ITSELF_KINDS`) and stops with `nothing_to_undo` at anything else whose words are not known (a joined row, a file
+without a caption, a command, a scheduled report or a `/goal` step, which Hermes does not mark, a `/branch` copy of a marked row, which has no mark, also one older than the "ok"): it never undoes an older one instead. One "undo" undoes one message, however often it is called. A message taken back with Hermes's
+`/undo` is passed over unless it decided something. The todo list Hermes appends to a message at a
 compaction is cut: it is not the owner's words. `owner_messages` lists a message once, by the row it was sent in.
 
 **Presort assist** (`action=assist`, read-only): near-duplicate clusters among pending and

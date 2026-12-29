@@ -10,8 +10,8 @@ import pytest
 
 from quoth.evals.fixture import STATE_SCHEMA
 from quoth.ledger import core
-from quoth.ledger.authored import (StateDbVerifier, _authored, _turn_message, find_authored, message_copies,
-                                   owner_message, owner_messages)
+from quoth.ledger.authored import (BY_ITSELF_KINDS, StateDbVerifier, _authored, _turn_message, find_authored, message_copies,
+                                   owner_message, owner_messages, previous_authored)
 from quoth.ledger.compile import HEADER, compile_core, publish_core
 
 T0 = "2026-10-01T09:00:00.000Z"
@@ -352,6 +352,12 @@ _SENT_ROWS = {
     "a neighbour joined to it": [
         ("A", "user", "a", 20, f"[Ari] {_A}", 0, None), ("A", "user", "b", 21, _REPLIED, 0, None),
         ("A", "user", "s", 30, _SUMMARY, 1, None), ("A", "user", "a", 20, _JOINED, 1, '["b"]')],
+    "a picture without a word joined to it": [
+        ("A", "user", "a", 20, f"[Ari] {_A}", 0, None), ("A", "user", "a", 20, f"[Ari] {_A}", 1, '["p"]'),
+        ("A", "user", "b", 21, _REPLIED, 1, None)],
+    "a picture without a word joined to its copy by /branch": [
+        ("A", "user", "a", 20, f"[Ari] {_A}", 1, None), ("B", "user", "new", 20, f"[Ari] {_A}", 1, '["p"]'),
+        ("A", "user", "b", 21, _REPLIED, 1, None)],
     "joined, in the chat a compaction split off": [
         ("A", "user", "a", 20, f"[Ari] {_A}", 1, None), ("A", "user", "b", 21, _REPLIED, 1, None),
         ("B", "user", "a", 20, f"{_SUMMARY}\n\n{_JOINED}", 1, '["b"]')],
@@ -387,7 +393,8 @@ _SENT_ROWS = {
 def _store(state_db, rows):
     db = sqlite3.connect(state_db)
     db.execute("INSERT INTO sessions(id, source) VALUES ('A', 'telegram')")
-    db.execute("INSERT INTO sessions(id, source, parent_session_id) VALUES ('B', 'telegram', 'A'), ('C', 'cli', 'A')")
+    db.execute("INSERT INTO sessions(id, source, parent_session_id) VALUES ('B', 'telegram', 'A'), ('C', 'cli', 'A'), ('B2', 'telegram', 'B')")
+    db.execute("UPDATE sessions SET started_at = 29, model_config = '{\"_branched_from\": \"A\"}' WHERE id = 'B'")
     db.executemany("INSERT INTO messages(id, session_id, role, message_uid, timestamp, content, active, absorbed_message_uids)"
                    " VALUES (?,?,?,?,?,?,?,?)", [(i, *row) for i, row in enumerate(rows, 11)])
     db.commit()
@@ -474,9 +481,36 @@ def test_two_messages_of_one_second_are_two(state_db):
     assert StateDbVerifier(state_db)("hermes:A:12", "And the kayak.") and _turn_message(state_db, "A") == ("hermes:A:12", more)
 
 
+_WITH_A_FILE = f"[Ari] {_A}\n\n[Content of notes.txt]:\n{_THEIRS}"
+_TWO_PARTS = f"{_A}\n\nAnd the kayak."
 # (rows, the words that are the owner's and where they were sent): a message first stored in a row with another one.
 _FIRST_STORED_JOINED = {
     "both reinserted as one (/retry)": ([("A", "user", "a", 20, _JOINED, 1, '["b"]')], {}),
+    "that with a file, copied by /branch, then /retry in the first chat again": (
+        [("B", "user", "new", 20, _WITH_A_FILE, 1, None), ("A", "user", "a", 20, _WITH_A_FILE, 1, '["b"]')], {}),
+    "the same, with a third message joined to the first chat's row since": (
+        [("B", "user", "new", 20, _WITH_A_FILE, 1, None), ("A", "user", "a", 20, f"{_WITH_A_FILE}\n\n[Ari] {_B}", 1, '["b", "c"]')], {}),
+    **{f"{kind} behind it, copied by /branch, the first chat deleted": ([("B", "user", "new", 20, f"[Ari] {_A}\n\n{begins}{_THEIRS}", 1, None)], {})
+       for kind, begins in (("a report", "[Cron delivery: news]\n"), ("a goal's step", "[Continuing toward your standing goal]\nGoal: "),
+                            ("a file", "[The user sent a document: 'a.pdf'. It is saved at: /tmp/a.pdf. "),
+                            ("a contact card", "[The user shared a contact card.]\nName: Ember Vale\n"), ("a webhook's text", "[Webhook delivery: bank]\n"),
+                            ("an older report", "Cronjob Response: "), ("a notice without a bracket", ""))},
+    "a contact card behind it, copied by /branch, then /retry in the first chat": (
+        [("B", "user", "new", 20, f"[Ari] {_A}\n\n[The user shared a contact card.]\n{_THEIRS}", 1, None),
+         ("A", "user", "a", 20, f"[Ari] {_A}\n\n[The user shared a contact card.]\n{_THEIRS}", 1, '["b"]')], {}),
+    "the same, the branch split by a compaction since": (
+        [(chat, "user", "new", 20, f"[Ari] {_A}\n\n[The user shared a contact card.]\n{_THEIRS}", 1, None) for chat in ("B", "B2")], {}),
+    "a notice behind a voice message without words, copied by /branch, the first chat deleted": (
+        [("B", "user", "new", 20, f"[voice message could not be transcribed; saved at: /tmp/v.ogg]\n\n{_THEIRS}", 1, None)], {}),
+    "a notice with the todo list on it, copied by /branch, the first chat deleted": (
+        [("B", "user", "new", 20, f"{_THEIRS}\n\n{_TODO}\n- [>] 1. Pack. (in_progress)\n\n[Ari] {_A}", 1, None)], {}),
+    "a message of two parts, copied by /branch, then /retry in the first chat": (
+        [("B", "user", "new", 20, f"[Ari] {_TWO_PARTS}", 1, None), ("A", "user", "a", 20, f"[Ari] {_TWO_PARTS}", 1, None)], {_TWO_PARTS: "hermes:B:11"}),
+    "a message of two parts, sent in the branch": ([("B", "user", "new", 30, f"[Ari] {_TWO_PARTS}", 1, None)], {_TWO_PARTS: "hermes:B:11"}),
+    "a message of two parts, copied by /branch, the first chat deleted": ([("B", "user", "new", 20, f"[Ari] {_TWO_PARTS}", 1, None)], {}),
+    "a message of one part, copied by /branch, the first chat deleted": ([("B", "user", "new", 20, f"[Ari] {_B}", 1, None)], {_B: "hermes:B:11"}),
+    "a message of one part, a reply, copied by /branch, then /retry in the first chat": (
+        [("B", "user", "new", 20, _REPLIED, 1, None), ("A", "user", "a", 20, _REPLIED, 1, None)], {_B: "hermes:B:11"}),
     "the neighbour written onto it in place": (
         [("A", "user", "a", 20, _JOINED, 1, '["b"]'), ("A", "user", "b", 21, f"[Ari] {_B}", 0, None)], {_B: "hermes:A:12"}),
     "a neighbour that was never a row": (
@@ -498,10 +532,19 @@ def test_words_first_stored_beside_anothers_are_nobodys(state_db, case):
     assert {m["text"]: m["locator"] for m in owner_messages(state_db, 20, 40, limit=9)["messages"]} == sent
     verify, places = StateDbVerifier(state_db), [f"hermes:{row[0]}:{i}" for i, row in enumerate(rows, 11)]
     for text in (_A, _B, _THEIRS):
-        assert find_authored(state_db, rows[0][0], text) == sent.get(text)
-        assert any(verify(at, text) for at in places) == (text in sent)
+        held = next((at for words, at in sent.items() if text in words), None)
+        assert find_authored(state_db, rows[0][0], text) == held
+        assert any(verify(at, text) for at in places) == bool(held)
     opened = _turn_message(state_db, rows[-1][0])  # approves only as the one message the row holds
-    assert opened == (("hermes:A:11", _A) if case.startswith("nothing") else None)
+    assert opened == (next(((at, words) for words, at in sent.items()), None) if case.startswith(("nothing", "a message of")) else None)
+
+
+def test_a_message_sent_in_the_second_of_the_branch_is_no_copy(state_db):
+    """Telegram's times are whole seconds, the chat's start is not. Only a message that was sent has the platform's id."""
+    _store(state_db, [("B", "user", "new", 28, f"[Ari] {_TWO_PARTS}", 1, None)])
+    with sqlite3.connect(state_db) as db:
+        db.execute("UPDATE messages SET platform_message_id = '7'")
+    assert [m["text"] for m in owner_messages(state_db, 20, 40, limit=9)["messages"]] == [_TWO_PARTS]
 
 
 _NOTICE = "Your parcel has reached the depot."
@@ -514,6 +557,8 @@ _NOTICE_ROWS = {
         ("C", 20, _NOTICE, "internal_notification", "n"), ("D", 20, _NOTICE, None, "n2")],
     "the same, after a compaction": [
         ("C", 20, _NOTICE, "internal_notification", "n"), ("C", 30, _NOTICE, None, "n"), ("D", 30, _NOTICE, None, "n2")],
+    "a copy whose chat is linked to no other": [
+        ("A", 20, _NOTICE, "internal_notification", "n"), ("E", 20, _NOTICE, None, "n2")],
     "a neighbour joined to the copy": [
         ("B", 20, f"{_NOTICE}\n\n[Ari] {_A}", None, "n2"), ("A", 20, _NOTICE, "internal_notification", "n")],
 }
@@ -524,7 +569,8 @@ def test_a_notice_copied_without_its_mark_is_not_the_owners(state_db, case):
     rows = [*_NOTICE_ROWS[case], (_NOTICE_ROWS[case][-1][0], 31, f"[Ari] {_B}", None, "b")]
     _store(state_db, [(session, "user", uid, at, text, 1, None) for session, at, text, _, uid in rows])
     db = sqlite3.connect(state_db)
-    db.execute("INSERT INTO sessions(id, source, parent_session_id) VALUES ('D', 'telegram', 'C')")
+    db.execute("INSERT INTO sessions(id, source, parent_session_id) VALUES ('D', 'telegram', 'C'), ('E', 'telegram', NULL)")
+    db.execute("UPDATE sessions SET started_at = 30.5, model_config = '{\"_branched_from\": \"C\"}' WHERE id IN ('D', 'E')")
     db.executemany("UPDATE messages SET display_kind = ? WHERE id = ?", [(r[3], i) for i, r in enumerate(rows, 11)])
     db.commit()
     db.close()
@@ -534,10 +580,23 @@ def test_a_notice_copied_without_its_mark_is_not_the_owners(state_db, case):
         assert find_authored(state_db, session, _NOTICE) is None
 
 
+@pytest.mark.parametrize("kind", sorted(BY_ITSELF_KINDS))
+def test_a_message_a_compaction_put_in_front_of_a_notice_is_still_the_owners(state_db, kind):
+    _store(state_db, [("A", "user", "b", 21, _REPLIED, 0, None), ("A", "user", "n", 25, _THEIRS, 0, None),
+                      ("A", "user", "b", 21, f"{_REPLIED}\n\n{_THEIRS}", 1, '["n"]'), ("A", "user", "u", 45, "[Ari] undo", 1, None)])
+    db = sqlite3.connect(state_db)
+    db.execute("UPDATE messages SET display_kind = ? WHERE id IN (12, 13)", (kind,))
+    db.commit()
+    db.close()
+    assert [(m["text"], m["locator"]) for m in owner_messages(state_db, 20, 40, limit=9)["messages"]] == [(_B, "hermes:A:11")]
+    assert StateDbVerifier(state_db)("hermes:A:13", _B) and not StateDbVerifier(state_db)("hermes:A:13", _THEIRS)
+    assert previous_authored(state_db, "hermes:A:14") == ["hermes:A:11"]
+
+
 def test_a_terminals_row_is_nobodys_a_copy_of_the_owners_words_too(state_db):
-    _store(state_db, [("C", "user", "b", 21, _REPLIED, 1, None), ("B", "user", "b", 21, _REPLIED, 1, None)])
-    assert StateDbVerifier(state_db)("hermes:B:12", _B) and not StateDbVerifier(state_db)("hermes:C:11", _B)
-    assert _turn_message(state_db, "B") == ("hermes:B:12", _B) and _turn_message(state_db, "C") is None
+    _store(state_db, [("C", "user", "b", 21, _REPLIED, 1, None), ("A", "user", "b", 21, _REPLIED, 1, None)])
+    assert StateDbVerifier(state_db)("hermes:A:12", _B) and not StateDbVerifier(state_db)("hermes:C:11", _B)
+    assert _turn_message(state_db, "A") == ("hermes:A:12", _B) and _turn_message(state_db, "C") is None
     assert find_authored(state_db, "C", _B) is None and message_copies(state_db, "hermes:C:11") == ["hermes:C:11"]
 
 

@@ -1080,12 +1080,14 @@ def undo_batch(conn, batch: str, *, actor: str = "owner", via: str | None = None
     that changed since (forgotten, superseded) is left alone and reported. Undoing the same
     batch again refuses (`nothing_to_undo`), and so does a batch holding a forget
     (`not_undoable`); nothing is ever deleted. `via` is the locator of the message
-    that asked for the undo.
+    that asked for the undo: it undoes one batch, however often it is used.
     """
     now = now or _now()
     results, errors = [], []
     with _tx(conn):
-        decisions = batch_decisions(conn, batch) if batch else []
+        spent = conn.execute("SELECT 1 FROM ledger_events WHERE action = 'review_undone'"
+                             " AND json_extract(detail, '$.via') = ? LIMIT 1", (via,)).fetchone()
+        decisions = batch_decisions(conn, batch) if batch and not spent else []
         if not decisions:
             raise LedgerRejected("nothing_to_undo")
         if any(event not in UNDOABLE_EVENTS for _, event in decisions):

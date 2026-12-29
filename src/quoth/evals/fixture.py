@@ -24,7 +24,7 @@ import sqlite3
 DEFAULT_MODEL = "hash-ngram"
 STATE_SCHEMA = """
 CREATE TABLE sessions (id TEXT PRIMARY KEY, source TEXT NOT NULL, title TEXT,
-    parent_session_id TEXT, profile_name TEXT, user_id TEXT);
+    parent_session_id TEXT, profile_name TEXT, user_id TEXT, model_config TEXT, started_at REAL);
 CREATE TABLE messages (id INTEGER PRIMARY KEY, session_id TEXT NOT NULL, role TEXT NOT NULL,
     active INTEGER NOT NULL, timestamp REAL NOT NULL, content TEXT, display_kind TEXT,
     platform_message_id TEXT, compacted INTEGER NOT NULL DEFAULT 0, tool_calls TEXT, message_uid TEXT,
