@@ -81,26 +81,28 @@ def _labelled(sign: str, bare: str = r"\s+", far: str = "", near: str = "", inne
     return re.compile(
         r"(?i)(?=(?:(?<!\b1)(password|(?:pass|kenn)wor(?P<de>t)|passwd|pwd|passphrase|парол(?:[ьияею]|ем))"
         r"|(?:api|secret|access|auth|private)[-_ ]?(?:key|token|password|pwd|secret))(?:['\u2019]?s)?(?![^\W_])"
-        r"(?:" + far + r"(?P<use>\s+(?:for|to|of|on|at|fürs?|vom|zum|zur|der|des|im|от|для|к|на)\s(?>" + inner + r"[^\n.,;!?:=]"
-        r"|,[^\n.,;!?:=]{1,60},|\.(?:(?=\S)|(?=\s)(?-i:(?<=\.[A-ZА-ЯЁ]\.)|(?<=\b[A-ZА-ЯЁ]\w\.)))){1,120}?)?"
+        r"(?:" + far + r"(?P<use>\s+(?:for|to|of|on|at|fürs?|vom|von|zum|zur|der|des|im|bei|от|для|к|на)\s"
+        r"(?>" + inner + r"[^\n.,;!?:=]|,[^\n.,;!?:=]{1,60},|\.(?:(?=\S)|(?=\s)(?-i:(?<=\.[A-ZА-ЯЁ]\.)|(?<=\b[A-ZА-ЯЁ]\w\.)))){1,120}?)?"
         r"(?=" + is_ + "|" + gives + r")|" + near + r")(?:" + is_ + near + r")?"
         r"(?:(?P<gives>" + gives + r"\s*+" + skip + r")|" + bare + r")(?P<value>(?(1)\S{4,999}|\S{8,999})))")
 
 
-# A text is read twice: as it stands, and with what a chat message dresses a label up in. In front of an "is", or of what gives
-# the value (here also a table's "|" and a code fence), that is any sign, a bracket or tag, and the rest of a variable's name;
-# in front of a bare value the signs of bold type and quotes. Behind what gives the value, words of signs alone and a code
-# fence's first line are passed over. An item of a list on the next line counts as a bare value ("Passwords:\n- never …").
+# A text is read twice: as it stands, and with what a chat message dresses a label up in. In front of an "is", or of what
+# gives the value (here also a table's "|", a code fence, or a tag that another closes), that is any sign, a bracket or tag,
+# and the rest of a variable's name; in front of a bare value the signs of bold type and quotes. Behind what gives the value,
+# words of signs alone and a code fence's first line are passed over. An item of a list on the next line counts as a bare
+# value ("Passwords:\n- never …").
 _FENCE = r"(?:> )?(?:```|~~~)[^\n`]{0,60}\n(?!\s*(?:\n|```|~~~))"  # one that opens: no blank line behind it
 _BRACKET = r"[(\[<][^()\[\]<>\n]{1,60}[)\]>]"
 _BOLD = r"(?:</\w{1,9}>|[*_~\\`\"'\u2018\u2019\u201c\u201d\u00ab\u00bb])*+"
-_ANY = r"(?:</\w{1,9}>|[^\w\s.,;!?|]|_)*+"
+_ANY = r"(?:</\w{1,9}>|[^\w\s.,;!?|]|_){0,99}+"
 _READINGS = (_labelled("="), _labelled(
-    "[=|]|" + _FENCE, near=_BOLD, inner=_BRACKET + "|",
+    r"[=|]|(?<=>)(?=[^\s<]{1,99}</)|" + _FENCE, near=_BOLD, inner=_BRACKET + "|",
     far=r"(?:[ \t]*(?:" + _BRACKET + r"|(?<=_)\w{1,60}|[^\w\s:=|.,;!?\u2013\u2014-]|_)){0,30}+",
     skip=r"(?:" + _FENCE + r"|(?![-\u2022]\s)" + _ANY + r"[\s|]\s*+){0,9}+",
-    bare=r"(?::[ \t]*+" + _ANY + "|" + _BOLD + r")\s+(?:(?<=\n)[ \t]*(?:[>\u2022-]\s+){1,3})?"))
+    bare=r"(?:[ \t]*+:[ \t]*+" + _ANY + "|" + _BOLD + r")\s+(?:(?<=\n)[ \t]*(?:[>\u2022-]\s+){1,3})?"))
 _PLAIN = re.compile(r"[^\w\"'\u201c\u201e\u00ab`]*[^\W\d_]+(?:[-'\u2019/][^\W\d_]+)*\W*")
+_MORE = re.compile(r" [^\S\n]*\S")  # behind a word: its line goes on
 _SITE = re.compile(r"[^\W\d_]+(?:\.[^\W\d_]+)+[.,;]?")
 _MIXED_CASE = re.compile(r"[a-zа-яё][A-ZА-ЯЁ]")
 _CARD_START = re.compile(r"4|5[1-5]|2[2-7]|3[04-9]|6")  # what card networks issue: no year, no phone's 0
@@ -115,11 +117,11 @@ def _is_value(m: re.Match[str]) -> bool:
     """Whether what `_READINGS` found is a value: it is quoted, or no plain word ("hunter2x", "XkQpLm"), or a ":" or "="
     gives it. After "for the router" a ":" can also begin an explanation: there a plain word is a value only as the last
     one. Prose otherwise ("password manager", "the password is long")."""
-    value, given, after = m["value"], m["gives"], m.string[m.end("value"):m.end("value") + 1]
-    if after.strip():  # cut: no word is that long
+    value, given, end = m["value"], m["gives"], m.end("value")
+    if m.string[end:end + 1].strip():  # cut: no word is that long
         return True
     if m["use"] and given and not set("=|`~") & set(given):
-        given = value[-1] in ".!?" or after != " "
+        given = value[-1] in ".!?" or not _MORE.match(m.string, end)
         if not given and _SITE.fullmatch(value):
             return False
     return bool(given) or not _PLAIN.fullmatch(value) or bool(_MIXED_CASE.search(value))
