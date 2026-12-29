@@ -60,6 +60,7 @@ def test_redact_password_pair():
     ("The passphrase is \"correct horse\"", "The passphrase is [REDACTED:password_pair]"),
     ("Passwort: hunter2x", "Passwort: [REDACTED:password_pair]"),
     ("„Passwort“: hunter2x", "„Passwort“: [REDACTED:password_pair]"),
+    ("»Passwort«: hunter2x", "»Passwort«: [REDACTED:password_pair]"),
     ("The password is " + "a" * 999 + "1", "The password is [REDACTED:password_pair]"),
     ("**Password:** ||`hunter2x`||", "**Password:** ||[REDACTED:password_pair]"),
     # What one rule hides takes no label and no part of a value from another.

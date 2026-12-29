@@ -372,14 +372,15 @@ class Episodes:
                                                " OR message_id IN (SELECT value FROM json_each(?))",
                                                (before, last, done, json.dumps(list(keep)))).fetchall()
                 # What Hermes has rewritten since (a second prompt put into the row) goes too, once a copy brings the message again.
-                # A stored text whose row Hermes has deleted since (also to write it anew: /retry) stays, redacted once more.
+                # A stored text whose row Hermes has deleted since (also to write it anew: /retry) stays, redacted once more when it holds a
+                # credential beside what was hidden before: a placeholder is none itself ("your password [REDACTED:password_pair] is down").
                 gone, fresh = [], list(keep.values())
                 for old in stored:
                     if old["text_sha"] == keep.get(old["message_id"], [None])[-1]:
                         continue
                     if not (row := sent.row(old["message_id"])) or row.session != old["session_id"]:
                         text, hits = redact(old["text"])
-                        if text == old["text"]:
+                        if text == old["text"] or not redact(re.sub(r"\[REDACTED:\w+\]", "*", old["text"]))[1]:
                             continue
                         fresh.append((old["session_id"], old["message_id"], old["ts"], text, hits, _text_sha(text)))
                     gone.append((old["id"],))

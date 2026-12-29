@@ -124,8 +124,14 @@ def test_a_password_is_masked_in_a_text_whose_row_hermes_has_deleted(tmp_path, s
     said, masked = "The router:\n**Password:** hunter2x\nKeep it.", "The router:\n**Password:** [REDACTED:password_pair]\nKeep it."
     d = ep.Episodes(tmp_path / "lane.db", model="hash-ngram", role=role)
     d.ingest(state_db)
+    # No credentials, though a word of each is hidden: they keep their rows, the first with its message written anew as well.
+    down = "Your password manager is down today, the invoice moved to Friday."
+    for message, text in (60, ep.redact(down)[0]), (61, ep.redact("The password reset took all of March.")[0]):
+        assert "[REDACTED:password_pair] " in text
+        d.conn.execute("INSERT INTO episode_messages(session_id, message_id, ts, text, text_sha) VALUES ('tg1', ?, 4.0, ?, ?)",
+                       (message, text, ep._text_sha(text)))
     kept = d.conn.execute("SELECT * FROM episode_messages").fetchall()
-    _add(state_db, [(80, "tg1", ep.MESSAGE_ROLE[role], 1, 0, 1_760_200_000.0, said)])
+    _add(state_db, [(80, "tg1", ep.MESSAGE_ROLE[role], 1, 0, 1_760_200_000.0, said), (81, "tg1", ep.MESSAGE_ROLE[role], 1, 0, 1_760_200_001.0, down)])
     d.conn.executescript(f"""
         INSERT INTO episode_messages(id, session_id, message_id, ts, text, text_sha) VALUES
             (900, 'tg1', 70, 5.0, '{said}', 'x'), (901, 'tg1', 71, 6.0, 'The shed: password=hunter2x', 'y'),

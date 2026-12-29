@@ -84,7 +84,7 @@ _LABELLED = re.compile(r"(?i)(?:(?<![^\W_])(passwor[dt]|passwd|pwd|passphrase|п
 # What may stand around a label and in front of its value: a code fence, "(router)" before the ":" or the "is", the signs of bold
 # type, a table or a quoted passage, the end of a quote. A quote that opens stays: it tells a value (`_is_value`).
 _DRESS = re.compile(r"```[a-z]*(?=\r?\n)|(?<=\s)[(\[][^()\[\]\n]{1,60}[)\]](?=[\W_]{0,9}(?:[:=]|" + _IS + r"))"
-                    r"|(?<![^\s:=])[*_~|>\\]{1,9}|[*_~|>\\\"'`\u2019\u201c\u201d\u00bb]{1,9}(?![^\s:=])")
+                    r"|(?<![^\s:=])[*_~|>\\]{1,9}|[*_~|>\\\"'`\u2018\u2019\u201c\u201d\u00ab\u00bb]{1,9}(?![^\s:=])")
 _PLAIN = re.compile(r"[^\w\"'\u201c\u201e\u00ab`]*[^\W\d_]+(?:[-'\u2019/][^\W\d_]+)*\W*")
 _SITE = re.compile(r"[^\W\d_]+(?:\.[^\W\d_]+)+[.,;]?")
 _MIXED_CASE = re.compile(r"[a-zа-яё][A-ZА-ЯЁ]")
