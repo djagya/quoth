@@ -148,7 +148,7 @@ def test_redact_leaves_plain_text_alone():
 @pytest.mark.parametrize("text", [
     "```\necho $DB_PASSWORD\n```\n\nThen restart the gateway.",  # a code fence that closes
     "Passwords:\n- never reuse them.", "Two passwords: one for work, one for home.",
-    "The password is only ever used once here.", "The owner moved from LastPass passwords -> 1Password.",
+    "The password is only ever used once here.", "The API key from June 2024 will expire.", "The owner moved from LastPass passwords -> 1Password.",
     "Follows this advice on passwords for the family: longer = better."])
 def test_what_stands_behind_a_label_stays_when_it_is_no_value(text):
     assert redact(text) == (text, 0) and not holds_secret(text)

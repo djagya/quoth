@@ -102,7 +102,7 @@ _READINGS = (_labelled("="), _labelled(
     far=r"(?:[ \t]*(?:" + _BRACKET + r"|(?<=_)\w{1,60}|[^\w\s:=|.,;!?\u2013\u2014-]|_)){0,30}+",
     skip=r"(?:" + _FENCE + r"|(?![-\u2022]\s)" + _ANY + r"[\s|]\s*+){0,9}+",
     bare=r"(?:[ \t]*+:[ \t]*+" + _ANY + "|" + _BOLD + r")\s+(?:(?<=\n)[ \t]*(?:[>\u2022-]\s+){1,3})?",
-    groups=r"[^\w\s]{0,3}(?:\d{1,3}(?:[ \xa0]\d{1,3}){2,}|\w{4}(?:[ \xa0]\w{4}){3,})\b\S*|"))  # "482 177 305", "jbsw y3dp …"
+    groups=r"[^\w\s]{0,3}(?:\d{1,3}(?:[ \xa0]\d{1,3}){2,9}|\w{4}(?:[ \xa0]\w{4}){3,9})\b\S*|"))  # "482 177 305", "jbsw y3dp …"
 _PLAIN = re.compile(r"[^\w\"'\u201c\u201e\u00ab`]*[^\W\d_]+(?:[-'\u2019/][^\W\d_]+)*\W*")
 _MORE = re.compile(r" [^\w\n]*\w")  # another word on the line
 _SITE = re.compile(r"[^\W\d_]+(?:\.[^\W\d_]+)+[.,;]?")
@@ -127,7 +127,7 @@ def _is_value(m: re.Match[str]) -> bool:
         given = value[-1] in ".!?" or groups[1:] or not _MORE.match(m.string, end)
         if not given and _SITE.fullmatch(value):
             return False
-    return bool(given) or not _PLAIN.fullmatch("".join(groups)) or bool(_MIXED_CASE.search(value))
+    return bool(given) or not _PLAIN.fullmatch(groups[0]) or bool(_MIXED_CASE.search(value))
 
 
 def holds_secret(text: str) -> bool:
