@@ -75,11 +75,11 @@ def _hidden(sign: str, m: re.Match[str]) -> str:
 # "for the wifi, upstairs,") and an "is", a "was" or a dash may part from it. The match is empty, so that each label is
 # looked at, also one that stands in another or where its value would.
 def _labelled(sign: str, bare: str = r"\s+", far: str = "", near: str = "", inner: str = "", skip: str = "") -> re.Pattern[str]:
-    is_ = r"\s+(?:is|are|was|это|был|[-\u2013\u2014])(?![^\W_])"
+    is_ = r"\s+(?:is|are|was|ist|war|lautet|это|был|[-\u2013\u2014])(?![^\W_])"
     gives = r"\s*(?:" + sign + r"|:(?!(?<=\d:)\d))"  # no ":" of a time
     return re.compile(
-        r"(?i)(?=(?:(?<![^\W_])(passwor[dt]|passwd|pwd|passphrase|парол[ьи])|(?:api|secret|access|auth|private)[-_ ]?"
-        r"(?:key|token|password|pwd|secret))(?:['\u2019]?s)?(?![^\W_])"
+        r"(?i)(?=(?:(?<![^\W_])(passwor[dt]|passwd|pwd|passphrase|kennwort|парол(?:[ьияею]|ем))"
+        r"|(?:api|secret|access|auth|private)[-_ ]?(?:key|token|password|pwd|secret))(?:['\u2019]?s)?(?![^\W_])"
         r"(?:" + far + r"(?P<use>\s+(?:for|to|of|on|at|fürs?|vom|zum|от|для|к|на)\s(?>" + inner + r"[^\n.,;!?:=]"
         r"|,[^\n.,;!?:=]{1,60},|\.(?:(?=\S)|(?=\s)(?-i:(?<=\.[A-ZА-ЯЁ]\.)|(?<=\b[A-ZА-ЯЁ]\w\.)))){1,120}?)?"
         r"(?=" + is_ + "|" + gives + r")|" + near + r")(?:" + is_ + near + r")?"
