@@ -68,8 +68,8 @@ def test_redact_password_pair():
     ("DB2PASSWORD=hunter2x", "DB2PASSWORD=[REDACTED:password_pair]"),
     ("Passwort der Fritzbox: hunter2x", "Passwort der Fritzbox: [REDACTED:password_pair]"),
     ("**Password for the wifi:** sunflower  \nnext", "**Password for the wifi:** [REDACTED:password_pair]\nnext"),
-    ("<password>sunflower</password>", "<password>[REDACTED:password_pair]"),
-    ("<td>Password</td><td>hunter2x</td>", "<td>Password</td><td>[REDACTED:password_pair]"),
+    ("**Password for the wifi:** sunflower 🌻", "**Password for the wifi:** [REDACTED:password_pair]"),
+    ("**App password for the mail:** abcd efgh\xa0ijkl mnop", "**App password for the mail:** [REDACTED:password_pair]"),
     ("Password :\n- hunter2x", "Password :\n- [REDACTED:password_pair]"),
     ("WiFi password: 482 177 305 119", "WiFi password: [REDACTED:password_pair]"),
     ("**Secret key:** `jbsw y3dp ehpk 3pxp`", "**Secret key:** [REDACTED:api_key_label]"),
@@ -147,7 +147,8 @@ def test_redact_leaves_plain_text_alone():
 
 @pytest.mark.parametrize("text", [
     "```\necho $DB_PASSWORD\n```\n\nThen restart the gateway.",  # a code fence that closes
-    "Passwords:\n- never reuse them.", "Two passwords: one for work, one for home.", "The owner moved from LastPass passwords -> 1Password.",
+    "Passwords:\n- never reuse them.", "Two passwords: one for work, one for home.",
+    "The password is only ever used once here.", "The owner moved from LastPass passwords -> 1Password.",
     "Follows this advice on passwords for the family: longer = better."])
 def test_what_stands_behind_a_label_stays_when_it_is_no_value(text):
     assert redact(text) == (text, 0) and not holds_secret(text)
