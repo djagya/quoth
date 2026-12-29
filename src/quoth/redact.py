@@ -78,22 +78,26 @@ _IS = r"\s+(?:is|are|was|это|был|[-\u2013\u2014])(?=[\s:=])"
 _GIVES = r"\s*(?:=|:(?!(?<=\d:)\d))"  # no ":" of a time
 _LABELLED = re.compile(r"(?i)(?:(?<![^\W_])(passwor[dt]|passwd|pwd|passphrase|парол[ьи])|(?:api|secret|access|auth|private)[-_ ]?"
                        r"(?:key|token|password|pwd|secret))(?:['\u2019]?s)?\b"
-                       r"(?=(?P<use>\s+(?:for|to|of|on|at|от|для|к|на)\s(?:[^\n.,;!?:=]|,[^\n.,;!?:=]{1,60},"
+                       r"(?=(?P<use>\s+(?:for|to|of|on|at|für|от|для|к|на)\s(?:[^\n.,;!?:=]|,[^\n.,;!?:=]{1,60},"
                        r"|\.(?:(?=\S)|(?=\s)(?-i:(?<=\.[A-ZА-ЯЁ]\.)|(?<=\b[A-ZА-ЯЁ]\w\.)))){1,120}?(?=" + _IS + "|" + _GIVES + r"))?"
-                       r"(?:" + _IS + r")?(?P<gives>" + _GIVES + r"\s*|\s+)(?P<value>(?(1)\S{4,999}|\S{8,999})))")
-# What may stand around a label and in front of its value: a code fence, "(router)" before the ":" or the "is", the signs of bold
-# type, a table or a quoted passage, the end of a quote. A quote that opens stays: it tells a value (`_is_value`).
-_DRESS = re.compile(r"```[a-z]*(?=\r?\n)|(?<=\s)[(\[][^()\[\]\n]{1,60}[)\]](?=[\W_]{0,9}(?:[:=]|" + _IS + r"))"
-                    r"|(?<![^\s:=])[*_~|>\\]{1,9}|[*_~|>\\\"'`\u2018\u2019\u201c\u201d\u00ab\u00bb]{1,9}(?![^\s:=])")
+                       r"(?:" + _IS + r")?(?P<gives>" + _GIVES + r"\s*|\s+)"
+                       r"(?P<value>(?:=+[ \t]*)?(?(1)\S{4,999}|\S{8,999})))")
+# What may stand around a label and in front of its value: a code fence, "(router)" before what gives the value, the ">" of a
+# quoted passage, the signs of bold type, the end of a quote. A quote that opens stays: it tells a value (`_is_value`).
+_DRESS = re.compile(r"```[^\s`]*[ \t]*(?=\r?\n(?![ \t]*```))|(?<=\n)[ \t]{0,9}>[ >]{0,9}"
+                    r"|(?<=[\s*_~|])[(\[][^()\[\]\n]{1,60}[)\]](?=[\W_]{0,9}(?:[:=|]|" + _IS + r"))"
+                    r"|(?<![^\s:=|])[*_~\\]{1,9}|[*_~\\\"'`\u2018\u2019\u201c\u201d\u00ab\u00bb]{1,9}(?![^\s:=|])")
 _PLAIN = re.compile(r"[^\w\"'\u201c\u201e\u00ab`]*[^\W\d_]+(?:[-'\u2019/][^\W\d_]+)*\W*")
+_MORE = re.compile(r" +[^\s=]")
 _SITE = re.compile(r"[^\W\d_]+(?:\.[^\W\d_]+)+[.,;]?")
 _MIXED_CASE = re.compile(r"[a-zа-яё][A-ZА-ЯЁ]")
 _CARD_START = re.compile(r"4|5[1-5]|2[2-7]|3[04-9]|6")  # what card networks issue: no year, no phone's 0
 
 
 def _values(text: str) -> Iterator[re.Match[str]]:
-    """What stands behind the labels in `text`: as it came, and once more with blanks for what dresses them up (`_DRESS`)."""
-    for view in (text, _DRESS.sub(lambda m: " " * len(m[0]), text)):
+    """What stands behind the labels in `text`: as it came, and once more with blanks for what dresses them up (`_DRESS`) and
+    a "=" for the "|" between a table's cells."""
+    for view in (text, _DRESS.sub(lambda m: " " * len(m[0]), text).replace("|", "=")):
         yield from filter(_is_value, _LABELLED.finditer(view))
 
 
@@ -104,8 +108,8 @@ def _is_value(m: re.Match[str]) -> bool:
     value, given, after = m["value"], m["gives"].strip(), m.string[m.end("value"):m.end("value") + 1]
     if after.strip():  # cut: no word is that long
         return True
-    if given == ":" and m["use"]:
-        given = value[-1] in ".!?" or after != " "
+    if given == ":" and m["use"] and value[0] != "=":
+        given = value[-1] in ".!?" or not _MORE.match(m.string, m.end("value"))
         if not given and _SITE.fullmatch(value):
             return False
     return bool(given) or not _PLAIN.fullmatch(value) or bool(_MIXED_CASE.search(value))
