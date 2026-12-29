@@ -75,10 +75,11 @@ def _hidden(sign: str, m: re.Match[str]) -> str:
 # "for the wifi, upstairs,") and an "is", a "was" or a dash may part from it. The match is empty, so that each label is
 # looked at, also one that stands in another or where its value would.
 def _labelled(sign: str, bare: str = r"\s+", far: str = "", near: str = "", inner: str = "", skip: str = "") -> re.Pattern[str]:
-    is_ = r"\s+(?:is|are|was|ist|war|lautet|это|был|[-\u2013\u2014])(?![^\W_])"
+    is_ = (r"\s+(?:is|are|was|это|был|[-\u2013\u2014]|(?(de)(?-i:ist|war|lautet)|(?!)))"  # not "for the war room"
+           r"(?=" + near + r"[\s:=])")
     gives = r"\s*(?:" + sign + r"|:(?!(?<=\d:)\d))"  # no ":" of a time
     return re.compile(
-        r"(?i)(?=(?:(?<![^\W_])(passwor[dt]|passwd|pwd|passphrase|kennwort|парол(?:[ьияею]|ем))"
+        r"(?i)(?=(?:(?<!\d)(password|(?:pass|kenn)wor(?P<de>t)|passwd|pwd|passphrase|парол(?:[ьияею]|ем))"
         r"|(?:api|secret|access|auth|private)[-_ ]?(?:key|token|password|pwd|secret))(?:['\u2019]?s)?(?![^\W_])"
         r"(?:" + far + r"(?P<use>\s+(?:for|to|of|on|at|fürs?|vom|zum|от|для|к|на)\s(?>" + inner + r"[^\n.,;!?:=]"
         r"|,[^\n.,;!?:=]{1,60},|\.(?:(?=\S)|(?=\s)(?-i:(?<=\.[A-ZА-ЯЁ]\.)|(?<=\b[A-ZА-ЯЁ]\w\.)))){1,120}?)?"
@@ -98,7 +99,7 @@ _READINGS = (_labelled("="), _labelled(
     "[=|]|" + _FENCE, near=_BOLD, inner=_BRACKET + "|",
     far=r"(?:[ \t]*(?:" + _BRACKET + r"|(?<=_)\w{1,60}|[^\w\s:=|.,;!?\u2013\u2014-]|_)){0,30}+",
     skip=r"(?:" + _FENCE + r"|(?![-\u2022]\s)" + _ANY + r"[\s|]\s*+){0,9}+",
-    bare=r"(?::[ \t]*+" + _ANY + "|" + _BOLD + r")\s+(?:(?<=\n)[ \t]*[>\u2022-]\s+)?"))
+    bare=r"(?::[ \t]*+" + _ANY + "|" + _BOLD + r")\s+(?:(?<=\n)[ \t]*(?:[>\u2022-]\s+){1,3})?"))
 _PLAIN = re.compile(r"[^\w\"'\u201c\u201e\u00ab`]*[^\W\d_]+(?:[-'\u2019/][^\W\d_]+)*\W*")
 _SITE = re.compile(r"[^\W\d_]+(?:\.[^\W\d_]+)+[.,;]?")
 _MIXED_CASE = re.compile(r"[a-zа-яё][A-ZА-ЯЁ]")

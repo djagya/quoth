@@ -94,7 +94,7 @@ Index rebuild needed: no, from 0.17.0 to 0.20.5 and from 0.22.0. Yes from 0.15.0
   (`credential`). Chat text masks whatever is refused, a private key and any password in a link included; what stands after
   "password:" or "the password is" to the end of the line, also when the label is in bold type, in quotes (JSON), in the
   table cell in front of it or a variable's name (`DB_PASSWORD=…`), when a bracket ("Password (router): …") or a code block
-  follows the label, and for "Passwort" and "passphrase". After an upgrade that changes these rules, this one included, both
+  follows the label, and for "Passwort", "Kennwort" and "passphrase". After an upgrade that changes these rules, this one included, both
   chat indexes are read again in the background: what they hold from before is masked too. A text with a masked part
   whose message Hermes has deleted since leaves the index whole.
 - The memory-review skill says what to do for "forget #12" when no memory has that id.
