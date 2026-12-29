@@ -707,8 +707,9 @@ becomes a claim by itself.
   sent, once, by the reader a memory's quote is checked with ([LEDGER.md](LEDGER.md#where-a-claim-comes-from)).
   After an upgrade that changes those rules, or what counts as a credential, both lanes are read again
   from the start, in the background, and what the rules no longer give is deleted. A text whose row Hermes has deleted
-  since stays, with the credentials in it redacted. A message taken back with `/undo` is not read, but stays once the lane holds it. Each message
-  is split into about 1,200-character chunks with 200 of overlap.
+  since stays, unless a credential was or would now be redacted in it: then it is deleted. A message taken back with
+  `/undo` is not read, but stays once the lane holds it. Each message is split into about 1,200-character chunks with 200
+  of overlap.
 - **Embedding.** A background tick every `--episodes-interval` seconds ingests, then embeds
   for at most `--episodes-tick-seconds`, newest messages first. The lanes tick one at a time
   and pause between small batches while live queries arrive.

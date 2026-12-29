@@ -95,7 +95,8 @@ Index rebuild needed: no, from 0.17.0 to 0.20.5 and from 0.22.0. Yes from 0.15.0
   "password:" or "the password is" to the end of the line, also when the label is in bold type, in quotes (JSON), in the
   table cell in front of it or a variable's name (`DB_PASSWORD=…`), when a bracket ("Password (router): …") or a code block
   follows the label, and for "Passwort" and "passphrase". After an upgrade that changes these rules, this one included, both
-  chat indexes are read again in the background: what they hold from before is masked too.
+  chat indexes are read again in the background: what they hold from before is masked too, or deleted when Hermes has
+  deleted the message since.
 - The memory-review skill says what to do for "forget #12" when no memory has that id.
 - Recall's header, the plugin's guide and the core header say the same of an `[unreviewed]` memory: your summary of
   the owner's words (the quote was checked, the wording was not).

@@ -118,33 +118,33 @@ def test_the_assistants_lane_is_read_again_when_the_rules_change(eps, state_db):
 
 @pytest.mark.parametrize("role", ["assistant", "owner"])
 @pytest.mark.parametrize("page", [1, 2000])
-def test_a_password_is_masked_in_a_text_whose_row_hermes_has_deleted(tmp_path, state_db, monkeypatch, role, page):
-    """Also when Hermes wrote the message anew (/retry): the lane holds it once."""
+def test_a_text_whose_row_hermes_has_deleted_stays_only_with_nothing_hidden_in_it(tmp_path, state_db, monkeypatch, role, page):
+    """What an older release left of a credential beside its placeholder no rule finds. A message written anew (/retry) is held once."""
     monkeypatch.setattr(ep, "SCAN_PAGE", page)
-    said, masked = "The router:\n**Password:** hunter2x\nKeep it.", "The router:\n**Password:** [REDACTED:password_pair]\nKeep it."
     d = ep.Episodes(tmp_path / "lane.db", model="hash-ngram", role=role)
     d.ingest(state_db)
-    # No credentials, though a word of each is hidden: they keep their rows, the first with its message written anew as well.
+    d.conn.execute("INSERT INTO episode_messages(session_id, message_id, ts, text, text_sha) VALUES ('tg1', 60, 4.0, ?, ?)",
+                   (TOMATO + " Again.", ep._text_sha(TOMATO + " Again.")))
+    kept = [tuple(r) for r in d.conn.execute("SELECT * FROM episode_messages ORDER BY message_id")]
     down = "Your password manager is down today, the invoice moved to Friday."
-    for message, text in (60, ep.redact(down)[0]), (61, ep.redact("The password reset took all of March.")[0]):
-        assert "[REDACTED:password_pair] " in text
-        d.conn.execute("INSERT INTO episode_messages(session_id, message_id, ts, text, text_sha) VALUES ('tg1', ?, 4.0, ?, ?)",
-                       (message, text, ep._text_sha(text)))
-    kept = d.conn.execute("SELECT * FROM episode_messages").fetchall()
-    _add(state_db, [(80, "tg1", ep.MESSAGE_ROLE[role], 1, 0, 1_760_200_000.0, said), (81, "tg1", ep.MESSAGE_ROLE[role], 1, 0, 1_760_200_001.0, down)])
-    d.conn.executescript(f"""
-        INSERT INTO episode_messages(id, session_id, message_id, ts, text, text_sha) VALUES
-            (900, 'tg1', 70, 5.0, '{said}', 'x'), (901, 'tg1', 71, 6.0, 'The shed: password=hunter2x', 'y'),
-            (902, 'tg1', 95, 7.0, 'The gate, the last row: password=hunter2x', 'z');
-        INSERT INTO episode_chunks(message_ref, seq, text) VALUES (900, 0, 'hunter2x'), (901, 0, 'hunter2x'), (902, 0, 'hunter2x');
-        DELETE FROM episode_state WHERE key LIKE 'rules:%'""")
+    _add(state_db, [(80, "tg1", ep.MESSAGE_ROLE[role], 1, 0, 1_760_200_000.0, "**Password (router):** sunflower"),
+                    (81, "tg1", ep.MESSAGE_ROLE[role], 1, 0, 1_760_200_001.0, down)])
+    for message, text in [  # as releases to 0.22.0 stored them; 70 and 71 are 80 and 81 before the /retry
+            (70, "**Password [REDACTED:password_pair] sunflower"), (71, "Your password [REDACTED:password_pair] is down today, the invoice moved to Friday."),
+            (72, "Password [REDACTED:password_pair]\nsunflower\nKeep it."), (73, "The router. [REDACTED:api_key_label] sunflower 5064"),
+            (74, "The shed: password=sunflower"), (95, "The gate, the last row: password=sunflower")]:
+        ref = d.conn.execute("INSERT INTO episode_messages(session_id, message_id, ts, text, text_sha) VALUES ('tg1', ?, 5.0, ?, ?)",
+                             (message, text, ep._text_sha(text))).lastrowid
+        d.conn.execute("INSERT INTO episode_chunks(message_ref, seq, text) VALUES (?, 0, ?)", (ref, text))
+    d.conn.execute("DELETE FROM episode_state WHERE key LIKE 'rules:%'")
     for _ in range(2):
         d.ingest(state_db)
-        assert [tuple(r) for r in d.conn.execute("SELECT session_id, message_id, ts, text FROM episode_messages WHERE message_id >= 70 ORDER BY message_id")] == [
-            ("tg1", 70, 5.0, masked), ("tg1", 71, 6.0, "The shed: password=[REDACTED:password_pair]"),
-            ("tg1", 95, 7.0, "The gate, the last row: password=[REDACTED:password_pair]")]
-    assert d.conn.execute("SELECT count(*) FROM episode_chunks WHERE text LIKE '%hunter2x%'").fetchone()[0] == 0
-    assert d.conn.execute("SELECT * FROM episode_messages WHERE message_id < 70").fetchall() == kept
+        rows = [tuple(r) for r in d.conn.execute("SELECT * FROM episode_messages ORDER BY message_id")]
+        assert [(r[2], r[4]) for r in rows if r not in kept] == [
+            (80, "**Password [REDACTED:password_pair] [REDACTED:password_pair]"),
+            (81, "Your password [REDACTED:password_pair] is down today, the invoice moved to Friday.")]
+        assert [r for r in rows if r in kept] == kept
+    assert not d.conn.execute("SELECT 1 FROM episode_chunks WHERE text LIKE '%sunflower%'").fetchone()
     d.close()
 
 
