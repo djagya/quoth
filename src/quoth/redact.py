@@ -118,7 +118,8 @@ def _values(text: str) -> Iterator[re.Match[str]]:
 def _is_value(m: re.Match[str]) -> bool:
     """Whether what `_READINGS` found is a value: it is quoted, or no plain word ("hunter2x", "XkQpLm"), or a ":" or "="
     gives it. After "for the router" a ":" can also begin an explanation: there a plain word is a value only as the last
-    one, or in groups ("abcd efgh ijkl mnop"). Prose otherwise ("password manager", "the password is long")."""
+    one, or in groups ("abcd efgh ijkl mnop"). Prose otherwise ("password manager", "the password is long"); without a sign
+    the first of the groups decides ("the password from June 2024")."""
     value, given, end = m["value"], m["gives"], m.end("value")
     groups = value.split()
     if m.string[end:end + 1].strip():  # cut: no word is that long
