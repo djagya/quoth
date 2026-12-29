@@ -395,10 +395,11 @@ class _Sent:
 
     def _noticed(self, sent: _Row) -> bool:
         """Whether `sent` is a notice of Hermes's (or the assistant's text) that lost its mark: a /branch copies it without,
-        and the row that has it can be a later one (/retry), a terminal's (a chat it handed to Telegram) or in a chat no longer linked."""
+        and the row that has it can be a later one (/retry), a terminal's (a chat it handed to Telegram) or in a chat no longer linked.
+        Of a row that holds two messages the mark does not say which: a compaction puts the owner's last one in front of a notice."""
         family = self._family(sent.session)[0]
         for row in (*self._sent_at(sent.at), *self.rows(f"m.timestamp = ? AND{self._family_rows}", sent.at, family)):
-            if _begins(sent, row) and any(r.injected or r.role == "assistant" for r in (
+            if _begins(sent, row) and any(r.injected and not r.joined or r.role == "assistant" for r in (
                     row, *(self.row(i) for i, own, _ in self._holding(row.session, row.uid) if own))):
                 return True
         return False

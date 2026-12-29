@@ -10,8 +10,8 @@ import pytest
 
 from quoth.evals.fixture import STATE_SCHEMA
 from quoth.ledger import core
-from quoth.ledger.authored import (StateDbVerifier, _authored, _turn_message, find_authored, message_copies,
-                                   owner_message, owner_messages)
+from quoth.ledger.authored import (BY_ITSELF_KINDS, StateDbVerifier, _authored, _turn_message, find_authored, message_copies,
+                                   owner_message, owner_messages, previous_authored)
 from quoth.ledger.compile import HEADER, compile_core, publish_core
 
 T0 = "2026-10-01T09:00:00.000Z"
@@ -578,6 +578,19 @@ def test_a_notice_copied_without_its_mark_is_not_the_owners(state_db, case):
     for i, (session, *_rest) in enumerate(rows, 11):
         assert not StateDbVerifier(state_db)(f"hermes:{session}:{i}", _NOTICE)
         assert find_authored(state_db, session, _NOTICE) is None
+
+
+@pytest.mark.parametrize("kind", sorted(BY_ITSELF_KINDS))
+def test_a_message_a_compaction_put_in_front_of_a_notice_is_still_the_owners(state_db, kind):
+    _store(state_db, [("A", "user", "b", 21, _REPLIED, 0, None), ("A", "user", "n", 25, _THEIRS, 0, None),
+                      ("A", "user", "b", 21, f"{_REPLIED}\n\n{_THEIRS}", 1, '["n"]'), ("A", "user", "u", 45, "[Ari] undo", 1, None)])
+    db = sqlite3.connect(state_db)
+    db.execute("UPDATE messages SET display_kind = ? WHERE id IN (12, 13)", (kind,))
+    db.commit()
+    db.close()
+    assert [(m["text"], m["locator"]) for m in owner_messages(state_db, 20, 40, limit=9)["messages"]] == [(_B, "hermes:A:11")]
+    assert StateDbVerifier(state_db)("hermes:A:13", _B) and not StateDbVerifier(state_db)("hermes:A:13", _THEIRS)
+    assert previous_authored(state_db, "hermes:A:14") == ["hermes:A:11"]
 
 
 def test_a_terminals_row_is_nobodys_a_copy_of_the_owners_words_too(state_db):
