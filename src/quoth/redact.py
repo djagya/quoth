@@ -52,8 +52,10 @@ def redact(text: str) -> tuple[str, int]:
     """Replace credential-looking fragments. Returns (text, hit_count). Every rule the ledger refuses by (the list above and
     `_LABELLED`) reads the text as it came, and the list also what its rules before have left: what any of them finds is hidden.
     What stands after a label is hidden to the end of its line: where a password ends ("4F2A 9B1C 77DE", a phrase) no sign tells."""
-    labelled = _LABELLED.sub(lambda m: _hidden(_SIGNS[0 if m[1] else 1], m) if _is_value(m) else m[0], text)
-    masks, left = [re.sub(f"[{_SIGNS[1]}{_SIGNS[0]}].*", lambda m: m[0][0] * len(m[0]), labelled)], text
+    labelled = list(text)
+    for m in filter(_is_value, _LABELLED.finditer(text)):
+        labelled[m.start("value")] = _SIGNS[0 if m[1] else 1]
+    masks, left = [re.sub(f"[{_SIGNS[1]}{_SIGNS[0]}].*", lambda m: m[0][0] * len(m[0]), "".join(labelled))], text
     for sign, (_, pat) in zip(_SIGNS[2:], _REDACTIONS):
         hide = partial(_hidden, sign)
         masks.append(pat.sub(hide, text))
@@ -69,14 +71,17 @@ def _hidden(sign: str, m: re.Match[str]) -> str:
 
 
 # What stands after a label ("password", "passwords", "password's"), which what it is for ("for the router", "for St. Anna",
-# "for the wifi, upstairs,") and an "is", a "was" or a dash may part from it.
+# "for the wifi, upstairs,") and an "is", a "was" or a dash may part from it. Only the label is taken: each one is looked at, also
+# one that stands where another's value would. What a value can begin with may only grow: then nothing hidden before is shown.
 _IS = r"\s+(?:is|are|was|это|был|[-\u2013\u2014])(?=[\s:=])"
-_GIVES = r"\s*(?:=|:(?!(?<=\d:)\d))"  # no ":" of a time
-_LABELLED = re.compile(r"(?i)(?:\b(password|passwd|pwd|парол[ьи])|(?:api|secret|access|auth|private)[-_ ]?"
+_GIVES = r"[\"'*`]{0,3}\s*(?:=|:(?!(?<=\d:)\d))"  # behind a label in quotes or bold too (`"password": "x"`); no ":" of a time
+_OPENS = r"\s*(?:\*{1,3}\s+|```\n)?"  # `**Password:** x`, a code fence below "Password:"
+_LABELLED = re.compile(r"(?i)(?:\b(passwor[dt]|passwd|pwd|passphrase|парол[ьи])|(?:api|secret|access|auth|private)[-_ ]?"
                        r"(?:key|token|password|pwd|secret))(?:['\u2019]?s)?\b"
-                       r"(?P<use>\s+(?:for|to|of|on|at|от|для|к|на)\s(?:[^\n.,;!?:=]|,[^\n.,;!?:=]{1,60},"
+                       r"(?=(?P<use>\s+(?:for|to|of|on|at|от|для|к|на)\s(?:[^\n.,;!?:=]|,[^\n.,;!?:=]{1,60},"
                        r"|\.(?:(?=\S)|(?=\s)(?-i:(?<=\.[A-ZА-ЯЁ]\.)|(?<=\b[A-ZА-ЯЁ]\w\.)))){1,120}?(?=" + _IS + "|" + _GIVES + r"))?"
-                       r"(?:" + _IS + r")?(?P<gives>" + _GIVES + r"\s*|\s+)(?P<value>(?(1)\S{4,}|\S{8,}))")
+                       r"(?:" + _IS + r")?(?P<gives>" + _GIVES + _OPENS + r"|\s+)"
+                       r"(?P<value>(?:\([^()\n]{1,60}\)\s*[:=]\s*)?(?(1)\S{4,999}|\S{8,999})))")
 _PLAIN = re.compile(r"[^\w\"'\u201c\u201e\u00ab`]*[^\W\d_]+(?:[-'\u2019/][^\W\d_]+)*\W*")
 _SITE = re.compile(r"[^\W\d_]+(?:\.[^\W\d_]+)+[.,;]?")
 _MIXED_CASE = re.compile(r"[a-zа-яё][A-ZА-ЯЁ]")
@@ -88,8 +93,8 @@ def _is_value(m: re.Match[str]) -> bool:
     gives it. After "for the router" a ":" can also begin an explanation: there a plain word is a value only as the last
     one. Prose otherwise ("password manager", "the password is long")."""
     value, given = m["value"], m["gives"].strip()
-    if given == ":" and m["use"]:
-        given = value[-1] in ".!?" or m.string[m.end():m.end() + 1] in ("", "\n")
+    if ":" in given and m["use"]:
+        given = value[-1] in ".!?" or m.string[m.end("value"):m.end("value") + 1] in ("", "\n")
         if not given and _SITE.fullmatch(value):
             return False
     return bool(given) or not _PLAIN.fullmatch(value) or bool(_MIXED_CASE.search(value))

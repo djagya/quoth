@@ -87,7 +87,8 @@ Index rebuild needed: no, from 0.17.0 to 0.20.5 and from 0.22.0. Yes from 0.15.0
   1,000 characters its two ends), so "yes, she is" can be understood. It is never evidence: a quote from it does not verify.
 - **More credentials stay out.** "The password for the router is …", a JWT and a token in a link (`?token=…`) are refused
   (`credential`). Chat text masks whatever is refused, a private key and any password in a link included; what stands after
-  "password:" or "the password is" to the end of the line. Text the search indexes hold already keeps its masks.
+  "password:" or "the password is" to the end of the line, also when the label is in bold type, in quotes (JSON), followed by a
+  bracket ("Password (router): …") or by a code block, or is "Passwort" or "passphrase". Text the search indexes hold already keeps its masks.
 - The memory-review skill says what to do for "forget #12" when no memory has that id.
 - Recall's header, the plugin's guide and the core header say the same of an `[unreviewed]` memory: your summary of
   the owner's words (the quote was checked, the wording was not).

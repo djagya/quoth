@@ -37,6 +37,18 @@ def test_redact_password_pair():
     ("Your wifi password is **4821 7730 1192 5064**.", "Your wifi password is [REDACTED:password_pair]"),
     ("Your wifi password is `4821 7730 1192 5064`", "Your wifi password is [REDACTED:password_pair]"),
     ("Your API key is 48217730 1192 5064", "Your API key is [REDACTED:api_key_label]"),
+    # Bold type, JSON, a code fence, a bracket, another label in between.
+    ("**Password:** hunter2x", "**Password:** [REDACTED:password_pair]"),
+    ("**Password**: sunflower", "**Password**: [REDACTED:password_pair]"),
+    ("- **Password for the router:** `hunter2x`", "- **Password for the router:** [REDACTED:password_pair]"),
+    ('{"user": "ari", "password": "hunter2x"}', '{"user": "ari", "password": [REDACTED:password_pair]'),
+    ("The password is:\n\n```\nhunter2x\n```\nKeep it.", "The password is:\n\n```\n[REDACTED:password_pair]\n```\nKeep it."),
+    ("Password (router): hunter2x", "Password [REDACTED:password_pair]"),
+    ("The new password: password hunter2x", "The new password: [REDACTED:password_pair]"),
+    ("Passphrase password hunter2x", "Passphrase password [REDACTED:password_pair]"),
+    ("The passphrase is \"correct horse\"", "The passphrase is [REDACTED:password_pair]"),
+    ("Passwort: hunter2x", "Passwort: [REDACTED:password_pair]"),
+    ("**Password:** ||`hunter2x`||", "**Password:** [REDACTED:password_pair]"),
     # What one rule hides takes no label and no part of a value from another.
     ("curl -d 'user=admin&password=Xk7q9p#pL2mvT' http://192.0.2.1/login", "curl -d 'user=admin[REDACTED:password_pair]"),
     ("AT61 1904 3002 3457 3201 PASSWORD: hunter2x", "[REDACTED:iban]: [REDACTED:password_pair]")])
@@ -63,7 +75,7 @@ def test_redact_iban_and_card():
 
 
 def test_redact_leaves_plain_text_alone():
-    text = "Мы решили использовать SQLite с FTS5 и Python 3.13, встреча в 14:30. The password is long."
+    text = "Мы решили использовать SQLite с FTS5 и Python 3.13, встреча в 14:30. The password is long. `password=` gives it."
     out, hits = redact(text)
     assert out == text
     assert hits == 0
