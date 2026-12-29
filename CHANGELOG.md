@@ -64,6 +64,8 @@ Index rebuild needed: no, from 0.17.0 to 0.20.5 and from 0.22.0. Yes from 0.15.0
   can neither be quoted nor approve anything: say it again.
   Nor can a reply in which the end of the quoted text is not known (`"]` and an empty line come twice, or `"]` ends it), which every
   reply by voice was until Hermes changed their form in the summer of 2026.
+  Nor can a `/branch` copy with an empty line in it (several paragraphs, a reply, a photo with words, a notice joined to it) once
+  the first chat was deleted or sent it again with `/retry`: the copy does not say whether it holds one message or two.
   On a Hermes from before `message_uid` (late September 2026) copies are told apart by their time and words alone.
 - **What Hermes writes into a chat by itself is not the owner's.** Its prompts to the assistant ("You've reached the maximum
   number of tool-calling iterations …", `[System: Your previous response …]`), a running process's heartbeat, a location
