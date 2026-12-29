@@ -87,6 +87,35 @@ def test_ingest_keeps_only_shown_telegram_assistant_text(eps, state_db):
     assert eps.stats()["watermarks"] == {str(Path(state_db).resolve()): 10}
 
 
+def test_the_assistants_lane_is_read_again_when_the_rules_change(eps, state_db):
+    """A password an older release stored is masked, a compaction's own row goes, all else keeps its row and its vectors."""
+    summary = "[CONTEXT COMPACTION — REFERENCE ONLY] Earlier turns: the tomatoes."
+    _add(state_db, [(10, "tg1", "assistant", 1, 0, 1_760_200_000.0, "The router:\n**Password:** hunter2x\nKeep it."),
+                    (11, "tg1", "assistant", 1, 0, 1_760_200_001.0, "Taken back later: try oat milk."), (12, "tg1", "assistant", 1, 0, 1_760_200_002.0, summary)])
+    eps.ingest(state_db)
+    eps.embed(100)
+
+    def rows():
+        return {r[0]: tuple(r[1:]) for r in eps.conn.execute(
+            "SELECT m.message_id, m.id, m.text, c.vector FROM episode_messages m JOIN episode_chunks c ON c.message_ref = m.id")}
+
+    before = rows()
+    assert set(before) == {2, 5, 8, 10, 11}
+    with sqlite3.connect(state_db) as db:
+        db.execute("UPDATE messages SET active = 0 WHERE id = 11")  # Hermes's /undo
+    eps.conn.executescript(f"""
+        UPDATE episode_messages SET text = 'The router: **Password:** hunter2x', text_sha = 'x' WHERE message_id = 10;
+        INSERT INTO episode_messages(id, session_id, message_id, ts, text, text_sha) VALUES (900, 'tg1', 12, 1.0, '{summary}', 'y');
+        DELETE FROM episode_state WHERE key LIKE 'rules:%'""")  # a release before this rule stored none
+    eps.ingest(state_db)
+    after = rows()
+    assert after.pop(10)[1:] == ("The router:\n**Password:** [REDACTED:password_pair]\nKeep it.", None)  # to be embedded again
+    del before[10]
+    assert after == before
+    assert eps.conn.execute("SELECT count(*) FROM episode_messages WHERE id = 900").fetchone()[0] == 0
+    assert eps.ingest(state_db)["scanned"] == 0
+
+
 def test_the_owners_lane_leaves_out_what_a_compaction_wrote(tmp_path, state_db):
     """It can hold the assistant's reply; the owner's message in it was read where it was sent."""
     reply, end = "Shall I note that you are allergic to penicillin?", "[END OF PRIOR CONTEXT — COMPACTION SUMMARY BELOW]"

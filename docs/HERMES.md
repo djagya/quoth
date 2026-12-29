@@ -705,8 +705,8 @@ becomes a claim by itself.
   envelopes are unwrapped, `<think>` blocks dropped, credentials redacted, and empty,
   tool-call-only or very short replies skipped. The owner lane holds each message as it was
   sent, once, by the reader a memory's quote is checked with ([LEDGER.md](LEDGER.md#where-a-claim-comes-from)).
-  After an upgrade that changes those rules it is read again from the start, in the background,
-  and what they no longer give is deleted, except a text whose row Hermes has deleted since. A
+  After an upgrade that changes those rules, or what counts as a credential, both lanes are read again
+  from the start, in the background, and what the rules no longer give is deleted, except a text whose row Hermes has deleted since. A
   message taken back with `/undo` is not read, but stays once the lane holds it. Each message
   is split into about 1,200-character chunks with 200 of overlap.
 - **Embedding.** A background tick every `--episodes-interval` seconds ingests, then embeds

@@ -16,8 +16,8 @@ A DB records its lane on creation and refuses to be opened as the other one.
 - ``ingest``: incremental, read-only scan of Hermes ``state.db`` (``mode=ro``):
   rows of the lane's role of Telegram sessions, active or compaction originals,
   newer than a stored watermark (max ``messages.id`` seen). Credential redaction as
-  in session ingest; empty or tool-call-only rows are skipped. The owner lane is read
-  again from the start when the rules for whose words a row holds have changed.
+  in session ingest; empty or tool-call-only rows are skipped. A lane is read again from
+  the start when the rules for whose words a row holds, or for what is redacted, have changed.
 - ``embed``: passage vectors for pending chunks, bounded per call so a background
   tick never starves serving.
 - ``search``: brute-force cosine over the stored vectors (numpy), with an
@@ -82,8 +82,8 @@ LOCK_WANTED = threading.Event()
 YIELD_WAIT_SECONDS = 30.0  # how long a tick waits for live traffic to pass before giving up
 MAX_K = 20
 MAX_QUERY = 2048
-# The rules for whose words a row holds, as loaded: the owner lane is read again when they differ from those it was read by.
-OWNER_RULES = hashlib.sha256(Path(authored.__file__).read_bytes()).hexdigest()
+# The rules for whose words a row holds and what is redacted, as loaded: a lane is read again when they differ from those it was read by.
+RULES = hashlib.sha256(Path(authored.__file__).read_bytes() + Path(__file__).with_name("redact.py").read_bytes()).hexdigest()
 
 _MIGRATIONS = (
     (1, "episodes_init", """
@@ -136,7 +136,7 @@ def _kept(text: str | None) -> tuple[str, int]:
 def _shown(row: authored._Row) -> str | None:
     """An assistant row's text as the owner saw it, or None."""
     text = _THINK_RE.sub("", row.content).strip()
-    return text if row.visible and not text.startswith(authored._CARRIERS) else None
+    return None if text.startswith(authored._CARRIERS) else text
 
 
 def chunk_text(text: str, size: int = CHUNK_CHARS, overlap: int = CHUNK_OVERLAP) -> list[str]:
@@ -316,18 +316,16 @@ class Episodes:
 
     def ingest(self, state_db: str | Path, *, stop: threading.Event | None = None) -> dict:
         """Copy new messages of this lane's role (id > watermark) from Hermes state.db, read-only, a page at a time;
-        the next call goes on from the last row read. The owner lane holds each message as it was sent, once
-        (`authored._Sent`): it goes on from where these rules last read, so it starts again when they have changed, and
-        reads again what an older release added since; what a page no longer gives is deleted."""
+        the next call goes on from where these rules last read, so it starts again when they have changed, and reads again
+        what an older release added since; what a page no longer gives is deleted. The owner lane holds each message as it
+        was sent, once (`authored._Sent`)."""
         p = Path(state_db).resolve()
         if not p.is_file():
             raise FileNotFoundError("state_db_missing")
         key = f"watermark:{p}"
         with self.lock:
-            start = int(self._get_state(key) or 0)
-            if self.role == "owner":
-                rules, _, read = (self._get_state(f"rules:{p}") or "").partition(" ")
-                start = int(read) if rules == OWNER_RULES else 0
+            rules, _, read = (self._get_state(f"rules:{p}") or "").partition(" ")
+            start = int(read) if rules == RULES else 0
             held = set(map(tuple, self.conn.execute("SELECT session_id, message_id FROM episode_messages")))
         last = start
         stats = {"scanned": 0, "added": 0, "skipped": 0, "duplicates": 0, "injected": 0,
@@ -352,14 +350,14 @@ class Episodes:
                     last = row.id
                     stats["scanned"] += 1
                     if self.role == "assistant":
-                        text, hits = _kept(_shown(row))
+                        text, hits = _kept(_shown(row) if row.visible or (row.session, row.id) in held else None)
                     elif row.injected:
                         stats["injected"] += 1
                         continue
                     elif (row := sent.message(row)).id in read:
                         stats["duplicates"] += 1  # a copy
                         continue
-                    else:  # one the owner took back (/undo) is not read; one the lane holds stays
+                    else:  # one the owner took back (/undo) is not read, in either lane; one the lane holds stays
                         read.add(row.id)
                         words = sent.owners(row)
                         shown = words and any(r.visible or (r.session, r.id) in held for r in sent.copies(row))
@@ -401,8 +399,7 @@ class Episodes:
                         stats["added"] += 1
                         stats["redactions"] += hits
                     self._set_state(key, last)
-                    if self.role == "owner":
-                        self._set_state(f"rules:{p}", f"{OWNER_RULES} {last}")
+                    self._set_state(f"rules:{p}", f"{RULES} {last}")
                     self.conn.execute("COMMIT")
                 except BaseException:
                     self.conn.execute("ROLLBACK")
