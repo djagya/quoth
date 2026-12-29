@@ -1,5 +1,6 @@
 """Credential redaction of chat text (used by the episode lanes)."""
 
+import itertools
 import re
 import sys
 
@@ -72,6 +73,9 @@ def test_redact_password_pair():
     ("**Password:**\n> hunter2x", "**Password:**\n> [REDACTED:password_pair]"),
     ("Passwort für den Router: hunter2x", "Passwort für den Router: [REDACTED:password_pair]"),
     ("Password (router) for guests: hunter2x", "Password [REDACTED:password_pair] for guests: [REDACTED:password_pair]"),
+    ("**The password is** hunter2x", "**The password [REDACTED:password_pair] [REDACTED:password_pair]"),
+    ("**Password (router) is:** hunter2x", "**Password [REDACTED:password_pair] is:** [REDACTED:password_pair]"),
+    ("The password for the server (192.0.2.1:22) is hunter2x", "The password for the server (192.0.2.1:22) is [REDACTED:password_pair]"),
     ("Passwort vom Router:\n- hunter2x", "Passwort vom Router:\n- [REDACTED:password_pair]"),
     ("DB_PASSWORD_PROD=hunter2x", "DB_PASSWORD_PROD=[REDACTED:password_pair]"),
     ("The new password\n\n```\nhunter2x\n```", "The new password\n\n```\n[REDACTED:password_pair]\n```"),
@@ -87,12 +91,16 @@ def test_what_the_ledger_refuses_after_a_label_is_masked(text, masked):
     "{}", "**{}**", "__{}__", "~~{}~~", '"{}"', "\u00ab{}\u00bb", "`{}`", "**`{}`**", "({})", "[{}]", "||{}||", "<b>{}</b>", '\\"{}\\"',
     "{} \U0001f511"])
 def test_a_value_is_found_behind_a_label_whatever_dresses_it_up(worn):
-    """Every dress with every kind of sign that gives a value and all that may stand in front of the value."""
-    shown = [text for label in ("Password", "Password (router)", "Password (router) (new)", "DB_PASSWORD", "API key")
-             for sign in (":", "=", " |", " :=", " =>", "")
-             for between in ("\n```\n", "\n\n   ```text\n   ", "\n~~~\n") + ((" ", "\n", "\n\n> ", " ** ") if sign else ())
-             for value in ("sunflower", "**sunflower**", "`sunflower`")
-             if "sunflower" in redact(text := worn.format(label) + sign + between + value)[0] or not holds_secret(text)]
+    """Every dress with every kind of sign that gives a value, inside it and behind it, and all that may stand in front of the
+    value. An item of a list is one only when it is no plain word."""
+    shown = []
+    for label, sign, value in itertools.product(
+            ("Password", "Password (router)", "Password (router) (new)", "DB_PASSWORD", "API key", "Password for the router (192.0.2.1:80, upstairs)"),
+            (":", "=", " |", " :=", " =>", ""), ("sunflower", "**sunflower**", "`Sun88flower`")):
+        for between in ("\n```\n", "\n\n   ```text\n   ", "\n~~~\n", *((" ", "\n", "\n\n> ", " ** ") if sign else ()),
+                        *(("\n- ",) if sign == ":" and "8" in value and "|" not in worn else ())):
+            shown += [text for text in (worn.format(label) + sign + between + value, worn.format(label + sign) + between + value)
+                      if value.strip("*`") in redact(text)[0] or not holds_secret(text)]
     assert not shown
 
 

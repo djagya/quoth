@@ -74,16 +74,16 @@ def _hidden(sign: str, m: re.Match[str]) -> str:
 # What stands after a label ("password", "passwords", "password's"), which what it is for ("for the router", "for St. Anna",
 # "for the wifi, upstairs,") and an "is", a "was" or a dash may part from it. The match is empty, so that each label is
 # looked at, also one that stands in another or where its value would.
-def _labelled(sign: str, far: str = "", near: str = "", skip: str = "", bare: str = r"\s+") -> re.Pattern[str]:
-    is_ = r"\s+(?:is|are|was|это|был|[-\u2013\u2014])(?=[\s:=])"
+def _labelled(sign: str, bare: str = r"\s+", far: str = "", near: str = "", inner: str = "", skip: str = "") -> re.Pattern[str]:
+    is_ = r"\s+(?:is|are|was|это|был|[-\u2013\u2014])(?![^\W_])"
     gives = r"\s*(?:" + sign + r"|:(?!(?<=\d:)\d))"  # no ":" of a time
     return re.compile(
         r"(?i)(?=(?:(?<![^\W_])(passwor[dt]|passwd|pwd|passphrase|парол[ьи])|(?:api|secret|access|auth|private)[-_ ]?"
         r"(?:key|token|password|pwd|secret))(?:['\u2019]?s)?(?![^\W_])"
-        r"(?:" + far + r"(?P<use>\s+(?:for|to|of|on|at|fürs?|vom|zum|от|для|к|на)\s(?:[^\n.,;!?:=]|,[^\n.,;!?:=]{1,60},"
-        r"|\.(?:(?=\S)|(?=\s)(?-i:(?<=\.[A-ZА-ЯЁ]\.)|(?<=\b[A-ZА-ЯЁ]\w\.)))){1,120}?)?"
-        r"(?=" + is_ + "|" + gives + r")|" + near + r")"
-        r"(?:" + is_ + r")?(?:(?P<gives>" + gives + r"\s*+" + skip + r")|" + bare + r")(?P<value>(?(1)\S{4,999}|\S{8,999})))")
+        r"(?:" + far + r"(?P<use>\s+(?:for|to|of|on|at|fürs?|vom|zum|от|для|к|на)\s(?>" + inner + r"[^\n.,;!?:=]"
+        r"|,[^\n.,;!?:=]{1,60},|\.(?:(?=\S)|(?=\s)(?-i:(?<=\.[A-ZА-ЯЁ]\.)|(?<=\b[A-ZА-ЯЁ]\w\.)))){1,120}?)?"
+        r"(?=" + is_ + "|" + gives + r")|" + near + r")(?:" + is_ + near + r")?"
+        r"(?:(?P<gives>" + gives + r"\s*+" + skip + r")|" + bare + r")(?P<value>(?(1)\S{4,999}|\S{8,999})))")
 
 
 # A text is read twice: as it stands, and with what a chat message dresses a label up in. In front of an "is", or of what gives
@@ -91,11 +91,14 @@ def _labelled(sign: str, far: str = "", near: str = "", skip: str = "", bare: st
 # in front of a bare value the signs of bold type and quotes. Behind what gives the value, words of signs alone and a code
 # fence's first line are passed over. An item of a list on the next line counts as a bare value ("Passwords:\n- never …").
 _FENCE = r"(?:> )?(?:```|~~~)[^\n`]{0,60}\n(?!\s*(?:\n|```|~~~))"  # one that opens: no blank line behind it
+_BRACKET = r"[(\[<][^()\[\]<>\n]{1,60}[)\]>]"
+_BOLD = r"(?:</\w{1,9}>|[*_~\\`\"'\u2018\u2019\u201c\u201d\u00ab\u00bb])*+"
+_ANY = r"(?:</\w{1,9}>|[^\w\s.,;!?|]|_)*+"
 _READINGS = (_labelled("="), _labelled(
-    "[=|]|" + _FENCE, near=r"[*_~\\`\"'\u2018\u2019\u201c\u201d\u00ab\u00bb]*+",
-    far=r"(?:[ \t]*(?:[(\[<][^()\[\]<>\n]{1,60}[)\]>]|(?<=_)\w{1,60}|[^\w\s:=|.,;!?\u2013\u2014-]|_)){0,30}+",
-    skip=r"(?:" + _FENCE + r"|(?![-\u2022]\s)(?:[^\w\s.,;!?|]|_)*+[\s|]\s*+){0,9}+",
-    bare=r":?\s+(?:(?<=\n)[ \t]*[>\u2022-]\s+)?"))
+    "[=|]|" + _FENCE, near=_BOLD, inner=_BRACKET + "|",
+    far=r"(?:[ \t]*(?:" + _BRACKET + r"|(?<=_)\w{1,60}|[^\w\s:=|.,;!?\u2013\u2014-]|_)){0,30}+",
+    skip=r"(?:" + _FENCE + r"|(?![-\u2022]\s)" + _ANY + r"[\s|]\s*+){0,9}+",
+    bare=r"(?::[ \t]*+" + _ANY + "|" + _BOLD + r")\s+(?:(?<=\n)[ \t]*[>\u2022-]\s+)?"))
 _PLAIN = re.compile(r"[^\w\"'\u201c\u201e\u00ab`]*[^\W\d_]+(?:[-'\u2019/][^\W\d_]+)*\W*")
 _SITE = re.compile(r"[^\W\d_]+(?:\.[^\W\d_]+)+[.,;]?")
 _MIXED_CASE = re.compile(r"[a-zа-яё][A-ZА-ЯЁ]")
