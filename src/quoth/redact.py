@@ -79,9 +79,9 @@ def _labelled(sign: str, bare: str = r"\s+", far: str = "", near: str = "", inne
            r"(?=" + near + r"[\s:=])")
     gives = r"\s*(?:" + sign + r"|:(?!(?<=\d:)\d))"  # no ":" of a time
     return re.compile(
-        r"(?i)(?=(?:(?<!\d)(password|(?:pass|kenn)wor(?P<de>t)|passwd|pwd|passphrase|парол(?:[ьияею]|ем))"
+        r"(?i)(?=(?:(?<!\b1)(password|(?:pass|kenn)wor(?P<de>t)|passwd|pwd|passphrase|парол(?:[ьияею]|ем))"
         r"|(?:api|secret|access|auth|private)[-_ ]?(?:key|token|password|pwd|secret))(?:['\u2019]?s)?(?![^\W_])"
-        r"(?:" + far + r"(?P<use>\s+(?:for|to|of|on|at|fürs?|vom|zum|от|для|к|на)\s(?>" + inner + r"[^\n.,;!?:=]"
+        r"(?:" + far + r"(?P<use>\s+(?:for|to|of|on|at|fürs?|vom|zum|zur|der|des|im|от|для|к|на)\s(?>" + inner + r"[^\n.,;!?:=]"
         r"|,[^\n.,;!?:=]{1,60},|\.(?:(?=\S)|(?=\s)(?-i:(?<=\.[A-ZА-ЯЁ]\.)|(?<=\b[A-ZА-ЯЁ]\w\.)))){1,120}?)?"
         r"(?=" + is_ + "|" + gives + r")|" + near + r")(?:" + is_ + near + r")?"
         r"(?:(?P<gives>" + gives + r"\s*+" + skip + r")|" + bare + r")(?P<value>(?(1)\S{4,999}|\S{8,999})))")

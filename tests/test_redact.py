@@ -65,6 +65,8 @@ def test_redact_password_pair():
     ("Password for the IST office: hunter2x", "Password for the IST office: [REDACTED:password_pair]"),
     ("Adminpasswort: hunter2x", "Adminpasswort: [REDACTED:password_pair]"),
     ("dbPassword=hunter2x", "dbPassword=[REDACTED:password_pair]"),
+    ("DB2PASSWORD=hunter2x", "DB2PASSWORD=[REDACTED:password_pair]"),
+    ("Passwort der Fritzbox: hunter2x", "Passwort der Fritzbox: [REDACTED:password_pair]"),
     ("> **Password:**\n> - hunter2x", "> **Password:**\n> - [REDACTED:password_pair]"),
     ("**Das Kennwort ist:** hunter2x", "**Das Kennwort ist:** [REDACTED:password_pair]"),
     ("вход с паролем hunter2x", "вход с паролем [REDACTED:password_pair]"),
