@@ -309,8 +309,8 @@ class _Sent:
     joins a neighbour to it, or folds the assistant's reply into a user row. A row that is the first to hold a message
     and joins another to it (Hermes's /retry, a message sent while the chat was busy) is nobody's words: which are whose
     is not known. So is one with the start of a reply or a notice inside (`_JOINED_RE`): an older Hermes joined without a note.
-    So is a /branch copy with an empty line in it (behind the text a reply quotes), which Hermes puts between two, unless a message
-    no /branch copied holds the same words.
+    So is a /branch copy with an empty line in it, which Hermes puts between two, unless a message no /branch copied holds the
+    same words.
     Hermes's /branch, and a Hermes from before `message_uid`, copy rows without the uid: a row with an earlier one's time
     that begins with its words is that row's message, unless the chat platform gave the two an id each or the row is a notice
     of Hermes's, which is known by its uid only. The database can be many GB: only the rows a question needs are read, and of
@@ -388,10 +388,7 @@ class _Sent:
         words = _authored(sent.content, sent.source) if sent.role == "user" and not (sent.injected or sent.joined) else None
         if words is None or _MERGED_DELIMITER in sent.content or _JOINED_RE.search(words) or self._noticed(sent):
             return None
-        turn = _live_turn(sent.content)
-        if turn.startswith(_REPLY):
-            turn = turn.partition(_REPLY_END)[2]
-        if not (sent.branched and "\n\n" in turn):
+        if not (sent.branched and "\n\n" in sent.content):
             return words
         firsts = (self._first(r.session, r.uid) or r for r in self._sent_at(sent.at))
         return words if any(not r.branched and self.owners(r) == words for r in firsts) else None

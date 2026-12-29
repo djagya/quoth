@@ -502,11 +502,15 @@ _FIRST_STORED_JOINED = {
         [(chat, "user", "new", 20, f"[Ari] {_A}\n\n[The user shared a contact card.]\n{_THEIRS}", 1, None) for chat in ("B", "B2")], {}),
     "a notice behind a voice message without words, copied by /branch, the first chat deleted": (
         [("B", "user", "new", 20, f"[voice message could not be transcribed; saved at: /tmp/v.ogg]\n\n{_THEIRS}", 1, None)], {}),
+    "a notice with the todo list on it, copied by /branch, the first chat deleted": (
+        [("B", "user", "new", 20, f"{_THEIRS}\n\n{_TODO}\n- [>] 1. Pack. (in_progress)\n\n[Ari] {_A}", 1, None)], {}),
     "a message of two parts, copied by /branch, then /retry in the first chat": (
         [("B", "user", "new", 20, f"[Ari] {_TWO_PARTS}", 1, None), ("A", "user", "a", 20, f"[Ari] {_TWO_PARTS}", 1, None)], {_TWO_PARTS: "hermes:B:11"}),
     "a message of two parts, sent in the branch": ([("B", "user", "new", 30, f"[Ari] {_TWO_PARTS}", 1, None)], {_TWO_PARTS: "hermes:B:11"}),
     "a message of two parts, copied by /branch, the first chat deleted": ([("B", "user", "new", 20, f"[Ari] {_TWO_PARTS}", 1, None)], {}),
-    "a message of one part, copied by /branch, the first chat deleted": ([("B", "user", "new", 20, _REPLIED, 1, None)], {_B: "hermes:B:11"}),
+    "a message of one part, copied by /branch, the first chat deleted": ([("B", "user", "new", 20, f"[Ari] {_B}", 1, None)], {_B: "hermes:B:11"}),
+    "a message of one part, a reply, copied by /branch, then /retry in the first chat": (
+        [("B", "user", "new", 20, _REPLIED, 1, None), ("A", "user", "a", 20, _REPLIED, 1, None)], {_B: "hermes:B:11"}),
     "the neighbour written onto it in place": (
         [("A", "user", "a", 20, _JOINED, 1, '["b"]'), ("A", "user", "b", 21, f"[Ari] {_B}", 0, None)], {_B: "hermes:A:12"}),
     "a neighbour that was never a row": (
@@ -577,9 +581,9 @@ def test_a_notice_copied_without_its_mark_is_not_the_owners(state_db, case):
 
 
 def test_a_terminals_row_is_nobodys_a_copy_of_the_owners_words_too(state_db):
-    _store(state_db, [("C", "user", "b", 21, _REPLIED, 1, None), ("B", "user", "b", 21, _REPLIED, 1, None)])
-    assert StateDbVerifier(state_db)("hermes:B:12", _B) and not StateDbVerifier(state_db)("hermes:C:11", _B)
-    assert _turn_message(state_db, "B") == ("hermes:B:12", _B) and _turn_message(state_db, "C") is None
+    _store(state_db, [("C", "user", "b", 21, _REPLIED, 1, None), ("A", "user", "b", 21, _REPLIED, 1, None)])
+    assert StateDbVerifier(state_db)("hermes:A:12", _B) and not StateDbVerifier(state_db)("hermes:C:11", _B)
+    assert _turn_message(state_db, "A") == ("hermes:A:12", _B) and _turn_message(state_db, "C") is None
     assert find_authored(state_db, "C", _B) is None and message_copies(state_db, "hermes:C:11") == ["hermes:C:11"]
 
 
